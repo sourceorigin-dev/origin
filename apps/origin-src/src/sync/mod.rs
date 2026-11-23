@@ -1130,9 +1130,10 @@ impl<'a> Sync<'a> {
     /// recursively: a revision's base and dependencies, and a statement's
     /// subject and the statements it supersedes or promotes, but not their
     /// snapshots. An acceptance queued by [`Wanted::land`] brings what it
-    /// landed; a revision's base comes alone. Each record comes with the blob
-    /// it carries. Records this node already has are made durable by the
-    /// batch `wanted` holds, which must commit before anything refers to them.
+    /// landed; a revision's base comes alone. Each record comes with the
+    /// attachment it carries. Records this node already has are made durable
+    /// by the batch `wanted` holds, which must commit before anything refers
+    /// to them.
     fn closure(&self, mut wanted: Wanted<'_, '_>) -> Result<Vec<EncodedObject>, SyncError> {
         let mut objects = Vec::new();
         while !wanted.ids.is_empty() {
