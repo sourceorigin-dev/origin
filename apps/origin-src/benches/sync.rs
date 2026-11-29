@@ -6,6 +6,8 @@
 //! remote's event cursor from the last fetch. Each benchmark includes the
 //! server's work and the client's durable writes, so run it on a real disk.
 
+#![expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
+
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -61,17 +63,29 @@ struct Setup {
 }
 
 static SETUP: LazyLock<Setup> = LazyLock::new(|| {
-    let [files, server, client] = [(); 3].map(|()| tempfile::tempdir().unwrap());
-    TREE.write(files.path()).unwrap();
-    let node = Node::new("hosted".parse().unwrap(), NodeKey::from_bytes(&[7; 32]));
-    let policy = Policy::initial(&node.name, &node.key().unwrap().public(), None);
-    let service = OriginService::create(server.path().join("demo"), node.clone(), &policy).unwrap();
+    let [files, server, client] =
+        [(); 3].map(|()| tempfile::tempdir().expect("a temporary directory is created"));
+    TREE.write(files.path()).expect("the tree is written");
+    let node = Node::new(
+        "hosted".parse().expect("the text parses"),
+        NodeKey::from_bytes(&[7; 32]),
+    );
+    let policy = Policy::initial(
+        &node.name,
+        &node.key().expect("the node key is valid").public(),
+        None,
+    );
+    let service = OriginService::create(server.path().join("demo"), node.clone(), &policy)
+        .expect("the repository is created");
     let mut cache = StatCache::default();
     let mut snapshot_into = |store: &Store, version: Option<u64>| {
         if let Some(version) = version {
-            TREE.edit(files.path(), EDITS, version).unwrap();
+            TREE.edit(files.path(), EDITS, version)
+                .expect("the tree is edited");
         }
-        let (tree, new) = Worktree::new(files.path(), store).snapshot(&cache).unwrap();
+        let (tree, new) = Worktree::new(files.path(), store)
+            .snapshot(&cache)
+            .expect("the snapshot is taken");
         cache = new.unwrap_or_default();
         tree
     };
@@ -87,7 +101,9 @@ static SETUP: LazyLock<Setup> = LazyLock::new(|| {
             let pack = Pack {
                 objects: vec![description, revision],
             };
-            service.put_records(&Caller::Owner, pack).unwrap();
+            service
+                .put_records(&Caller::Owner, pack)
+                .expect("the records are stored");
             id
         })
         .collect();
@@ -95,12 +111,19 @@ static SETUP: LazyLock<Setup> = LazyLock::new(|| {
     let (runtime, url) = serve(service, &node);
 
     let store = Store::new(client.path().join(".origin"), Native::default());
-    store.init().unwrap();
-    let remote = Remote::open(&url, node.clone(), Some("bench".to_owned())).unwrap();
-    let sync = Sync::new(&store, &remote, "laptop".parse().unwrap(), bench_user());
-    sync.fetch_chains(&[TargetName::MAIN]).unwrap();
-    sync.need(tip.into(), &[]).unwrap();
-    store.write_all(&records).unwrap();
+    store.init().expect("the store initializes");
+    let remote =
+        Remote::open(&url, node.clone(), Some("bench".to_owned())).expect("the remote opens");
+    let sync = Sync::new(
+        &store,
+        &remote,
+        "laptop".parse().expect("the text parses"),
+        bench_user(),
+    );
+    sync.fetch_chains(&[TargetName::MAIN])
+        .expect("the chains are fetched");
+    sync.need(tip.into(), &[]).expect("the records are needed");
+    store.write_all(&records).expect("the records are stored");
     let ours = (1..=u64::from(SAMPLES))
         .map(|version| snapshot_into(&store, Some(1_000 + version)))
         .collect();
@@ -120,22 +143,25 @@ static SETUP: LazyLock<Setup> = LazyLock::new(|| {
 /// Serves `service` over HTTP on localhost as `demo`, on its own runtime.
 /// The token `bench` signs in as `user:bench`.
 fn serve(service: OriginService, node: &Node) -> (Runtime, RemoteUrl) {
-    let runtime = Runtime::new().unwrap();
-    let tokens: StaticTokens = toml::from_str("\"user:bench\" = \"bench\"").unwrap();
+    let runtime = Runtime::new().expect("the runtime starts");
+    let tokens: StaticTokens =
+        toml::from_str("\"user:bench\" = \"bench\"").expect("the TOML parses");
     let mut repositories = Repositories::new(Credentials::new(
-        node.key().unwrap().public(),
+        node.key().expect("the node key is valid").public(),
         Box::new(tokens),
     ));
-    repositories.insert("demo".parse().unwrap(), service);
+    repositories.insert("demo".parse().expect("the text parses"), service);
     let base = runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the port binds");
+        let address = listener.local_addr().expect("the listener has an address");
         tokio::spawn(async move { axum::serve(listener, Api::router(repositories)).await });
         format!("http://{address}")
     });
     let url = RemoteUrl::Http {
         base,
-        repo: "demo".parse().unwrap(),
+        repo: "demo".parse().expect("the text parses"),
     };
     (runtime, url)
 }
@@ -144,18 +170,29 @@ fn serve(service: OriginService, node: &Node) -> (Runtime, RemoteUrl) {
 #[expect(clippy::panic, reason = "A benchmark fails by panicking.")]
 fn land(service: &OriginService, snapshot: TreeId) -> Base {
     let store = service.store();
-    let tip = store.head(&TargetName::MAIN).unwrap().unwrap().acceptance;
+    let tip = store
+        .head(&TargetName::MAIN)
+        .expect("the head is readable")
+        .expect("the target has a head")
+        .acceptance;
     let (description, revision) = revision(Base::Acceptance(tip), snapshot);
-    let change = revision.decode_as::<Revision>().unwrap().change;
+    let change = revision
+        .decode_as::<Revision>()
+        .expect("the revision decodes")
+        .change;
     let pack = Pack {
         objects: vec![description, revision],
     };
-    service.put_records(&Caller::Owner, pack).unwrap();
+    service
+        .put_records(&Caller::Owner, pack)
+        .expect("the records are stored");
     let request = LandRequest {
         proposal: Proposal::Change(change),
         onto: None,
     };
-    let landed = service.land(&Caller::Owner, &request).unwrap();
+    let landed = service
+        .land(&Caller::Owner, &request)
+        .expect("the change lands");
     let [Landing::Landed { acceptance, .. }] = landed.landings[..] else {
         panic!("{landed:?}")
     };
@@ -167,13 +204,13 @@ fn land(service: &OriginService, snapshot: TreeId) -> Base {
 fn revision(base: Base, snapshot: TreeId) -> (EncodedObject, EncodedObject) {
     let description = EncodedObject::attachment(b"bench");
     let revision = Revision {
-        change: ChangeId::random().unwrap(),
+        change: ChangeId::random().expect("the system has randomness"),
         predecessors: Vec::new(),
         base,
         deps: Vec::new(),
         snapshot,
         description: description.id().into(),
-        author: "user:bench".parse().unwrap(),
+        author: "user:bench".parse().expect("the text parses"),
     }
     .encode();
     (description, revision)
@@ -181,13 +218,14 @@ fn revision(base: Base, snapshot: TreeId) -> (EncodedObject, EncodedObject) {
 
 impl Setup {
     fn remote(&self) -> Remote {
-        Remote::open(&self.url, self.node.clone(), Some("bench".to_owned())).unwrap()
+        Remote::open(&self.url, self.node.clone(), Some("bench".to_owned()))
+            .expect("the remote opens")
     }
 }
 
 /// The user the benchmarks push as.
 fn bench_user() -> Principal {
-    "user:bench".parse().unwrap()
+    "user:bench".parse().expect("the text parses")
 }
 
 /// Fetches every file of the snapshot into an empty repository, as a clone
@@ -198,20 +236,31 @@ fn clone_snapshot(bencher: Bencher<'_, '_>) {
     let remote = setup.remote();
     bencher
         .with_inputs(|| {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = tempfile::tempdir().expect("a temporary directory is created");
             let store = Store::new(dir.path().join(".origin"), Native::default());
-            store.init().unwrap();
+            store.init().expect("the store initializes");
             let Base::Acceptance(tip) = setup.tip else {
                 unreachable!("the tip is an acceptance")
             };
             store
-                .write_all(&[setup.client.read(tip.into()).unwrap()])
-                .unwrap();
+                .write_all(&[setup
+                    .client
+                    .read(tip.into())
+                    .expect("the records are stored")])
+                .expect("the records are stored");
             (dir, store)
         })
         .bench_local_refs(|(_, store)| {
-            let sync = Sync::new(store, &remote, "laptop".parse().unwrap(), bench_user());
-            assert!(sync.need(setup.tip.into(), &[]).unwrap());
+            let sync = Sync::new(
+                store,
+                &remote,
+                "laptop".parse().expect("the text parses"),
+                bench_user(),
+            );
+            assert!(
+                sync.need(setup.tip.into(), &[])
+                    .expect("the records are needed")
+            );
         });
 }
 
@@ -223,14 +272,15 @@ fn fetch_100_edited(bencher: Bencher<'_, '_>) {
     let sync = Sync::new(
         &setup.client,
         &remote,
-        "laptop".parse().unwrap(),
+        "laptop".parse().expect("the text parses"),
         bench_user(),
     );
     let next = AtomicUsize::new(0);
     bencher
         .with_inputs(|| setup.theirs[next.fetch_add(1, Ordering::Relaxed) % SAMPLES as usize])
         .bench_local_values(|revision| {
-            sync.need(revision, &[setup.snapshot]).unwrap();
+            sync.need(revision, &[setup.snapshot])
+                .expect("the records are needed");
         });
 }
 
@@ -243,7 +293,7 @@ fn push_100_edited(bencher: Bencher<'_, '_>) {
     let sync = Sync::new(
         &setup.client,
         &remote,
-        "laptop".parse().unwrap(),
+        "laptop".parse().expect("the text parses"),
         bench_user(),
     );
     let next = AtomicUsize::new(0);
@@ -251,12 +301,18 @@ fn push_100_edited(bencher: Bencher<'_, '_>) {
         .with_inputs(|| {
             let snapshot = setup.ours[next.fetch_add(1, Ordering::Relaxed) % SAMPLES as usize];
             let (description, revision) = revision(setup.tip, snapshot);
-            let change = revision.decode_as::<Revision>().unwrap().change;
-            setup.client.write_all(&[description, revision]).unwrap();
+            let change = revision
+                .decode_as::<Revision>()
+                .expect("the revision decodes")
+                .change;
+            setup
+                .client
+                .write_all(&[description, revision])
+                .expect("the records are stored");
             change
         })
         .bench_local_values(|change| {
-            let pushed = sync.push(&[change]).unwrap();
+            let pushed = sync.push(&[change]).expect("the push is accepted");
             assert_eq!(pushed.revisions, 1);
         });
 }
@@ -277,12 +333,30 @@ struct History {
 }
 
 static HISTORY_SETUP: LazyLock<History> = LazyLock::new(|| {
-    let [server, client] = [(); 2].map(|()| tempfile::tempdir().unwrap());
-    let node = Node::new("hosted".parse().unwrap(), NodeKey::from_bytes(&[7; 32]));
-    let policy = Policy::initial(&node.name, &node.key().unwrap().public(), None);
-    let service = OriginService::create(server.path().join("demo"), node.clone(), &policy).unwrap();
-    let tip = service.store().head(&TargetName::MAIN).unwrap().unwrap();
-    let state = service.store().get(tip.acceptance).unwrap().body().state;
+    let [server, client] =
+        [(); 2].map(|()| tempfile::tempdir().expect("a temporary directory is created"));
+    let node = Node::new(
+        "hosted".parse().expect("the text parses"),
+        NodeKey::from_bytes(&[7; 32]),
+    );
+    let policy = Policy::initial(
+        &node.name,
+        &node.key().expect("the node key is valid").public(),
+        None,
+    );
+    let service = OriginService::create(server.path().join("demo"), node.clone(), &policy)
+        .expect("the repository is created");
+    let tip = service
+        .store()
+        .head(&TargetName::MAIN)
+        .expect("the head is readable")
+        .expect("the target has a head");
+    let state = service
+        .store()
+        .get(tip.acceptance)
+        .expect("the record is stored")
+        .body()
+        .state;
     let description = EncodedObject::attachment(b"bench");
     let mut objects = vec![description.clone()];
     let mut changes = Vec::new();
@@ -302,7 +376,7 @@ static HISTORY_SETUP: LazyLock<History> = LazyLock::new(|| {
         .encode();
         let statement = Statement {
             subject: RecordId::Revision(revision.id().into()),
-            kind: Kind::new("ci.test").unwrap(),
+            kind: Kind::new("ci.test").expect("the name is valid"),
             verdict: Some(Verdict::Pass),
             issuer: bench_user(),
             inputs: None,
@@ -316,14 +390,21 @@ static HISTORY_SETUP: LazyLock<History> = LazyLock::new(|| {
     }
     service
         .put_records(&Caller::Owner, Pack { objects })
-        .unwrap();
+        .expect("the records are stored");
     let (runtime, url) = serve(service, &node);
 
     let store = Store::new(client.path().join(".origin"), Native::default());
-    store.init().unwrap();
-    let remote = Remote::open(&url, node, Some("bench".to_owned())).unwrap();
-    let sync = Sync::new(&store, &remote, "laptop".parse().unwrap(), bench_user());
-    let fetch = sync.fetch(&[TargetName::MAIN], &changes, None).unwrap();
+    store.init().expect("the store initializes");
+    let remote = Remote::open(&url, node, Some("bench".to_owned())).expect("the remote opens");
+    let sync = Sync::new(
+        &store,
+        &remote,
+        "laptop".parse().expect("the text parses"),
+        bench_user(),
+    );
+    let fetch = sync
+        .fetch(&[TargetName::MAIN], &changes, None)
+        .expect("the remote answers");
     assert_eq!(fetch.fetched.revisions, HISTORY as usize);
     let cursor = fetch.cursor;
     History {
@@ -344,11 +425,13 @@ fn fetch_unchanged(bencher: Bencher<'_, '_>) {
     let sync = Sync::new(
         &history.client,
         &history.remote,
-        "laptop".parse().unwrap(),
+        "laptop".parse().expect("the text parses"),
         bench_user(),
     );
     bencher.bench_local(|| {
-        let fetch = sync.fetch(&[], &[], Some(&history.cursor)).unwrap();
+        let fetch = sync
+            .fetch(&[], &[], Some(&history.cursor))
+            .expect("the remote answers");
         assert_eq!(fetch.fetched, Fetched::default());
     });
 }
@@ -361,11 +444,11 @@ fn fetch_unchanged_without_cursor(bencher: Bencher<'_, '_>) {
     let sync = Sync::new(
         &history.client,
         &history.remote,
-        "laptop".parse().unwrap(),
+        "laptop".parse().expect("the text parses"),
         bench_user(),
     );
     bencher.bench_local(|| {
-        let fetch = sync.fetch(&[], &[], None).unwrap();
+        let fetch = sync.fetch(&[], &[], None).expect("the remote answers");
         assert_eq!(fetch.fetched, Fetched::default());
     });
 }
