@@ -55,21 +55,21 @@ fn unrelated_histories_have_none() {
 
 #[test]
 fn truncated_history_reports_incomplete_when_hidden_parents_could_matter() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
     let store = Store::new(
         dir.path().join(".origin"),
         origin_platform::Native::default(),
     );
-    store.init().unwrap();
+    store.init().expect("the repository initializes");
     let empty_obj = Tree::default().encode();
     let empty: TreeId = empty_obj.id().into();
-    store.write_all(&[empty_obj]).unwrap();
+    store.write_all(&[empty_obj]).expect("the tree is stored");
 
     let unheld_intermediary = ancestry(&[(2, &[1]), (3, &[1]), (4, &[3])]);
     assert_eq!(
         unheld_intermediary
             .merge_base_checked(&store, &[2, 4], &HashSet::from([3]))
-            .unwrap(),
+            .expect("the merge base is computed"),
         MergeBase::Incomplete,
         "truncated node above an older shared base may hide a newer base"
     );
@@ -78,7 +78,7 @@ fn truncated_history_reports_incomplete_when_hidden_parents_could_matter() {
     assert_eq!(
         crisscross
             .merge_base_checked(&store, &[4, 5], &HashSet::from([2, 3]))
-            .unwrap(),
+            .expect("the merge base is computed"),
         MergeBase::Incomplete,
         "criss-cross bases truncated before their own shared ancestor"
     );
@@ -87,7 +87,7 @@ fn truncated_history_reports_incomplete_when_hidden_parents_could_matter() {
     assert_eq!(
         post_clone
             .merge_base_checked(&store, &[2, 3], &HashSet::from([1]))
-            .unwrap(),
+            .expect("the merge base is computed"),
         MergeBase::Exact(Some(empty)),
         "truncation at or below the shared base cannot hide a newer base"
     );
@@ -96,7 +96,7 @@ fn truncated_history_reports_incomplete_when_hidden_parents_could_matter() {
     assert_eq!(
         fast_forward
             .merge_base_checked(&store, &[1, 3], &HashSet::from([1, 3]))
-            .unwrap(),
+            .expect("the merge base is computed"),
         MergeBase::Exact(Some(empty)),
         "one side descending from the other is exact despite truncation"
     );
