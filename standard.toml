@@ -20,6 +20,3 @@ scopes = [
   "xtask",
 ]
 approvers = ["PiquelChips"]
-# Exceptions are only reported until the open stack, which predates the
-# standard, lands.
-enforce-lint-exceptions = false
