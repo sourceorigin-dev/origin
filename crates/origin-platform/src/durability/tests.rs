@@ -224,18 +224,20 @@ fn a_failed_batch_sync_publishes_nothing() {
 
 #[test]
 fn layers_are_published_in_order() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().expect("a temporary directory is created");
     let root = root.path();
     for dir in ["a", "b", "c"] {
-        fs::create_dir(root.join(dir)).unwrap();
+        fs::create_dir(root.join(dir)).expect("the directory is created");
     }
     let recorder = Recorder::default();
     let write = DurableWrite::new(&recorder);
     write
         .stage_in(1, root.join("b/2"), |file| file.write_all(b"two"))
-        .unwrap();
-    write.stage(root.join("a/1"), b"one").unwrap();
-    write.commit().unwrap();
+        .expect("the file is staged");
+    write
+        .stage(root.join("a/1"), b"one")
+        .expect("the file is staged");
+    write.commit().expect("the layers are published");
     assert_eq!(
         recorder.take(),
         [
@@ -249,12 +251,17 @@ fn layers_are_published_in_order() {
     );
 
     let write = DurableWrite::new(&recorder);
-    write.stage(root.join("a/blocked"), b"one").unwrap();
+    write
+        .stage(root.join("a/blocked"), b"one")
+        .expect("the file is staged");
     write
         .stage_in(1, root.join("c/after"), |file| file.write_all(b"two"))
-        .unwrap();
-    fs::create_dir_all(root.join("a/blocked/full")).unwrap();
-    assert_eq!(write.commit().unwrap_err().op, Op::Publish);
+        .expect("the file is staged");
+    fs::create_dir_all(root.join("a/blocked/full")).expect("the directory is created");
+    assert_eq!(
+        write.commit().expect_err("the publish is refused").op,
+        Op::Publish
+    );
     assert_eq!(names(&root.join("c")), Vec::<String>::new());
 }
 
