@@ -926,16 +926,17 @@ pub(crate) mod tests {
             for component in dir.into_iter().flat_map(|dir| dir.split('/')) {
                 let node = builder
                     .entries
-                    .entry(EntryName::new(component).unwrap())
+                    .entry(EntryName::new(component).expect("the name is valid"))
                     .or_insert_with(|| Node::Dir(Self::default()));
                 let Node::Dir(child) = node else {
                     panic!("{component} is a file")
                 };
                 builder = child;
             }
-            builder
-                .entries
-                .insert(EntryName::new(name).unwrap(), Node::File(entry));
+            builder.entries.insert(
+                EntryName::new(name).expect("the name is valid"),
+                Node::File(entry),
+            );
         }
 
         /// Writes every tree to the store and returns the root's id.
@@ -955,7 +956,9 @@ pub(crate) mod tests {
                 })
                 .collect();
             let encoded = tree.encode();
-            store.write_all(std::slice::from_ref(&encoded)).unwrap();
+            store
+                .write_all(std::slice::from_ref(&encoded))
+                .expect("the objects are stored");
             encoded.id().into()
         }
     }
@@ -977,9 +980,9 @@ pub(crate) mod tests {
 
     #[test]
     fn diffs_files_across_directories() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let store = Store::new(dir.path().join(".origin"), Native::default());
-        store.init().unwrap();
+        store.init().expect("the repository initializes");
         let old = build(
             &store,
             &[
@@ -1000,7 +1003,7 @@ pub(crate) mod tests {
             ],
         );
 
-        let changes = store.diff(old, new).unwrap();
+        let changes = store.diff(old, new).expect("the diff is computed");
         let summary: Vec<_> = changes
             .iter()
             .map(|c| (c.path.as_str(), c.old.is_some(), c.new.is_some()))
@@ -1016,16 +1019,19 @@ pub(crate) mod tests {
                 ("swap/now-dir", false, true),
             ]
         );
-        assert_eq!(store.diff(old, old).unwrap(), []);
+        assert_eq!(store.diff(old, old).expect("the diff is computed"), []);
         let empty = build(&store, &[]);
-        assert_eq!(store.diff(empty, old).unwrap().len(), 5);
+        assert_eq!(
+            store.diff(empty, old).expect("the diff is computed").len(),
+            5
+        );
     }
 
     #[test]
     fn lists_what_the_haves_lack() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let store = Store::new(dir.path().join(".origin"), Native::default());
-        store.init().unwrap();
+        store.init().expect("the repository initializes");
         let old = build(
             &store,
             &[
@@ -1053,31 +1059,59 @@ pub(crate) mod tests {
         };
 
         assert_eq!(
-            paths(store.added(new, &[old], &[], None).unwrap()),
+            paths(
+                store
+                    .added(new, &[old], &[], None)
+                    .expect("the paths are added")
+            ),
             ["/", "docs", "docs/copy", "edit", "edit/b", "file"],
             "`file/now-dir` has the content of `docs/copy`, listed first"
         );
         assert_eq!(
-            store.added(new, &[], &[], None).unwrap().len(),
+            store
+                .added(new, &[], &[], None)
+                .expect("the paths are added")
+                .len(),
             8,
             "5 trees, and 5 files of 3 contents"
         );
-        assert_eq!(store.added(new, &[new], &[], None).unwrap(), []);
+        assert_eq!(
+            store
+                .added(new, &[new], &[], None)
+                .expect("the paths are added"),
+            []
+        );
         let empty = build(&store, &[]);
         assert_eq!(
-            paths(store.added(new, &[empty, old], &[], None).unwrap()),
-            paths(store.added(new, &[old], &[], None).unwrap()),
+            paths(
+                store
+                    .added(new, &[empty, old], &[], None)
+                    .expect("the paths are added")
+            ),
+            paths(
+                store
+                    .added(new, &[old], &[], None)
+                    .expect("the paths are added")
+            ),
             "any have holding an object is enough"
         );
 
-        let only = |path: &str| [RepoPath::new(path).unwrap()];
+        let only = |path: &str| [RepoPath::new(path).expect("the path is valid")];
         assert_eq!(
-            paths(store.added(new, &[], &only("edit/b"), None).unwrap()),
+            paths(
+                store
+                    .added(new, &[], &only("edit/b"), None)
+                    .expect("the paths are added")
+            ),
             ["/", "edit", "edit/b"],
             "the trees on the way, then the path"
         );
         assert_eq!(
-            paths(store.added(new, &[old], &only("same"), None).unwrap()),
+            paths(
+                store
+                    .added(new, &[old], &only("same"), None)
+                    .expect("the paths are added")
+            ),
             ["/"]
         );
     }
@@ -1087,17 +1121,22 @@ pub(crate) mod tests {
         let empty = build(store, &[]);
         store
             .diff(empty, tree)
-            .unwrap()
+            .expect("the diff is computed")
             .into_iter()
-            .map(|change| (change.path.as_str().to_owned(), change.new.unwrap().id))
+            .map(|change| {
+                (
+                    change.path.as_str().to_owned(),
+                    change.new.expect("the path is in the new tree").id,
+                )
+            })
             .collect()
     }
 
     #[test]
     fn merges_changes_to_different_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let store = Store::new(dir.path().join(".origin"), Native::default());
-        store.init().unwrap();
+        store.init().expect("the repository initializes");
         let base = build(
             &store,
             &[
@@ -1118,7 +1157,9 @@ pub(crate) mod tests {
                 ("same", "s2"),
             ],
         );
-        let merge = store.merge(Some(base), ours, theirs).unwrap();
+        let merge = store
+            .merge(Some(base), ours, theirs)
+            .expect("the trees merge");
         assert_eq!(merge.conflicts, Conflicts::default());
         let expected = build(
             &store,
@@ -1136,15 +1177,17 @@ pub(crate) mod tests {
             "the merged trees are returned to be written"
         );
 
-        let unchanged = store.merge(Some(base), ours, base).unwrap();
+        let unchanged = store
+            .merge(Some(base), ours, base)
+            .expect("the trees merge");
         assert_eq!((unchanged.tree, unchanged.trees), (ours, Vec::new()));
     }
 
     #[test]
     fn conflicts_keep_ours() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let store = Store::new(dir.path().join(".origin"), Native::default());
-        store.init().unwrap();
+        store.init().expect("the repository initializes");
         let base = build(
             &store,
             &[("edit", "1"), ("dir/removed", "r"), ("file", "f")],
@@ -1157,7 +1200,9 @@ pub(crate) mod tests {
             &store,
             &[("edit", "theirs"), ("file/now-dir", "d"), ("other", "o")],
         );
-        let merge = store.merge(Some(base), ours, theirs).unwrap();
+        let merge = store
+            .merge(Some(base), ours, theirs)
+            .expect("the trees merge");
         let paths: Vec<_> = merge
             .conflicts
             .paths()
@@ -1180,7 +1225,7 @@ pub(crate) mod tests {
         );
         assert_eq!(files(&store, merge.tree), files(&store, expected));
 
-        let unrelated = store.merge(None, ours, theirs).unwrap();
+        let unrelated = store.merge(None, ours, theirs).expect("the trees merge");
         let paths: Vec<_> = unrelated
             .conflicts
             .paths()
@@ -1192,20 +1237,24 @@ pub(crate) mod tests {
 
     #[test]
     fn looks_entries_up_by_path() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let store = Store::new(dir.path().join(".origin"), Native::default());
-        store.init().unwrap();
+        store.init().expect("the repository initializes");
         let root = build(&store, &[("src/lib.rs", "lib"), ("README", "r")]);
         let mut snapshots = Snapshots::new(&store);
         let mut at = |path: &str| {
             snapshots
-                .entry_at(root, &RepoPath::new(path).unwrap())
-                .unwrap()
+                .entry_at(root, &RepoPath::new(path).expect("the path is valid"))
+                .expect("the snapshot reads")
         };
 
         assert_eq!(at("src/lib.rs"), Some(file("lib")));
-        assert_eq!(at("").unwrap().id, root.into(), "the root is the snapshot");
-        assert!(at("src").unwrap().kind.is_tree());
+        assert_eq!(
+            at("").expect("the revision exists").id,
+            root.into(),
+            "the root is the snapshot"
+        );
+        assert!(at("src").expect("the revision exists").kind.is_tree());
         for missing in ["nope", "src/nope", "README/inside"] {
             assert_eq!(at(missing), None, "{missing}");
         }
@@ -1221,16 +1270,16 @@ mod withheld_tests {
     use super::*;
 
     fn path(path: &str) -> RepoPath {
-        RepoPath::new(path).unwrap()
+        RepoPath::new(path).expect("the path is valid")
     }
 
     /// Builds a snapshot of `src/lib.rs` and `secrets/key` for each of `keys`,
     /// the content of `secrets/key`, in a store that lacks `secrets` because its
     /// remote withholds it.
     fn withheld(keys: &[&str]) -> (tempfile::TempDir, Store, Vec<TreeId>) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let store = Store::new(dir.path().join(".origin"), Native::default());
-        store.init().unwrap();
+        store.init().expect("the repository initializes");
         let snapshots: Vec<_> = keys
             .iter()
             .map(|key| build(&store, &[("src/lib.rs", "lib"), ("secrets/key", key)]))
@@ -1240,12 +1289,12 @@ mod withheld_tests {
             .map(|&snapshot| {
                 Snapshots::new(&store)
                     .entry_at(snapshot, &path("secrets"))
-                    .unwrap()
-                    .unwrap()
+                    .expect("the snapshot reads")
+                    .expect("the entry exists")
                     .id
             })
             .collect();
-        store.remove(&secrets).unwrap();
+        store.remove(&secrets).expect("the entry is removed");
         let readable = PathAccess::new(Level::Write, [(path("secrets"), Level::None)]);
         (dir, store.with_withheld(readable), snapshots)
     }
@@ -1257,18 +1306,28 @@ mod withheld_tests {
             unreachable!()
         };
         assert_eq!(
-            store.diff(base, ours).unwrap(),
+            store.diff(base, ours).expect("the diff is computed"),
             [],
             "only the secret differs"
         );
-        let merge = store.merge(Some(base), ours, theirs).unwrap();
+        let merge = store
+            .merge(Some(base), ours, theirs)
+            .expect("the trees merge");
         assert_eq!(
             merge.conflicts.paths(),
             [path("secrets")],
             "compared by id, as a file"
         );
-        assert_eq!(store.merge(Some(base), base, theirs).unwrap().tree, theirs);
-        let walked = store.added(ours, &[], &[], None).unwrap();
+        assert_eq!(
+            store
+                .merge(Some(base), base, theirs)
+                .expect("the trees merge")
+                .tree,
+            theirs
+        );
+        let walked = store
+            .added(ours, &[], &[], None)
+            .expect("the paths are added");
         assert!(
             walked
                 .iter()
@@ -1281,19 +1340,27 @@ mod withheld_tests {
         let (_dir, store, snapshots) = withheld(&["a"]);
         let kept = snapshots[0];
         let files = build(&store, &[("src/lib.rs", "edited"), ("new", "n")]);
-        let (tree, trees) = store.keep_withheld(files, kept).unwrap();
-        store.write_all(&trees).unwrap();
-        let changes = store.diff(kept, tree).unwrap();
+        let (tree, trees) = store
+            .keep_withheld(files, kept)
+            .expect("the withheld records are kept");
+        store.write_all(&trees).expect("the objects are stored");
+        let changes = store.diff(kept, tree).expect("the diff is computed");
         let paths: Vec<_> = changes.iter().map(|change| change.path.as_str()).collect();
         assert_eq!(paths, ["new", "src/lib.rs"]);
         let secrets = |tree| {
             Snapshots::new(&store)
                 .entry_at(tree, &path("secrets"))
-                .unwrap()
+                .expect("the snapshot reads")
         };
         assert_eq!(secrets(tree), secrets(kept), "the secret stays as it was");
 
         let unchanged = build(&store, &[("src/lib.rs", "lib")]);
-        assert_eq!(store.keep_withheld(unchanged, kept).unwrap().0, kept);
+        assert_eq!(
+            store
+                .keep_withheld(unchanged, kept)
+                .expect("the withheld records are kept")
+                .0,
+            kept
+        );
     }
 }

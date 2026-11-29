@@ -421,24 +421,29 @@ mod tests {
 
     #[test]
     fn only_one_clone_claims_a_directory() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let root = dir.path().join("clone");
-        Workspace::claim(&root).unwrap();
-        fs::write(root.join(".origin/remote"), "elsewhere\n").unwrap();
-        let error = Workspace::claim(&root).unwrap_err();
+        Workspace::claim(&root).expect("the claim is made");
+        fs::write(root.join(".origin/remote"), "elsewhere\n").expect("the file is written");
+        let error = Workspace::claim(&root).expect_err("the claim is refused");
         assert!(matches!(error, WorkspaceError::NotEmpty(_)), "{error}");
         assert!(root.join(".origin/remote").exists());
     }
 
     #[test]
     fn a_failed_clone_empties_the_directory_it_found_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir_all(dir.path().join(".origin/objects")).unwrap();
-        fs::create_dir(dir.path().join("src")).unwrap();
-        fs::write(dir.path().join("src/lib.rs"), "fn lib() {}\n").unwrap();
-        fs::write(dir.path().join("README.md"), "hello\n").unwrap();
-        Workspace::undo_clone(dir.path(), None).unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
+        fs::create_dir_all(dir.path().join(".origin/objects")).expect("the directory is created");
+        fs::create_dir(dir.path().join("src")).expect("the directory is created");
+        fs::write(dir.path().join("src/lib.rs"), "fn lib() {}\n").expect("the file is written");
+        fs::write(dir.path().join("README.md"), "hello\n").expect("the file is written");
+        Workspace::undo_clone(dir.path(), None).expect("the clone is undone");
         assert!(dir.path().is_dir());
-        assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+        assert!(
+            fs::read_dir(dir.path())
+                .expect("the directory is read")
+                .next()
+                .is_none()
+        );
     }
 }

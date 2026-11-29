@@ -281,12 +281,12 @@ mod tests {
 
     #[test]
     fn parses_urls() {
-        let url = RemoteUrl::parse("http://localhost:7878/demo/").unwrap();
+        let url = RemoteUrl::parse("http://localhost:7878/demo/").expect("the text parses");
         assert_eq!(
             url,
             RemoteUrl::Http {
                 base: "http://localhost:7878".to_owned(),
-                repo: RepoName::new("demo").unwrap(),
+                repo: RepoName::new("demo").expect("the name is valid"),
             }
         );
         assert_eq!(url.to_string(), "http://localhost:7878/demo");
@@ -294,7 +294,8 @@ mod tests {
         assert!(RemoteUrl::parse("http://localhost").is_err());
         assert!(RemoteUrl::parse("http://localhost/.hidden").is_err());
         assert!(RemoteUrl::parse("https://localhost/demo").is_err());
-        let RemoteUrl::Path(path) = RemoteUrl::parse("server/demo").unwrap() else {
+        let RemoteUrl::Path(path) = RemoteUrl::parse("server/demo").expect("the text parses")
+        else {
             panic!("expected a path");
         };
         assert!(path.is_absolute() && path.ends_with("server/demo"));
