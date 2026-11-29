@@ -1,6 +1,8 @@
 //! Tests the HTTP API by calling every SDK method against a real server that
 //! hosts its own repositories.
 
+#![expect(clippy::expect_used, reason = "Test helpers fail by panicking.")]
+
 use std::collections::BTreeMap;
 use std::slice;
 use std::time::{Duration, Instant};
@@ -48,11 +50,17 @@ struct Server {
 impl Server {
     const TOKENS: &str = "\"user:ada\" = \"ada-token\"\n\"user:ci\" = \"ci-token\"\n";
 
-    #[expect(clippy::expect_used, reason = "A test helper fails by panicking.")]
     async fn start() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let node = Node::new("hosted".parse().unwrap(), NodeKey::from_bytes(&[7; 32]));
-        let open = Policy::initial(&node.name, &node.key().unwrap().public(), None);
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
+        let node = Node::new(
+            "hosted".parse().expect("the text parses"),
+            NodeKey::from_bytes(&[7; 32]),
+        );
+        let open = Policy::initial(
+            &node.name,
+            &node.key().expect("the node key is valid").public(),
+            None,
+        );
         let strict = format!(
             "[nodes]\nhosted = \"{}\"\n[targets.policy]\nauthority = \"node:hosted\"\n\
              [targets.main]\nauthority = \"node:hosted\"\n\
@@ -61,11 +69,11 @@ impl Server {
              \"user:ci\" = [\"annotate ci.*\"]\n\
              [[paths]]\npath = \"/\"\ngrants = {{ all = \"read\", \"user:ada\" = \"write\" }}\n\
              [[paths]]\npath = \"secrets\"\ngrants = {{ all = \"none\", \"user:ada\" = \"write\" }}\n",
-            node.key().unwrap().public()
+            node.key().expect("the node key is valid").public()
         );
-        let tokens: StaticTokens = toml::from_str(Self::TOKENS).unwrap();
+        let tokens: StaticTokens = toml::from_str(Self::TOKENS).expect("the TOML parses");
         let mut repositories = Repositories::new(Credentials::new(
-            node.key().unwrap().public(),
+            node.key().expect("the node key is valid").public(),
             Box::new(tokens),
         ));
         for (name, policy) in [("demo", open), ("strict", strict)] {
@@ -85,10 +93,10 @@ impl Server {
         Self {
             _dir: dir,
             base: format!("http://{address}"),
-            demo: client.repo("demo".parse().unwrap()),
-            strict: client.repo("strict".parse().unwrap()),
-            ci: ci.repo("strict".parse().unwrap()),
-            anonymous: anonymous.repo("strict".parse().unwrap()),
+            demo: client.repo("demo".parse().expect("the text parses")),
+            strict: client.repo("strict".parse().expect("the text parses")),
+            ci: ci.repo("strict".parse().expect("the text parses")),
+            anonymous: anonymous.repo("strict".parse().expect("the text parses")),
             client,
         }
     }
@@ -102,7 +110,6 @@ struct Made {
 }
 
 impl Made {
-    #[expect(clippy::expect_used, reason = "A test helper fails by panicking.")]
     fn revision(
         change: ChangeId,
         base: Base,
@@ -136,7 +143,7 @@ impl Made {
             deps: Vec::new(),
             snapshot: tree.id().into(),
             description: AttachmentId::from(description.id()),
-            author: "user:ada".parse().unwrap(),
+            author: "user:ada".parse().expect("the text parses"),
         }
         .encode();
         let id = revision.id().into();
@@ -157,7 +164,7 @@ impl Made {
             deps: Vec::new(),
             snapshot: tree,
             description: description.id().into(),
-            author: "user:ada".parse().unwrap(),
+            author: "user:ada".parse().expect("the text parses"),
         }
         .encode();
         let id = revision.id().into();
@@ -180,7 +187,7 @@ impl Made {
                 kind: EntryKind::File,
                 id: blob.id(),
             };
-            tree.insert(EntryName::new(path).unwrap(), entry);
+            tree.insert(EntryName::new(path).expect("the name is valid"), entry);
             objects.push(blob);
         }
         for (dir, files) in dirs {
@@ -188,7 +195,7 @@ impl Made {
                 kind: EntryKind::Tree,
                 id: Self::tree(&files, objects).into(),
             };
-            tree.insert(EntryName::new(dir).unwrap(), entry);
+            tree.insert(EntryName::new(dir).expect("the name is valid"), entry);
         }
         let encoded = tree.encode();
         let id = encoded.id().into();
@@ -210,21 +217,20 @@ async fn main_tip(repo: &Repo) -> Base {
 
 /// Returns the latest acceptance of `main`.
 async fn main_head(repo: &Repo) -> AcceptanceId {
-    let targets = repo.targets().await.unwrap();
+    let targets = repo.targets().await.expect("the server answers");
     let main = targets
         .iter()
         .find(|target| target.name == TargetName::MAIN)
-        .unwrap();
+        .expect("the main target exists");
     main.head.acceptance
 }
 
-#[expect(clippy::expect_used, reason = "A test helper fails by panicking.")]
 fn ci_test(subject: RevisionId, issuer: &str) -> EncodedObject {
     Statement {
         subject: RecordId::Revision(subject),
         kind: Kind::new("ci.test").expect("`Kind::new()` succeeds"),
         verdict: Some(Verdict::Pass),
-        issuer: issuer.parse().unwrap(),
+        issuer: issuer.parse().expect("the text parses"),
         inputs: None,
         payload: None,
         supersedes: None,
@@ -389,22 +395,27 @@ async fn puts_refuse_objects_named_as_another_kind() {
         deps: Vec::new(),
         snapshot: blob.id().into(),
         description: description.id().into(),
-        author: "user:ada".parse().unwrap(),
+        author: "user:ada".parse().expect("the text parses"),
     }
     .encode();
     let objects = vec![blob.clone(), description, revision];
     assert_eq!(refused(objects).await, ErrorCode::BadRequest);
 
     let made = Made::nested(change(2), base, &[("src/lib.rs", "fn a() {}")]);
-    repo.put_records(&made.pack()).await.unwrap();
+    repo.put_records(&made.pack())
+        .await
+        .expect("the records are stored");
     let src = made.objects[1].id();
     for (kind, id) in [
         (EntryKind::Tree, made.objects[0].id()),
         (EntryKind::File, src),
     ] {
-        let tree: Tree = [(EntryName::new("x").unwrap(), TreeEntry { kind, id })]
-            .into_iter()
-            .collect();
+        let tree: Tree = [(
+            EntryName::new("x").expect("the name is valid"),
+            TreeEntry { kind, id },
+        )]
+        .into_iter()
+        .collect();
         assert_eq!(refused(vec![tree.encode()]).await, ErrorCode::BadRequest);
     }
 
@@ -422,7 +433,7 @@ async fn puts_refuse_objects_named_as_another_kind() {
         deps: Vec::new(),
         snapshot: attachment.id().into(),
         description: attachment.id().into(),
-        author: "user:ada".parse().unwrap(),
+        author: "user:ada".parse().expect("the text parses"),
     };
     assert_eq!(refused(vec![both.encode()]).await, ErrorCode::BadRequest);
     let entry = |kind| TreeEntry {
@@ -458,25 +469,28 @@ async fn pushes_compare_and_swap_the_heads_they_saw() {
     let first = Made::revision(change(1), base, Vec::new(), &[("a", "first")]);
     repo.push_records(&first.pack(), &expect(&[]))
         .await
-        .unwrap();
+        .expect("the server answers");
 
     let left = Made::revision(change(1), base, vec![first.id], &[("a", "left")]);
     let right = Made::revision(change(1), base, vec![first.id], &[("a", "right")]);
     repo.push_records(&left.pack(), &expect(&[first.id]))
         .await
-        .unwrap();
+        .expect("the server answers");
     let error = repo
         .push_records(&right.pack(), &expect(&[first.id]))
         .await
-        .unwrap_err();
+        .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::Conflict);
     let request = InventoryRequest {
         changes: vec![change(1)],
     };
-    assert_eq!(repo.inventory(&request).await.unwrap()[0].heads, [left.id]);
+    assert_eq!(
+        repo.inventory(&request).await.expect("the server answers")[0].heads,
+        [left.id]
+    );
     repo.push_records(&right.pack(), &expect(&[left.id]))
         .await
-        .unwrap();
+        .expect("the server answers");
 }
 
 #[tokio::test]
@@ -495,9 +509,9 @@ async fn promotions_must_match_their_original() {
         subject: RecordId::Revision(made.id),
         kind: Kind::new("ci.test").expect("`Kind::new()` succeeds"),
         verdict: Some(Verdict::Pass),
-        issuer: "user:ada".parse().unwrap(),
+        issuer: "user:ada".parse().expect("the text parses"),
         inputs: Some(Inputs {
-            paths: vec!["a.txt".parse().unwrap()],
+            paths: vec!["a.txt".parse().expect("the text parses")],
             target_paths: Vec::new(),
             definition: Digest::of(b"test"),
             toolchain: Digest::of(b"rustc"),
@@ -597,7 +611,10 @@ async fn fetches_snapshots_by_walking_them() {
         paths: Vec::new(),
         skip: 0,
     };
-    let error = repo.fetch_snapshot(&subtree).await.unwrap_err();
+    let error = repo
+        .fetch_snapshot(&subtree)
+        .await
+        .expect_err("the request is refused");
     assert_eq!(
         code(error),
         ErrorCode::BadRequest,
@@ -607,7 +624,10 @@ async fn fetches_snapshots_by_walking_them() {
         of: RecordId::Revision(description.id().into()),
         ..subtree
     };
-    let error = repo.fetch_snapshot(&missing).await.unwrap_err();
+    let error = repo
+        .fetch_snapshot(&missing)
+        .await
+        .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::NotFound);
 }
 
@@ -676,7 +696,7 @@ async fn reads_statements_and_revisions() {
             changes: vec![change(1), change(9)],
         })
         .await
-        .unwrap();
+        .expect("the server answers");
     let [known, unknown] = &inventories[..] else {
         panic!("{inventories:?}")
     };
@@ -836,21 +856,33 @@ async fn landings_wait_for_evidence() {
         objects: vec![ci_test(made.id, "user:ci")],
     };
     assert_eq!(
-        code(repo.put_records(&forged).await.unwrap_err()),
+        code(
+            repo.put_records(&forged)
+                .await
+                .expect_err("the request is refused")
+        ),
         ErrorCode::Forbidden
     );
     let own = Pack {
         objects: vec![ci_test(made.id, "user:ada")],
     };
     assert_eq!(
-        code(repo.put_records(&own).await.unwrap_err()),
+        code(
+            repo.put_records(&own)
+                .await
+                .expect_err("the request is refused")
+        ),
         ErrorCode::Forbidden
     );
     let before = main_head(repo).await;
-    server.ci.put_records(&forged).await.unwrap();
-    assert_eq!(repo.landings().await.unwrap(), []);
+    server
+        .ci
+        .put_records(&forged)
+        .await
+        .expect("the records are stored");
+    assert_eq!(repo.landings().await.expect("the server answers"), []);
     assert_ne!(main_head(repo).await, before);
-    let landed = repo.land(&land).await.unwrap();
+    let landed = repo.land(&land).await.expect("the server answers");
     assert!(
         matches!(landed.landings[..], [Landing::Unchanged(_)]),
         "{landed:?}"
@@ -865,7 +897,7 @@ async fn promotes_results_by_input_digest() {
     let first = Made::revision(change(1), base, vec![], &[("a.txt", "a"), ("doc", "1")]);
     let statement = Statement {
         inputs: Some(Inputs {
-            paths: vec![RepoPath::new("a.txt").unwrap()],
+            paths: vec![RepoPath::new("a.txt").expect("the name is valid")],
             target_paths: Vec::new(),
             definition: Digest::of(b"test"),
             toolchain: Digest::of(b""),
@@ -873,19 +905,23 @@ async fn promotes_results_by_input_digest() {
         }),
         ..ci_test(first.id, "user:ada")
             .decode_as::<Statement>()
-            .unwrap()
+            .expect("the statement decodes")
     }
     .encode();
     let mut pack = first.pack();
     pack.objects.push(statement.clone());
-    repo.put_records(&pack).await.unwrap();
+    repo.put_records(&pack)
+        .await
+        .expect("the records are stored");
 
     let docs_only = Made::revision(change(2), base, vec![], &[("a.txt", "a"), ("doc", "2")]);
-    repo.put_records(&docs_only.pack()).await.unwrap();
+    repo.put_records(&docs_only.pack())
+        .await
+        .expect("the records are stored");
     let request = PromoteRequest {
         subject: RecordId::Revision(docs_only.id),
     };
-    let promoted = repo.promote(&request).await.unwrap();
+    let promoted = repo.promote(&request).await.expect("the server answers");
     let [promotion] = &promoted[..] else {
         panic!("{promoted:?}")
     };
@@ -895,20 +931,30 @@ async fn promotes_results_by_input_digest() {
     );
     assert_eq!(promotion.statement.issuer.to_string(), "node:hosted");
     assert_eq!(
-        repo.promote(&request).await.unwrap(),
+        repo.promote(&request).await.expect("the server answers"),
         [],
         "already promoted"
     );
 
     let changed = Made::revision(change(3), base, vec![], &[("a.txt", "b")]);
-    repo.put_records(&changed.pack()).await.unwrap();
+    repo.put_records(&changed.pack())
+        .await
+        .expect("the records are stored");
     let request = PromoteRequest {
         subject: RecordId::Revision(changed.id),
     };
-    assert_eq!(repo.promote(&request).await.unwrap(), []);
-    let anonymous = Client::new(&server.base).repo("demo".parse().unwrap());
     assert_eq!(
-        code(anonymous.promote(&request).await.unwrap_err()),
+        repo.promote(&request).await.expect("the server answers"),
+        []
+    );
+    let anonymous = Client::new(&server.base).repo("demo".parse().expect("the text parses"));
+    assert_eq!(
+        code(
+            anonymous
+                .promote(&request)
+                .await
+                .expect_err("the request is refused")
+        ),
         ErrorCode::Forbidden
     );
 }
@@ -977,19 +1023,23 @@ async fn events_long_poll() {
 /// `ci.test` result it requires.
 async fn land_on_strict(server: &Server, seed: u8, files: &[(&str, &str)]) -> Made {
     let made = Made::nested(change(seed), main_tip(&server.strict).await, files);
-    server.strict.put_records(&made.pack()).await.unwrap();
+    server
+        .strict
+        .put_records(&made.pack())
+        .await
+        .expect("the records are stored");
     server
         .ci
         .put_records(&Pack {
             objects: vec![ci_test(made.id, "user:ci")],
         })
         .await
-        .unwrap();
+        .expect("the server answers");
     let land = LandRequest {
         proposal: Proposal::Change(change(seed)),
         onto: None,
     };
-    let landed = server.strict.land(&land).await.unwrap();
+    let landed = server.strict.land(&land).await.expect("the server answers");
     assert!(
         matches!(landed.landings[..], [Landing::Landed { .. }]),
         "{landed:?}"
@@ -1000,24 +1050,27 @@ async fn land_on_strict(server: &Server, seed: u8, files: &[(&str, &str)]) -> Ma
 #[tokio::test]
 async fn tells_callers_what_they_may_do_and_issues_narrower_tokens() {
     let server = Server::start().await;
-    let path = |path: &str| RepoPath::new(path).unwrap();
-    let ada = server.strict.whoami().await.unwrap();
-    assert_eq!(ada.principal, Some("user:ada".parse().unwrap()));
+    let path = |path: &str| RepoPath::new(path).expect("the name is valid");
+    let ada = server.strict.whoami().await.expect("the server answers");
+    assert_eq!(
+        ada.principal,
+        Some("user:ada".parse().expect("the text parses"))
+    );
     assert!(ada.paths.writes(&path("secrets/key")) && ada.may_land(&TargetName::MAIN));
-    let anonymous = server.anonymous.whoami().await.unwrap();
+    let anonymous = server.anonymous.whoami().await.expect("the server answers");
     assert_eq!(anonymous.principal, None);
     assert!(anonymous.paths.reads(&path("README.md")));
     assert!(!anonymous.paths.reads(&path("secrets/key")));
     let stranger = Client::new(&server.base).with_token("nope");
     assert_eq!(
-        code(stranger.repos().await.unwrap_err()),
+        code(stranger.repos().await.expect_err("the request is refused")),
         ErrorCode::Unauthorized
     );
 
     let scope = |scope: &[&str]| TokenRequest {
         scope: scope
             .iter()
-            .map(|capability| capability.parse().unwrap())
+            .map(|capability| capability.parse().expect("the text parses"))
             .collect(),
         ttl: Period::from_secs(60 * 60),
     };
@@ -1025,17 +1078,23 @@ async fn tells_callers_what_they_may_do_and_issues_narrower_tokens() {
         .strict
         .issue_token(&scope(&["write src"]))
         .await
-        .unwrap();
-    assert_eq!(issued.principal, "user:ada".parse().unwrap());
+        .expect("the server answers");
+    assert_eq!(
+        issued.principal,
+        "user:ada".parse().expect("the text parses")
+    );
     let agent = Client::new(&server.base)
         .with_token(issued.token)
-        .repo("strict".parse().unwrap());
-    let rights = agent.whoami().await.unwrap();
+        .repo("strict".parse().expect("the text parses"));
+    let rights = agent.whoami().await.expect("the server answers");
     assert!(rights.paths.writes(&path("src/lib.rs")));
     assert!(!rights.paths.reads(&path("README.md")));
     assert!(rights.land.is_empty() && !rights.admin);
     for wider in [&["write /"][..], &["land main"], &["read secrets"]] {
-        let error = agent.issue_token(&scope(wider)).await.unwrap_err();
+        let error = agent
+            .issue_token(&scope(wider))
+            .await
+            .expect_err("the request is refused");
         assert_eq!(code(error), ErrorCode::Forbidden, "{wider:?}");
     }
     assert!(agent.issue_token(&scope(&["write src/net"])).await.is_ok());
@@ -1043,28 +1102,34 @@ async fn tells_callers_what_they_may_do_and_issues_narrower_tokens() {
         .anonymous
         .issue_token(&scope(&["read /"]))
         .await
-        .unwrap_err();
+        .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::Forbidden);
 
     let base = main_tip(&server.strict).await;
     let in_src = Made::nested(change(1), base, &[("src/lib.rs", "fn a() {}")]);
-    agent.put_records(&in_src.pack()).await.unwrap();
+    agent
+        .put_records(&in_src.pack())
+        .await
+        .expect("the records are stored");
     let outside = Made::nested(change(2), base, &[("README.md", "hi")]);
-    let error = agent.put_records(&outside.pack()).await.unwrap_err();
+    let error = agent
+        .put_records(&outside.pack())
+        .await
+        .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::Forbidden);
     let land = LandRequest {
         proposal: Proposal::Change(change(1)),
         onto: None,
     };
     assert_eq!(
-        code(agent.land(&land).await.unwrap_err()),
+        code(agent.land(&land).await.expect_err("the request is refused")),
         ErrorCode::Forbidden
     );
     let error = server
         .anonymous
         .put_records(&in_src.pack())
         .await
-        .unwrap_err();
+        .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::Forbidden);
 }
 
@@ -1082,10 +1147,14 @@ async fn browses_snapshots_without_their_history() {
     )
     .await;
     let at = |at: &str, path: &str| BrowseQuery {
-        at: at.parse().unwrap(),
-        path: RepoPath::new(path).unwrap(),
+        at: at.parse().expect("the text parses"),
+        path: RepoPath::new(path).expect("the name is valid"),
     };
-    let root = server.strict.tree(&at("main", "/")).await.unwrap();
+    let root = server
+        .strict
+        .tree(&at("main", "/"))
+        .await
+        .expect("the server answers");
     let names: Vec<_> = root
         .entries
         .iter()
@@ -1105,32 +1174,57 @@ async fn browses_snapshots_without_their_history() {
             .strict
             .file(&at(&revision, "secrets/key"))
             .await
-            .unwrap(),
+            .expect("the server answers"),
         b"hunter2"
     );
 
     let anonymous = &server.anonymous;
-    let root = anonymous.tree(&at("main", "")).await.unwrap();
+    let root = anonymous
+        .tree(&at("main", ""))
+        .await
+        .expect("the server answers");
     assert!(root.entries[1].withheld, "{root:?}");
     assert_eq!(
-        anonymous.file(&at("main", "README.md")).await.unwrap(),
+        anonymous
+            .file(&at("main", "README.md"))
+            .await
+            .expect("the server answers"),
         b"hello"
     );
     for path in ["secrets/key", "secrets"] {
-        let error = anonymous.file(&at("main", path)).await.unwrap_err();
+        let error = anonymous
+            .file(&at("main", path))
+            .await
+            .expect_err("the request is refused");
         assert_eq!(code(error), ErrorCode::Forbidden, "{path}");
     }
-    let error = anonymous.tree(&at("main", "secrets")).await.unwrap_err();
+    let error = anonymous
+        .tree(&at("main", "secrets"))
+        .await
+        .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::Forbidden);
-    let error = anonymous.tree(&at("main", "README.md")).await.unwrap_err();
+    let error = anonymous
+        .tree(&at("main", "README.md"))
+        .await
+        .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::BadRequest);
-    let error = anonymous.file(&at("main", "missing")).await.unwrap_err();
+    let error = anonymous
+        .file(&at("main", "missing"))
+        .await
+        .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::NotFound);
-    let error = anonymous.tree(&at("nowhere", "")).await.unwrap_err();
+    let error = anonymous
+        .tree(&at("nowhere", ""))
+        .await
+        .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::NotFound);
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The scenario reads every route as three callers."
+)]
 async fn reads_only_what_the_caller_may() {
     let server = Server::start().await;
     let public = land_on_strict(
@@ -1144,7 +1238,11 @@ async fn reads_only_what_the_caller_may() {
         main_tip(&server.strict).await,
         &[("README.md", "hello"), ("secrets/key", "rotated")],
     );
-    server.strict.put_records(&secret.pack()).await.unwrap();
+    server
+        .strict
+        .put_records(&secret.pack())
+        .await
+        .expect("the records are stored");
     let anonymous = &server.anonymous;
 
     let walked = anonymous
@@ -1155,12 +1253,14 @@ async fn reads_only_what_the_caller_may() {
             skip: 0,
         })
         .await
-        .unwrap();
+        .expect("the server answers");
     let ids: Vec<_> = walked.pack.objects.iter().map(EncodedObject::id).collect();
     let hunter2 = EncodedObject::blob(b"hunter2").id();
     assert!(!ids.contains(&hunter2), "the secret's content is withheld");
     assert_eq!(ids.len(), 2, "the root and README.md, not `secrets`'s tree");
-    let root: Tree = walked.pack.objects[0].decode_as().unwrap();
+    let root: Tree = walked.pack.objects[0]
+        .decode_as()
+        .expect("the tree decodes");
     assert!(root.get("secrets").is_some());
 
     let records = anonymous
@@ -1168,7 +1268,7 @@ async fn reads_only_what_the_caller_may() {
             ids: vec![public.id.into(), secret.id.into()],
         })
         .await
-        .unwrap();
+        .expect("the server answers");
     assert_eq!(records.pack.objects[0].id(), public.id.into());
     assert!(
         records
@@ -1177,7 +1277,10 @@ async fn reads_only_what_the_caller_may() {
             .iter()
             .all(|object| object.id() != secret.id.into())
     );
-    let error = anonymous.revisions(change(2)).await.unwrap_err();
+    let error = anonymous
+        .revisions(change(2))
+        .await
+        .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::NotFound);
     let query = StatementsQuery {
         subject: RecordId::Revision(secret.id),
@@ -1188,9 +1291,23 @@ async fn reads_only_what_the_caller_may() {
             objects: vec![review(secret.id)],
         })
         .await
-        .unwrap();
-    assert_eq!(server.strict.statements(&query).await.unwrap().len(), 1);
-    assert_eq!(anonymous.statements(&query).await.unwrap(), []);
+        .expect("the server answers");
+    assert_eq!(
+        server
+            .strict
+            .statements(&query)
+            .await
+            .expect("the server answers")
+            .len(),
+        1
+    );
+    assert_eq!(
+        anonymous
+            .statements(&query)
+            .await
+            .expect("the server answers"),
+        []
+    );
     let error = anonymous
         .fetch_snapshot(&FetchSnapshot {
             of: RecordId::Revision(secret.id),
@@ -1199,7 +1316,7 @@ async fn reads_only_what_the_caller_may() {
             skip: 0,
         })
         .await
-        .unwrap_err();
+        .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::NotFound);
     let everything = EventsQuery {
         cursor: Some(0),
@@ -1213,16 +1330,29 @@ async fn reads_only_what_the_caller_may() {
                     EventKind::StatementIssued { subject, .. } if subject == RecordId::Revision(secret.id))
         })
     };
-    assert!(hidden(&server.strict.events(&everything).await.unwrap()));
-    assert!(!hidden(&anonymous.events(&everything).await.unwrap()));
+    assert!(hidden(
+        &server
+            .strict
+            .events(&everything)
+            .await
+            .expect("the server answers")
+    ));
+    assert!(!hidden(
+        &anonymous
+            .events(&everything)
+            .await
+            .expect("the server answers")
+    ));
 }
 
 /// Creates a passing review by `user:ada` about `subject`.
 fn review(subject: RevisionId) -> EncodedObject {
     Statement {
-        kind: Kind::new("review").unwrap(),
-        issuer: "user:ada".parse().unwrap(),
-        ..ci_test(subject, "user:ada").decode_as().unwrap()
+        kind: Kind::new("review").expect("the name is valid"),
+        issuer: "user:ada".parse().expect("the text parses"),
+        ..ci_test(subject, "user:ada")
+            .decode_as()
+            .expect("the statement decodes")
     }
     .encode()
 }
@@ -1240,9 +1370,9 @@ async fn refuses_malformed_requests_as_api_errors() {
             .header("content-type", "application/json")
             .body("{"),
     ] {
-        let response = request.send().await.unwrap();
+        let response = request.send().await.expect("the server answers");
         assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
-        let error: ApiError = response.json().await.unwrap();
+        let error: ApiError = response.json().await.expect("the body is JSON");
         assert_eq!(error.code, ErrorCode::BadRequest, "{error}");
     }
 }

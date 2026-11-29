@@ -1,6 +1,8 @@
 //! End-to-end tests of `origin repo create` and `origin serve`. They run
 //! the real binary and talk to it through the SDK.
 
+#![expect(clippy::expect_used, reason = "Test helpers fail by panicking.")]
+
 mod common;
 
 use common::Server;
@@ -13,7 +15,7 @@ async fn serves_the_repositories_it_created() {
     assert!(server.dir().join("node.key").is_file(), "the server's key");
 
     let client = Client::new(&server.base);
-    let repos = client.repos().await.unwrap();
+    let repos = client.repos().await.expect("the server answers");
     assert_eq!(repos.len(), 1);
     let targets = client
         .repo(RepoName::new("demo").expect("`RepoName::new()` succeeds"))
