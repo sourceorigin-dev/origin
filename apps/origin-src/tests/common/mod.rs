@@ -25,7 +25,7 @@ pub fn origin() -> PathBuf {
     if let Some(origin) = option_env!("CARGO_BIN_EXE_origin") {
         return PathBuf::from(origin);
     }
-    let exe = env::current_exe().unwrap();
+    let exe = env::current_exe().expect("the test binary has a path");
     let origin = exe
         .ancestors()
         .map(|dir| dir.join("origin"))
@@ -41,9 +41,9 @@ pub fn origin() -> PathBuf {
 /// Returns `$PATH` with the directory holding `origin` and the plugins built
 /// with it added first.
 pub fn path_with_plugins() -> OsString {
-    let bin = origin().parent().unwrap().to_owned();
+    let bin = origin().parent().expect("the path has a parent").to_owned();
     let paths = env::var_os("PATH").unwrap_or_default();
-    env::join_paths([bin].into_iter().chain(env::split_paths(&paths))).unwrap()
+    env::join_paths([bin].into_iter().chain(env::split_paths(&paths))).expect("the paths join")
 }
 
 /// A user with their own configuration directory, and so their own node
@@ -67,12 +67,12 @@ impl User {
 
     /// Creates a user named `name` without a token, whom servers don't know.
     pub fn anonymous(name: &str) -> Self {
-        let config = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().expect("a temporary directory is created");
         fs::write(
             config.path().join("config.toml"),
             format!("user = \"{name}\"\n"),
         )
-        .unwrap();
+        .expect("the file is written");
         Self {
             config: Arc::new(config),
             token: None,
@@ -99,12 +99,12 @@ impl User {
             .command(cwd, args)
             .stdout(Stdio::piped())
             .spawn()
-            .unwrap();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
+            .expect("the command starts");
+        let stdout = BufReader::new(child.stdout.take().expect("the stdout is piped"));
         let (send, receive) = mpsc::channel();
         thread::spawn(move || {
             for line in stdout.lines() {
-                if send.send(line.unwrap()).is_err() {
+                if send.send(line.expect("the line is read")).is_err() {
                     break;
                 }
             }
@@ -153,14 +153,14 @@ impl Repo {
     /// Clones `url` as `user`, passing `args` to `clone` as well.
     pub fn clone(user: &User, url: &str, args: &[&str]) -> Self {
         let repo = Self::empty(user);
-        let root = repo.root().to_str().unwrap().to_owned();
+        let root = repo.root().to_str().expect("the path is UTF-8").to_owned();
         repo.ok(&[&["clone", url, &root], args].concat());
         repo
     }
 
     fn empty(user: &User) -> Self {
         Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: tempfile::tempdir().expect("a temporary directory is created"),
             user: user.clone(),
         }
     }
@@ -182,7 +182,7 @@ impl Repo {
 
     /// Runs `origin` in `cwd` as the repository's user.
     pub fn run(&self, cwd: &Path, args: &[&str]) -> Output {
-        self.command(cwd, args).output().unwrap()
+        self.command(cwd, args).output().expect("the command runs")
     }
 
     /// Builds an `origin` command with `args` that runs in `cwd` as the
@@ -216,7 +216,7 @@ impl Repo {
             args.join(" "),
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8(output.stdout).unwrap()
+        String::from_utf8(output.stdout).expect("the output is UTF-8")
     }
 
     /// Runs a command that must fail, returning its error.
@@ -232,7 +232,7 @@ impl Repo {
             "`origin {}` succeeded",
             args.join(" ")
         );
-        String::from_utf8(output.stderr).unwrap()
+        String::from_utf8(output.stderr).expect("the output is UTF-8")
     }
 
     pub fn path(&self, path: &str) -> PathBuf {
@@ -241,28 +241,39 @@ impl Repo {
 
     pub fn write(&self, path: &str, content: &str) {
         let path = self.path(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
+        fs::create_dir_all(path.parent().expect("the path has a parent"))
+            .expect("the directory is created");
+        fs::write(path, content).expect("the file is written");
     }
 
     pub fn read(&self, path: &str) -> String {
-        fs::read_to_string(self.path(path)).unwrap()
+        fs::read_to_string(self.path(path)).expect("the file is readable")
     }
 
     /// The short id of the working copy's change.
     pub fn change(&self) -> String {
         let status = self.ok(&["status"]);
-        let line = status.lines().next().unwrap();
-        let headline = line.strip_prefix("Working copy: ").unwrap();
-        headline.split(' ').next().unwrap().to_owned()
+        let line = status.lines().next().expect("the output has the line");
+        let headline = line
+            .strip_prefix("Working copy: ")
+            .expect("the prefix is there");
+        headline
+            .split(' ')
+            .next()
+            .expect("the line has a word")
+            .to_owned()
     }
 
     /// Returns the full id of the working copy's change.
     pub fn full_change(&self) -> String {
         let show = self.ok(&["show"]);
-        let line = show.lines().next().unwrap();
-        let change = line.strip_prefix("Change ").unwrap();
-        change.split(' ').next().unwrap().to_owned()
+        let line = show.lines().next().expect("the output has the line");
+        let change = line.strip_prefix("Change ").expect("the prefix is there");
+        change
+            .split(' ')
+            .next()
+            .expect("the line has a word")
+            .to_owned()
     }
 
     /// Lands a policy that makes `main` require a passing `ci.test` result from
@@ -283,11 +294,17 @@ impl Repo {
 
     /// Creates a workspace at `path` and returns its change.
     pub fn workspace(&self, path: &Path, args: &[&str]) -> String {
-        let path = path.to_str().unwrap();
+        let path = path.to_str().expect("the path is UTF-8");
         let output = self.ok(&[&["workspace", "new", path], args].concat());
-        let line = output.lines().nth(1).unwrap();
-        let headline = line.strip_prefix("Working copy: ").unwrap();
-        headline.split(' ').next().unwrap().to_owned()
+        let line = output.lines().nth(1).expect("the output has the line");
+        let headline = line
+            .strip_prefix("Working copy: ")
+            .expect("the prefix is there");
+        headline
+            .split(' ')
+            .next()
+            .expect("the line has a word")
+            .to_owned()
     }
 
     /// Returns the path of the file in which the store keeps the object holding
@@ -312,16 +329,19 @@ impl Repo {
         ready: impl Fn() -> bool,
     ) {
         let stored = self.stored_object(content);
-        let object = fs::read(&stored).unwrap();
-        fs::remove_file(&stored).unwrap();
-        let fifo = Command::new("mkfifo").arg(&stored).status().unwrap();
+        let object = fs::read(&stored).expect("the file is readable");
+        fs::remove_file(&stored).expect("the file is removed");
+        let fifo = Command::new("mkfifo")
+            .arg(&stored)
+            .status()
+            .expect("mkfifo runs");
         assert!(fifo.success());
         let mut child = self
             .user
             .command(cwd, args)
             .stdout(Stdio::null())
             .spawn()
-            .unwrap();
+            .expect("the command starts");
         // wall-clock: opening the pipe blocks until the command opens it, so it is polled.
         let (opened, open) = mpsc::channel();
         let pipe = stored.clone();
@@ -329,20 +349,27 @@ impl Repo {
         let deadline = Instant::now() + Duration::from_secs(20);
         let _pipe = loop {
             if let Ok(pipe) = open.recv_timeout(Duration::from_millis(20)) {
-                break pipe.unwrap();
+                break pipe.expect("the pipe opens");
             }
-            assert!(child.try_wait().unwrap().is_none(), "it never read it");
+            assert!(
+                child
+                    .try_wait()
+                    .expect("the process status is readable")
+                    .is_none(),
+                "it never read it"
+            );
             assert!(Instant::now() < deadline, "it never read it in time");
         };
         while !ready() {
             assert!(Instant::now() < deadline, "never ready");
             thread::sleep(Duration::from_millis(20));
         }
-        child.kill().unwrap();
-        child.wait().unwrap();
-        fs::remove_file(&stored).unwrap();
-        fs::write(&stored, object).unwrap();
-        fs::set_permissions(&stored, fs::Permissions::from_mode(0o444)).unwrap();
+        child.kill().expect("the process is killed");
+        child.wait().expect("the process exits");
+        fs::remove_file(&stored).expect("the file is removed");
+        fs::write(&stored, object).expect("the file is written");
+        fs::set_permissions(&stored, fs::Permissions::from_mode(0o444))
+            .expect("the permissions are set");
     }
 }
 
@@ -372,7 +399,7 @@ impl Server {
     /// Starts a server whose repository was made by `origin repo create` with
     /// `args`, such as `--admin user:alice`.
     pub fn start_with(args: &[&str]) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let config = dir.path().join("origin-server.toml");
         let tokens: Vec<_> = Self::USERS
             .iter()
@@ -386,7 +413,7 @@ impl Server {
                  [tokens]\n{tokens}"
             ),
         )
-        .unwrap();
+        .expect("the file is written");
         let server = |args: &[&str]| {
             let mut command = Command::new(origin());
             command.args(args).arg("--config").arg(&config);
@@ -395,7 +422,7 @@ impl Server {
         let created = server(&[&["repo", "create"], args].concat())
             .arg(dir.path().join("repos/demo"))
             .output()
-            .unwrap();
+            .expect("the command runs");
         assert!(
             created.status.success(),
             "{}",
@@ -416,9 +443,10 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .unwrap();
+            .expect("the server starts");
         let mut line = String::new();
-        let read = BufReader::new(child.stdout.take().unwrap()).read_line(&mut line);
+        let read =
+            BufReader::new(child.stdout.take().expect("the stdout is piped")).read_line(&mut line);
         let Some(base) = line.trim().strip_prefix("Listening on ") else {
             let _ = child.kill();
             let _ = child.wait();
@@ -435,10 +463,13 @@ impl Server {
         let _ = self.child.wait();
         meanwhile();
         let config = self.dir().join("origin-server.toml");
-        let address = self.base.strip_prefix("http://").unwrap();
-        let toml = fs::read_to_string(&config).unwrap();
+        let address = self
+            .base
+            .strip_prefix("http://")
+            .expect("the prefix is there");
+        let toml = fs::read_to_string(&config).expect("the file is readable");
         let toml = toml.replace("127.0.0.1:0", address);
-        fs::write(&config, toml).unwrap();
+        fs::write(&config, toml).expect("the file is written");
         let (child, base) = Self::serve(&config);
         assert_eq!(base, self.base);
         self.child = child;
@@ -464,14 +495,18 @@ impl Server {
             operator.config().join("config.toml"),
             "user = \"operator\"\nnode = \"hosted\"\n",
         )
-        .unwrap();
+        .expect("the file is written");
         fs::copy(
             self.dir().join("node.key"),
             operator.config().join("node.key"),
         )
-        .unwrap();
+        .expect("the key is copied");
         let path = self.dir().join("repos/demo");
-        let policy = Repo::clone(&operator, path.to_str().unwrap(), &["--target", "policy"]);
+        let policy = Repo::clone(
+            &operator,
+            path.to_str().expect("the path is UTF-8"),
+            &["--target", "policy"],
+        );
         let mut toml = policy.read("policy.toml");
         toml.push_str(rules);
         policy.write("policy.toml", &toml);
@@ -489,13 +524,16 @@ impl Server {
         for capability in scope {
             command.args(["--scope", capability]);
         }
-        let output = command.output().unwrap();
+        let output = command.output().expect("the command runs");
         assert!(
             output.status.success(),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        String::from_utf8(output.stdout)
+            .expect("the output is UTF-8")
+            .trim()
+            .to_owned()
     }
 }
 

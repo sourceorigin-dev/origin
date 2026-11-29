@@ -50,13 +50,15 @@ fn inputs(paths: &[&str], definition: &str) -> Inputs {
 /// `checks.toml`. Also returns the inputs the digest benchmarks declare: two
 /// directories, a file and a missing path.
 fn digest_store() -> (tempfile::TempDir, Store, TreeId, Inputs) {
-    let dir = tempfile::tempdir().unwrap();
-    FixtureTree::LARGE.write(dir.path()).unwrap();
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
+    FixtureTree::LARGE
+        .write(dir.path())
+        .expect("the tree is written");
     fs::write(
         dir.path().join("checks.toml"),
         "[checks.test]\ncommand = \"true\"\n",
     )
-    .unwrap();
+    .expect("the file is written");
     let store = Store::new(dir.path().join(".origin"), Native::default());
     store.init().expect("`init()` succeeds");
     let (snapshot, _) = Worktree::new(dir.path(), &store)
@@ -74,11 +76,13 @@ fn digest_store() -> (tempfile::TempDir, Store, TreeId, Inputs) {
 #[divan::bench(sample_count = 50)]
 fn input_digest(bencher: Bencher<'_, '_>) {
     let (_dir, store, snapshot, inputs) = digest_store();
-    let trees = store.input_trees(RecordId::Snapshot(snapshot)).unwrap();
+    let trees = store
+        .input_trees(RecordId::Snapshot(snapshot))
+        .expect("the snapshot's trees are stored");
     bencher.bench(|| {
         Snapshots::new(&store)
-            .input_digest(&mut trees.unwrap(), &inputs)
-            .unwrap()
+            .input_digest(&mut trees.expect("the snapshot has trees"), &inputs)
+            .expect("the digest is computed")
     });
 }
 
@@ -90,7 +94,7 @@ fn input_digest(bencher: Bencher<'_, '_>) {
 fn input_digest_on_target(bencher: Bencher<'_, '_>) {
     let (_dir, store, snapshot, inputs) = digest_store();
     let inputs = Inputs {
-        target_paths: vec![RepoPath::new("checks.toml").unwrap()],
+        target_paths: vec![RepoPath::new("checks.toml").expect("the name is valid")],
         ..inputs
     };
     let acceptance = AcceptanceBody {
@@ -104,7 +108,9 @@ fn input_digest_on_target(bencher: Bencher<'_, '_>) {
     }
     .sign(&NodeKey::from_bytes(&[1; 32]))
     .encode();
-    store.write_all(std::slice::from_ref(&acceptance)).unwrap();
+    store
+        .write_all(std::slice::from_ref(&acceptance))
+        .expect("the records are stored");
     let mut base = Base::Acceptance(acceptance.id().into());
     let mut top = None;
     for change in 0..3 {
@@ -115,20 +121,25 @@ fn input_digest_on_target(bencher: Bencher<'_, '_>) {
             deps: Vec::new(),
             snapshot,
             description: EncodedObject::blob(b"").id().into(),
-            author: "user:bench".parse().unwrap(),
+            author: "user:bench".parse().expect("the text parses"),
         }
         .encode();
-        store.write_all(std::slice::from_ref(&revision)).unwrap();
+        store
+            .write_all(std::slice::from_ref(&revision))
+            .expect("the records are stored");
         let id = RevisionId::from(revision.id());
         (base, top) = (Base::Revision(id), Some(id));
     }
-    let subject = RecordId::Revision(top.unwrap());
+    let subject = RecordId::Revision(top.expect("a revision was made"));
     bencher.bench(|| {
-        let mut trees = store.input_trees(subject).unwrap().unwrap();
+        let mut trees = store
+            .input_trees(subject)
+            .expect("the revision's trees are stored")
+            .expect("the revision has trees");
         Snapshots::new(&store)
             .input_digest(&mut trees, &inputs)
-            .unwrap()
-            .unwrap()
+            .expect("the digest is computed")
+            .expect("the inputs have a digest")
     });
 }
 
@@ -214,7 +225,9 @@ fn promotion_store() -> (tempfile::TempDir, Store, RevisionId) {
     }
     .sign(&NodeKey::from_bytes(&[1; 32]))
     .encode();
-    store.write_all(std::slice::from_ref(&main)).unwrap();
+    store
+        .write_all(std::slice::from_ref(&main))
+        .expect("the records are stored");
     let revision = |store: &Store, change: usize, version: usize, docs: usize| {
         let objects = snapshot(version, docs);
         let root = TreeId::from(objects.last().expect("`last()` yields a value").id());
@@ -274,7 +287,7 @@ fn promotions_cached(bencher: Bencher<'_, '_>) {
     assert_eq!(
         annotations
             .promotions(RecordId::Revision(target), &issuer, |_| Ok(true))
-            .unwrap()
+            .expect("the promotions are read")
             .len(),
         9
     );
@@ -285,7 +298,7 @@ fn promotions_cached(bencher: Bencher<'_, '_>) {
         .bench_local_refs(|annotations| {
             annotations
                 .promotions(RecordId::Revision(target), &issuer, |_| Ok(true))
-                .unwrap()
+                .expect("the promotions are read")
         });
 }
 
@@ -305,6 +318,6 @@ fn promotions_uncached(bencher: Bencher<'_, '_>) {
         .bench_local_refs(|annotations| {
             annotations
                 .promotions(RecordId::Revision(target), &issuer, |_| Ok(true))
-                .unwrap()
+                .expect("the promotions are read")
         });
 }

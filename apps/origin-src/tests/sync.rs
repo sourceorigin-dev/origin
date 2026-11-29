@@ -2,6 +2,8 @@
 //! pulling, and landing and watching against a remote, over HTTP and
 //! through a local path.
 
+#![expect(clippy::expect_used, reason = "Test helpers fail by panicking.")]
+
 mod common;
 
 use std::fs;
@@ -97,23 +99,26 @@ fn watch_follows_the_remote_events() {
             break;
         }
     }
-    watch.kill().unwrap();
-    watch.wait().unwrap();
+    watch.kill().expect("the process is killed");
+    watch.wait().expect("the process exits");
 }
 
 #[test]
 fn clones_make_the_directories_they_go_in() {
     let ada = User::new("ada");
     let origin = Repo::init(&ada);
-    let url = origin.root().to_str().unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let url = origin.root().to_str().expect("the path is UTF-8");
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
     let cloned = ada
         .command(dir.path(), &["clone", url, "x/y/name"])
         .output()
-        .unwrap();
+        .expect("the command runs");
     assert!(cloned.status.success(), "{cloned:?}");
-    let root = fs::canonicalize(dir.path().join("x/y/name")).unwrap();
-    let undo = ada.command(&root, &["undo"]).output().unwrap();
+    let root = fs::canonicalize(dir.path().join("x/y/name")).expect("the path resolves");
+    let undo = ada
+        .command(&root, &["undo"])
+        .output()
+        .expect("the command runs");
     let error = String::from_utf8_lossy(&undo.stderr);
     assert!(
         error.contains("nothing to undo but the creation of"),
@@ -121,15 +126,20 @@ fn clones_make_the_directories_they_go_in() {
     );
 
     let args = ["clone", url, "z/y/name", "--target", "nope"];
-    assert!(!ada.command(dir.path(), &args).status().unwrap().success());
+    assert!(
+        !ada.command(dir.path(), &args)
+            .status()
+            .expect("the command runs")
+            .success()
+    );
     assert!(!dir.path().join("z").exists());
 
     let link = dir.path().join("link");
-    std::os::unix::fs::symlink("nowhere", &link).unwrap();
+    std::os::unix::fs::symlink("nowhere", &link).expect("the symlink is created");
     assert!(
         !ada.command(dir.path(), &["clone", url, "link"])
             .status()
-            .unwrap()
+            .expect("the command runs")
             .success()
     );
     assert!(link.symlink_metadata().is_ok(), "the symlink stays");
@@ -142,7 +152,7 @@ fn local_paths_are_remotes_served_in_process() {
     origin.write("README.md", "hello\n");
     origin.ok(&["land"]);
 
-    let url = origin.root().to_str().unwrap();
+    let url = origin.root().to_str().expect("the path is UTF-8");
     let clone = Repo::clone(&ada, url, &[]);
     assert_eq!(clone.read("README.md"), "hello\n");
     clone.write("src/lib.rs", "fn lib() {}\n");
@@ -169,7 +179,7 @@ fn clones_follow_one_target_and_fetch_others_on_demand() {
     origin.write("RELEASE.md", "v1\n");
     origin.ok(&["land"]);
 
-    let url = origin.root().to_str().unwrap();
+    let url = origin.root().to_str().expect("the path is UTF-8");
     let clone = Repo::clone(&User::new("bob"), url, &["--target", "release"]);
     assert_eq!(clone.read("RELEASE.md"), "v1\n");
     assert!(clone.ok(&["log"]).contains("◆ release #1"));
@@ -194,24 +204,24 @@ fn a_move_that_cannot_fetch_moves_nothing() {
     origin.write("x", "x\n");
     origin.ok(&["describe", "X"]);
     let change = origin.full_change();
-    let url = origin.root().to_str().unwrap();
+    let url = origin.root().to_str().expect("the path is UTF-8");
     let clone = Repo::clone(&ada, url, &[]);
     clone.ok(&["fetch", "--change", &change]);
     let own = clone.change();
 
     let away = origin.root().with_extension("away");
-    fs::rename(origin.root(), &away).unwrap();
+    fs::rename(origin.root(), &away).expect("the path is renamed");
     let error = clone.fails(&["edit", &change]);
     assert!(error.contains("remote"), "{error}");
     assert!(!clone.path(".origin/moving").exists());
     clone.write("notes", "mine\n");
     let status = clone.ok(&["status"]);
     assert!(status.contains("A notes\n"), "{status}");
-    fs::rename(&away, origin.root()).unwrap();
+    fs::rename(&away, origin.root()).expect("the path is renamed");
     clone.ok(&["edit", &change]);
     assert_eq!(clone.read("x"), "x\n");
 
-    fs::rename(origin.root(), &away).unwrap();
+    fs::rename(origin.root(), &away).expect("the path is renamed");
     clone.ok(&["edit", &own]);
     assert_eq!(clone.read("notes"), "mine\n");
 }
@@ -224,14 +234,18 @@ fn a_clone_converges_heads_whose_merge_base_it_never_read() {
     origin.ok(&["describe", "Shared work"]);
     let change = origin.full_change();
     let pointer = origin.path(".origin/workspace");
-    let started = fs::read_to_string(&pointer).unwrap();
+    let started = fs::read_to_string(&pointer).expect("the file is readable");
     origin.write("file", "left\n");
     origin.ok(&["describe", "Shared work"]);
-    fs::write(&pointer, started).unwrap();
+    fs::write(&pointer, started).expect("the file is written");
     origin.write("file", "right\n");
     origin.ok(&["describe", "Shared work"]);
 
-    let clone = Repo::clone(&ada, origin.root().to_str().unwrap(), &[]);
+    let clone = Repo::clone(
+        &ada,
+        origin.root().to_str().expect("the path is UTF-8"),
+        &[],
+    );
     clone.ok(&["fetch", "--change", &change]);
     let converged = clone.ok(&["converge", &change]);
     assert!(converged.starts_with("Converged change "), "{converged}");
@@ -247,13 +261,17 @@ fn a_clone_converges_heads_whose_merge_base_it_never_read() {
 fn a_repository_with_a_remote_is_no_remote() {
     let ada = User::new("ada");
     let origin = Repo::init(&ada);
-    let clone = Repo::clone(&ada, origin.root().to_str().unwrap(), &[]);
-    let url = clone.root().to_str().unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let clone = Repo::clone(
+        &ada,
+        origin.root().to_str().expect("the path is UTF-8"),
+        &[],
+    );
+    let url = clone.root().to_str().expect("the path is UTF-8");
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
     let cloned = ada
         .command(dir.path(), &["clone", url, "again"])
         .output()
-        .unwrap();
+        .expect("the command runs");
     let error = String::from_utf8_lossy(&cloned.stderr);
     assert!(error.contains("has a remote of its own"), "{error}");
     assert!(!dir.path().join("again").exists());
