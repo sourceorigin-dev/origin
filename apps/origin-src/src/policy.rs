@@ -774,11 +774,12 @@ mod tests {
 
     #[test]
     fn an_initial_admin_alone_changes_the_policy() {
-        let node = PrincipalName::new("hosted").unwrap();
+        let node = PrincipalName::new("hosted").expect("the name is valid");
         let key = origin_shared::NodeKey::from_bytes(&[42; 32]).public();
         let admin = principal("user:alice");
         for admin in [None, Some(&admin)] {
-            let policy: Policy = toml::from_str(&Policy::initial(&node, &key, admin)).unwrap();
+            let policy: Policy =
+                toml::from_str(&Policy::initial(&node, &key, admin)).expect("the text parses");
             let alice = policy.rights(Some(&principal("user:alice")));
             assert_eq!(alice.admin, admin.is_some());
             let bob = policy.rights(Some(&principal("user:bob")));
@@ -790,18 +791,21 @@ mod tests {
 
     #[test]
     fn rights_come_from_grants_and_paths() {
-        let policy: Policy = toml::from_str(&full_policy()).unwrap();
-        let path = |path: &str| RepoPath::new(path).unwrap();
+        let policy: Policy = toml::from_str(&full_policy()).expect("the text parses");
+        let path = |path: &str| RepoPath::new(path).expect("the path is valid");
         let alice = policy.rights(Some(&principal("user:alice")));
-        assert_eq!(alice.groups, [PrincipalName::new("maintainers").unwrap()]);
+        assert_eq!(
+            alice.groups,
+            [PrincipalName::new("maintainers").expect("the name is valid")]
+        );
         assert!(alice.admin && alice.may_land(&TargetName::POLICY));
-        assert!(alice.may_land(&TargetName::new("release").unwrap()));
-        assert!(!alice.may_annotate(&Kind::new("ci.test").unwrap()));
+        assert!(alice.may_land(&TargetName::new("release").expect("the name is valid")));
+        assert!(!alice.may_annotate(&Kind::new("ci.test").expect("the kind is valid")));
         assert_eq!(alice.paths.level(&path("secrets/key")), Level::Write);
         assert_eq!(alice.paths.level(&path("src")), Level::Read, "`all` at `/`");
 
         let ci = policy.rights(Some(&principal("node:ci-1")));
-        assert!(ci.may_annotate(&Kind::new("ci.test").unwrap()));
+        assert!(ci.may_annotate(&Kind::new("ci.test").expect("the kind is valid")));
         assert!(ci.may_land(&TargetName::MAIN), "`all` lands on `main`");
         assert!(!ci.may_land(&TargetName::POLICY) && !ci.admin);
         assert_eq!(ci.paths.level(&path("src")), Level::Write);
@@ -814,10 +818,11 @@ mod tests {
         let open = Policy::default().rights(Some(&principal("user:bob")));
         assert!(open.paths.writes_all());
         assert!(open.may_land(&TargetName::MAIN) && !open.admin);
-        assert!(open.may_annotate(&Kind::new("review").unwrap()));
+        assert!(open.may_annotate(&Kind::new("review").expect("the kind is valid")));
         assert!(!Policy::default().rights(None).paths.writes(&path("x")));
 
-        let error = toml::from_str::<Policy>("[grants]\nall = [\"write src\"]\n").unwrap_err();
+        let error = toml::from_str::<Policy>("[grants]\nall = [\"write src\"]\n")
+            .expect_err("the call is refused");
         assert!(
             error.to_string().contains("add a [[paths]] rule"),
             "{error}"
@@ -865,7 +870,10 @@ mod tests {
         let [rule, _] = policy.paths() else {
             panic!("two path rules")
         };
-        assert_eq!(rule.path, RepoPath::new("secrets").unwrap());
+        assert_eq!(
+            rule.path,
+            RepoPath::new("secrets").expect("the path is valid")
+        );
         assert_eq!(rule.grants.get(&Grantee::All), Some(&Level::None));
     }
 

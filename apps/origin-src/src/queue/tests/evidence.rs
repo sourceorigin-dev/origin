@@ -74,29 +74,36 @@ fn results_from_another_target_never_count() {
         "[groups]\nrunners = [\"node:ci\"]\n[targets.main]\nauthority = \"node:queue\"\n\
          {require}[targets.release]\nauthority = \"node:queue\"\n{require}"
     ));
-    let (main, overhaul) = (TargetName::MAIN, TargetName::new("overhaul").unwrap());
-    let release = TargetName::new("release").unwrap();
+    let (main, overhaul) = (
+        TargetName::MAIN,
+        TargetName::new("overhaul").expect("the name is valid"),
+    );
+    let release = TargetName::new("release").expect("the name is valid");
     let queue = repo.queue();
-    queue.create_target(&overhaul, &main).unwrap();
-    queue.create_target(&release, &main).unwrap();
+    queue
+        .create_target(&overhaul, &main)
+        .expect("the target is created");
+    queue
+        .create_target(&release, &main)
+        .expect("the target is created");
     let on_overhaul = Base::Acceptance(repo.tip(&overhaul).acceptance);
     let tested = repo.revision(2, &[], on_overhaul, &[("src/lib.rs", "fn a() {}")]);
     let change = ChangeId::from_bytes([2; 16]);
     queue
         .land_change(&mut repo.annotations(), change, &overhaul)
-        .unwrap();
+        .expect("the change lands");
     let issue = |statement: &Statement| {
         Annotations::open(&repo.store)
-            .unwrap()
+            .expect("the store opens")
             .issue(statement, None)
-            .unwrap();
+            .expect("the annotation is issued");
     };
     issue(&ci_test(tested, "node:ci"));
     let waits = |landing: &Landing| matches!(landing, Landing::Pending(pending) if matches!(pending.blocked, Blocked::Evidence(_)));
 
     let Landing::Pending(on_release) = queue
         .land_target(&mut repo.annotations(), &overhaul, &release)
-        .unwrap()
+        .expect("the target lands")
     else {
         panic!("the overhaul's own result doesn't count on release")
     };
@@ -107,7 +114,7 @@ fn results_from_another_target_never_count() {
 
     let landing = queue
         .land_target(&mut repo.annotations(), &overhaul, &main)
-        .unwrap();
+        .expect("the target lands");
     assert!(waits(&landing), "{landing:?}");
 }
 
@@ -120,15 +127,15 @@ fn promotes_only_what_the_submitter_sees() {
     let hidden = repo.change_on_main(1, &[("secrets/key", "hunter2")]);
     repo.annotations()
         .issue(&ci_test(hidden, "node:ci"), None)
-        .unwrap();
+        .expect("the annotation is issued");
     repo.change_on_main(2, &[("docs/guide.md", "# Guide")]);
-    let secrets = RepoPath::new("secrets").unwrap();
+    let secrets = RepoPath::new("secrets").expect("the path is valid");
     let blind = PathAccess::new(Level::Write, [(secrets, Level::None)]);
     let waiting = repo
         .queue()
         .submitted_by(
             Caller::Principal {
-                principal: "user:eve".parse().unwrap(),
+                principal: "user:eve".parse().expect("the text parses"),
                 scope: None,
             },
             blind,
@@ -138,7 +145,7 @@ fn promotes_only_what_the_submitter_sees() {
             ChangeId::from_bytes([2; 16]),
             &TargetName::MAIN,
         )
-        .unwrap();
+        .expect("the landing runs");
     assert!(matches!(waiting[..], [Landing::Pending(_)]), "{waiting:?}");
     assert!(matches!(repo.land(2)[..], [Landing::Landed { .. }]));
 }
@@ -196,13 +203,13 @@ fn replaced_results_are_promoted_again() {
         .issue(&original, None)
         .expect("`issue(&original, None)` succeeds");
     Annotations::open(&repo.store)
-        .unwrap()
+        .expect("the store opens")
         .promote(
             RecordId::Revision(new),
-            &"node:queue".parse().unwrap(),
+            &"node:queue".parse().expect("the text parses"),
             |_| Ok(true),
         )
-        .unwrap();
+        .expect("the promotion is checked");
     let rerun = Statement {
         supersedes: Some(id),
         ..original

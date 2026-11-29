@@ -1777,26 +1777,41 @@ mod tests {
     /// change diverge.
     #[test]
     fn every_layer_of_a_write_is_checked_for_rebased_predecessors() {
-        let root = tempfile::tempdir().unwrap();
-        let config = tempfile::tempdir().unwrap();
-        let config = UserConfig::new(config.path().to_owned(), "ada".parse().unwrap());
-        let workspace = Workspace::init(root.path(), config, &Actor::new("test")).unwrap();
-        let draft: Revision = workspace.store.get(workspace.revision).unwrap();
+        let root = tempfile::tempdir().expect("a temporary directory is created");
+        let config = tempfile::tempdir().expect("a temporary directory is created");
+        let config = UserConfig::new(
+            config.path().to_owned(),
+            "ada".parse().expect("the text parses"),
+        );
+        let workspace = Workspace::init(root.path(), config, &Actor::new("test"))
+            .expect("the repository initializes");
+        let draft: Revision = workspace
+            .store
+            .get(workspace.revision)
+            .expect("the record is stored");
         let revision = |predecessor: RevisionId, author: &str, description: &[u8]| {
             Revision {
                 predecessors: vec![predecessor],
-                author: author.parse().unwrap(),
+                author: author.parse().expect("the text parses"),
                 description: EncodedObject::blob(description).id().into(),
                 ..draft.clone()
             }
             .encode()
         };
         let d = revision(workspace.revision, "user:ada", b"d");
-        workspace.store.write_all(slice::from_ref(&d)).unwrap();
+        workspace
+            .store
+            .write_all(slice::from_ref(&d))
+            .expect("the objects are stored");
         let q = revision(d.id().into(), "node:queue", b"d");
-        workspace.store.write_all(slice::from_ref(&q)).unwrap();
+        workspace
+            .store
+            .write_all(slice::from_ref(&q))
+            .expect("the objects are stored");
         let e = revision(d.id().into(), "user:ada", b"e");
-        let error = workspace.write(&[vec![d], vec![e]]).unwrap_err();
+        let error = workspace
+            .write(&[vec![d], vec![e]])
+            .expect_err("the write is refused");
         assert!(matches!(error, WorkspaceError::Behind(_)), "{error}");
     }
 
@@ -1804,32 +1819,48 @@ mod tests {
     /// the files back, and leaves no move to finish.
     #[test]
     fn a_move_whose_write_is_refused_takes_its_files_back() {
-        let root = tempfile::tempdir().unwrap();
-        let config = tempfile::tempdir().unwrap();
-        let config = UserConfig::new(config.path().to_owned(), "ada".parse().unwrap());
-        let mut workspace = Workspace::init(root.path(), config, &Actor::new("test")).unwrap();
-        let working_copy = workspace.record().unwrap();
+        let root = tempfile::tempdir().expect("a temporary directory is created");
+        let config = tempfile::tempdir().expect("a temporary directory is created");
+        let config = UserConfig::new(
+            config.path().to_owned(),
+            "ada".parse().expect("the text parses"),
+        );
+        let mut workspace = Workspace::init(root.path(), config, &Actor::new("test"))
+            .expect("the repository initializes");
+        let working_copy = workspace.record().expect("the record is stored");
         let blob = EncodedObject::blob(b"a\n");
         let entry = origin_shared::TreeEntry {
             kind: origin_shared::EntryKind::File,
             id: blob.id(),
         };
-        let tree: origin_shared::Tree = [(origin_shared::EntryName::new("a").unwrap(), entry)]
-            .into_iter()
-            .collect();
+        let tree: origin_shared::Tree = [(
+            origin_shared::EntryName::new("a").expect("the name is valid"),
+            entry,
+        )]
+        .into_iter()
+        .collect();
         let tree = tree.encode();
-        workspace.store.write_all(&[blob, tree.clone()]).unwrap();
+        workspace
+            .store
+            .write_all(&[blob, tree.clone()])
+            .expect("the objects are stored");
         let draft = working_copy.revision.clone();
         let revision = |predecessor: RevisionId, author: &str, snapshot: TreeId| Revision {
             predecessors: vec![predecessor],
-            author: author.parse().unwrap(),
+            author: author.parse().expect("the text parses"),
             snapshot,
             ..draft.clone()
         };
         let d = revision(working_copy.id, "user:ada", draft.snapshot).encode();
-        workspace.store.write_all(slice::from_ref(&d)).unwrap();
+        workspace
+            .store
+            .write_all(slice::from_ref(&d))
+            .expect("the objects are stored");
         let q = revision(d.id().into(), "node:queue", draft.snapshot).encode();
-        workspace.store.write_all(slice::from_ref(&q)).unwrap();
+        workspace
+            .store
+            .write_all(slice::from_ref(&q))
+            .expect("the objects are stored");
         let e = revision(d.id().into(), "user:ada", tree.id().into());
         let error = workspace
             .switch_to(
@@ -1839,7 +1870,7 @@ mod tests {
                 &[vec![d], vec![e.encode()]],
                 Why::Command,
             )
-            .unwrap_err();
+            .expect_err("the call is refused");
         assert!(matches!(error, WorkspaceError::Behind(_)), "{error}");
         assert!(!root.path().join("a").exists());
         assert!(!workspace.meta(Workspace::MOVING).exists());
