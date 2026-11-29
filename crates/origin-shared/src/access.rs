@@ -597,13 +597,13 @@ mod tests {
     use super::*;
 
     fn path(path: &str) -> RepoPath {
-        RepoPath::new(path).unwrap()
+        RepoPath::new(path).expect("the path is valid")
     }
 
     fn capabilities(scope: &[&str]) -> Vec<Capability> {
         scope
             .iter()
-            .map(|capability| capability.parse().unwrap())
+            .map(|capability| capability.parse().expect("the capability parses"))
             .collect()
     }
 
@@ -647,11 +647,11 @@ mod tests {
     #[test]
     fn scopes_only_narrow() {
         let rights = Rights {
-            principal: Some("user:ada".parse().unwrap()),
+            principal: Some("user:ada".parse().expect("the principal parses")),
             groups: Vec::new(),
             scope: None,
             paths: access(),
-            annotate: vec!["ci.*".parse().unwrap()],
+            annotate: vec!["ci.*".parse().expect("the pattern parses")],
             land: vec![Targets::One(TargetName::MAIN)],
             admin: false,
         };
@@ -666,14 +666,14 @@ mod tests {
             narrowed.paths, rights.paths,
             "writing everything adds nothing"
         );
-        assert!(narrowed.may_annotate(&Kind::new("ci.test").unwrap()));
+        assert!(narrowed.may_annotate(&Kind::new("ci.test").expect("the kind is valid")));
         assert!(
-            narrowed.may_annotate(&Kind::new("ci.lint").unwrap()),
+            narrowed.may_annotate(&Kind::new("ci.lint").expect("the kind is valid")),
             "`*` and `ci.*`"
         );
-        assert!(!narrowed.may_annotate(&Kind::new("review").unwrap()));
+        assert!(!narrowed.may_annotate(&Kind::new("review").expect("the kind is valid")));
         assert!(narrowed.may_land(&TargetName::MAIN));
-        assert!(!narrowed.may_land(&TargetName::new("release").unwrap()));
+        assert!(!narrowed.may_land(&TargetName::new("release").expect("the target name is valid")));
         assert!(!narrowed.admin);
 
         let agent = rights.clone().narrowed(capabilities(&["write src"]));
@@ -710,7 +710,13 @@ mod tests {
             "admin",
             "read a ",
         ] {
-            assert_eq!(valid.parse::<Capability>().unwrap().to_string(), valid);
+            assert_eq!(
+                valid
+                    .parse::<Capability>()
+                    .expect("the capability parses")
+                    .to_string(),
+                valid
+            );
         }
         for invalid in [
             "land policy",
@@ -729,7 +735,7 @@ mod tests {
     fn tokens_verify_only_against_their_signer_until_they_expire() {
         let key = NodeKey::from_bytes(&[3; 32]);
         let token = Token::new(
-            "user:ada".parse().unwrap(),
+            "user:ada".parse().expect("the principal parses"),
             capabilities(&["write src", "land main"]),
             Duration::from_mins(5),
         );
