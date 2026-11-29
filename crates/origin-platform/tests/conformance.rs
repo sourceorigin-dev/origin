@@ -317,17 +317,19 @@ mod suite {
             .process_group(0)
             .stdout(Stdio::piped())
             .spawn()
-            .unwrap();
+            .expect("the shell starts");
         let mut started = String::new();
-        BufReader::new(shell.stdout.take().unwrap())
+        BufReader::new(shell.stdout.take().expect("the shell's stdout is piped"))
             .read_line(&mut started)
-            .unwrap();
-        platform.kill_group(shell.id()).unwrap();
-        assert_eq!(shell.wait().unwrap().signal(), Some(9));
+            .expect("the shell prints the pid");
+        platform
+            .kill_group(shell.id())
+            .expect("the group is killed");
+        assert_eq!(shell.wait().expect("the shell is reaped").signal(), Some(9));
         let alive = || {
             let mut probe = Command::new("kill");
             probe.args(["-0", started.trim()]).stderr(Stdio::null());
-            probe.status().unwrap().success()
+            probe.status().expect("the probe runs").success()
         };
         let mut tries = 0;
         while alive() {
@@ -335,48 +337,57 @@ mod suite {
             assert!(tries < 100, "the sleep it started still runs");
             thread::sleep(Duration::from_millis(10));
         }
-        platform.kill_group(shell.id()).unwrap();
+        platform
+            .kill_group(shell.id())
+            .expect("the empty group is killed");
         assert!(platform.kill_group(1).is_err(), "not every process");
     }
 
     /// Checks that a group is never said to hold a file none of its processes
     /// holds. When unsure, a platform must return `false`.
     pub fn groups_never_hold_files_they_do_not_hold(platform: &impl Processes) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let path = dir.path().join("held");
-        fs::write(&path, "").unwrap();
+        fs::write(&path, "").expect("the file is written");
         let mut other = Command::new("sleep")
             .arg("60")
             .process_group(0)
             .stdin(Stdio::null())
             .spawn()
-            .unwrap();
-        assert!(!platform.group_holds(other.id(), &path).unwrap());
-        other.kill().unwrap();
-        other.wait().unwrap();
+            .expect("the process starts");
+        assert!(
+            !platform
+                .group_holds(other.id(), &path)
+                .expect("the group is inspected")
+        );
+        other.kill().expect("the process is killed");
+        other.wait().expect("the process is reaped");
     }
 
     /// Checks that a lock a command inherits stays held while the command runs,
     /// after the process that started it let go of it.
     pub fn inherited_locks_are_held_by_what_holds_them(platform: &(impl Processes + FileLock)) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let path = dir.path().join("held");
-        let held = LockedFile::open(platform, &path, LockMode::Exclusive).unwrap();
-        platform.inherit(&held).unwrap();
+        let held =
+            LockedFile::open(platform, &path, LockMode::Exclusive).expect("the lock is taken");
+        platform.inherit(&held).expect("the lock is inherited");
         let mut shell = Command::new("sh")
             .args(["-c", "sleep 60 & wait"])
             .process_group(0)
             .spawn()
-            .unwrap();
+            .expect("the shell starts");
         drop(held);
         let free = || {
             LockedFile::try_open(platform, &path, LockMode::Exclusive)
-                .unwrap()
+                .expect("the lock is probed")
                 .is_some()
         };
         assert!(!free(), "the command holds it");
-        platform.kill_group(shell.id()).unwrap();
-        shell.wait().unwrap();
+        platform
+            .kill_group(shell.id())
+            .expect("the group is killed");
+        shell.wait().expect("the shell is reaped");
         let mut tries = 0;
         while !free() {
             tries += 1;
