@@ -68,6 +68,7 @@ panic = "warn"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
 unimplemented = "warn"
+unwrap_used = "warn"
 # A module with submodules lives in `<name>/mod.rs`, beside them.
 self_named_module_files = "warn"
 
