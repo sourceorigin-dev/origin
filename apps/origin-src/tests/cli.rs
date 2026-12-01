@@ -1,6 +1,8 @@
 //! End-to-end tests of the change workflow and workspaces, driving the real
 //! `origin` binary.
 
+#![expect(clippy::expect_used, reason = "Test helpers fail by panicking.")]
+
 mod common;
 
 use std::fs;
@@ -353,7 +355,6 @@ fn abandoning_the_current_change_restores_its_base() {
 }
 
 /// The working copy's full revision id.
-#[expect(clippy::expect_used, reason = "A test helper fails by panicking.")]
 fn revision_of(repo: &Repo) -> RevisionId {
     repo.revision().parse().expect("`parse()` succeeds")
 }
@@ -505,8 +506,8 @@ fn a_statement_takes_its_details_as_text_or_from_stdin() {
 #[test]
 fn init_with_a_malformed_key_leaves_no_repository() {
     let repo = Repo::new();
-    fs::write(repo.config().join("node.key"), b"short").unwrap();
-    let other = tempfile::tempdir().unwrap();
+    fs::write(repo.config().join("node.key"), b"short").expect("the file is written");
+    let other = tempfile::tempdir().expect("a temporary directory is created");
     assert!(!repo.run(other.path(), &["init"]).status.success());
     assert!(!other.path().join(".origin").exists());
 }
@@ -515,10 +516,10 @@ fn init_with_a_malformed_key_leaves_no_repository() {
 fn only_commands_that_sign_load_the_node_key() {
     let repo = Repo::new();
     let key = repo.config().join("node.key");
-    fs::remove_file(&key).unwrap();
+    fs::remove_file(&key).expect("the file is removed");
     repo.ok(&["targets"]);
     assert!(!key.exists(), "reading created a key");
-    fs::write(&key, b"short").unwrap();
+    fs::write(&key, b"short").expect("the file is written");
     repo.ok(&["targets"]);
     repo.ok(&["log", "main"]);
     let refused = repo.fails(&["land"]);
@@ -532,7 +533,7 @@ fn only_the_creator_of_a_change_or_admins_abandon_it() {
     repo.ok(&["describe", "Ada's change"]);
     let change = repo.change();
     let config = repo.config().join("config.toml");
-    fs::write(&config, "user = \"eve\"\n").unwrap();
+    fs::write(&config, "user = \"eve\"\n").expect("the file is written");
     repo.write("file", "eve's\n");
     repo.ok(&["describe", "Eve's now"]);
     let pointer = repo.read(".origin/workspace");
@@ -555,9 +556,9 @@ fn only_the_creator_of_a_change_or_admins_abandon_it() {
         .replace("\n# [grants]\n", "\n[grants]\n\"user:eve\" = [\"admin\"]\n");
     repo.write("policy.toml", &policy);
     repo.ok(&["land"]);
-    fs::write(&config, "user = \"eve\"\n").unwrap();
+    fs::write(&config, "user = \"eve\"\n").expect("the file is written");
     repo.ok(&["abandon", &change, "--reason", "Not mine"]);
-    fs::write(&config, "user = \"ada\"\n").unwrap();
+    fs::write(&config, "user = \"ada\"\n").expect("the file is written");
     let show = repo.ok(&["show", &change]);
     assert!(show.contains("Abandoned by user:eve: Not mine\n"), "{show}");
 }
@@ -575,7 +576,10 @@ fn init_creates_policy_and_main_with_one_node_key() {
     assert!(repo.fails(&["init"]).contains("already has a repository"));
 
     let key = repo.config().join("node.key");
-    let mode = fs::metadata(&key).unwrap().permissions().mode();
+    let mode = fs::metadata(&key)
+        .expect("the file is readable")
+        .permissions()
+        .mode();
     assert_eq!(mode & 0o777, 0o600);
     let before = fs::read(&key).expect("`fs::read(&key)` succeeds");
     let other = tempfile::tempdir().expect("`tempfile::tempdir()` succeeds");
@@ -637,7 +641,6 @@ fn a_closed_output_pipe_ends_quietly() {
 }
 
 /// The id of the statement an `annotate` issued, parsed from its output.
-#[expect(clippy::expect_used, reason = "A test helper fails by panicking.")]
 fn issued(output: &str) -> String {
     let rest = output
         .split("statement ")
@@ -870,14 +873,15 @@ fn a_repository_is_one_working_copy_however_init_spells_it() {
 fn other_commands_run_plugins_from_the_path() {
     let repo = Repo::new();
     repo.write("file", "edited\n");
-    let plugins = tempfile::tempdir().unwrap();
+    let plugins = tempfile::tempdir().expect("a temporary directory is created");
     let plugin = plugins.path().join("origin-hello");
     fs::write(
         &plugin,
         "#!/bin/sh\necho \"$@\"\necho \"$ORIGIN_REPOSITORY $ORIGIN_REVISION $ORIGIN_REMOTE\"\nexit 7\n",
     )
-    .unwrap();
-    fs::set_permissions(&plugin, fs::Permissions::from_mode(0o755)).unwrap();
+    .expect("the file is written");
+    fs::set_permissions(&plugin, fs::Permissions::from_mode(0o755))
+        .expect("the permissions are set");
     let run = |cwd: &std::path::Path, args: &[&str]| {
         let mut path = std::ffi::OsString::from(plugins.path());
         path.push(":");
@@ -886,26 +890,31 @@ fn other_commands_run_plugins_from_the_path() {
             .command(cwd, args)
             .env("PATH", path)
             .output()
-            .unwrap()
+            .expect("the command runs")
     };
 
     let output = run(repo.root(), &["hello", "--loud", "world"]);
     assert_eq!(output.status.code(), Some(7), "the plugin's exit code");
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stdout = String::from_utf8(output.stdout).expect("the output is UTF-8");
     let revision = repo.revision();
     assert_eq!(
         stdout,
         format!(
             "--loud world\n{} {revision} \n",
-            fs::canonicalize(repo.path(".origin")).unwrap().display()
+            fs::canonicalize(repo.path(".origin"))
+                .expect("the path resolves")
+                .display()
         ),
         "the working copy, snapshotted first, and no remote"
     );
     assert!(repo.ok(&["status"]).ends_with("A file\n"));
 
-    let outside = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().expect("a temporary directory is created");
     let output = run(outside.path(), &["hello"]);
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), "\n  \n");
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("the output is UTF-8"),
+        "\n  \n"
+    );
     let error = repo.fails(&["nosuch"]);
     assert!(
         error.contains("`nosuch` is not an origin command, and no `origin-nosuch` is on PATH"),
@@ -1492,13 +1501,19 @@ fn commands_in_different_workspaces_run_concurrently() {
 #[test]
 fn commands_in_one_workspace_wait_for_each_other() {
     let repo = Repo::new();
-    let lock = fs::File::create(repo.path(".origin/lock")).unwrap();
-    lock.lock().unwrap();
+    let lock = fs::File::create(repo.path(".origin/lock")).expect("the file is created");
+    lock.lock().expect("the lock is taken");
     let (mut status, _) = repo.spawn(&["status"]);
     thread::sleep(Duration::from_millis(500));
-    assert!(status.try_wait().unwrap().is_none(), "it waits");
+    assert!(
+        status
+            .try_wait()
+            .expect("the process status is readable")
+            .is_none(),
+        "it waits"
+    );
     drop(lock);
-    assert!(status.wait().unwrap().success());
+    assert!(status.wait().expect("the process exits").success());
 }
 
 #[test]
@@ -1905,7 +1920,6 @@ fn an_unreadable_move_marker_leaves_the_files() {
 
 /// Makes the stored object holding `content` unreadable, or readable again.
 /// Writers still skip writing it, because the store already has it.
-#[expect(clippy::expect_used, reason = "A test helper fails by panicking.")]
 fn unreadable_object(repo: &Repo, content: &[u8], unreadable: bool) {
     let stored = repo.stored_object(content);
     let mode = if unreadable { 0o000 } else { 0o444 };
@@ -2009,28 +2023,30 @@ fn revisions_never_follow_one_the_queue_rebased_and_landed() {
     let repo = Repo::new();
     repo.write("file", "work\n");
     repo.ok(&["describe", "Work"]);
-    let head: RevisionId = repo.revision().parse().unwrap();
+    let head: RevisionId = repo.revision().parse().expect("the text parses");
     let store = Store::new(repo.path(".origin"), Native::default());
-    let publishing = store.lock_pushes().unwrap();
+    let publishing = store.lock_pushes().expect("the lock is taken");
     let describe = repo
         .command(repo.root(), &["describe", "Edited"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
+        .expect("the command starts");
     // wall-clock: `describe` reads the change before it waits for the lock.
     thread::sleep(Duration::from_millis(500));
     let rebased = Revision {
         predecessors: vec![head],
-        author: "node:queue".parse().unwrap(),
-        ..store.get(head).unwrap()
+        author: "node:queue".parse().expect("the text parses"),
+        ..store.get(head).expect("the record is stored")
     };
     let encoded = rebased.encode();
-    store.write_all(slice::from_ref(&encoded)).unwrap();
+    store
+        .write_all(slice::from_ref(&encoded))
+        .expect("the records are stored");
     let origin_shared::Base::Acceptance(base) = rebased.base else {
         panic!("the working copy is based on an acceptance");
     };
-    let before: origin_shared::Acceptance = store.get(base).unwrap();
+    let before: origin_shared::Acceptance = store.get(base).expect("the record is stored");
     let landed = origin_shared::AcceptanceBody {
         target: before.body().target,
         seq: before.body().seq + 1,
@@ -2043,9 +2059,9 @@ fn revisions_never_follow_one_the_queue_rebased_and_landed() {
     .sign(&origin_shared::NodeKey::from_bytes(&[42; 32]));
     store
         .append(&origin_shared::TargetName::MAIN, &landed)
-        .unwrap();
+        .expect("the acceptance is appended");
     drop(publishing);
-    let described = describe.wait_with_output().unwrap();
+    let described = describe.wait_with_output().expect("the process exits");
     let error = String::from_utf8_lossy(&described.stderr);
     assert!(!described.status.success(), "{error}");
     assert!(error.contains("rebased"), "{error}");
@@ -2058,24 +2074,26 @@ fn revisions_never_follow_one_the_queue_rebased_meanwhile() {
     let repo = Repo::new();
     repo.write("file", "work\n");
     repo.ok(&["describe", "Work"]);
-    let head: RevisionId = repo.revision().parse().unwrap();
+    let head: RevisionId = repo.revision().parse().expect("the text parses");
     let store = Store::new(repo.path(".origin"), Native::default());
-    let publishing = store.lock_pushes().unwrap();
+    let publishing = store.lock_pushes().expect("the lock is taken");
     let describe = repo
         .command(repo.root(), &["describe", "Edited"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
+        .expect("the command starts");
     thread::sleep(Duration::from_millis(500));
     let rebased = Revision {
         predecessors: vec![head],
-        author: "node:queue".parse().unwrap(),
-        ..store.get(head).unwrap()
+        author: "node:queue".parse().expect("the text parses"),
+        ..store.get(head).expect("the record is stored")
     };
-    store.write_all(&[rebased.encode()]).unwrap();
+    store
+        .write_all(&[rebased.encode()])
+        .expect("the records are stored");
     drop(publishing);
-    let described = describe.wait_with_output().unwrap();
+    let described = describe.wait_with_output().expect("the process exits");
     let error = String::from_utf8_lossy(&described.stderr);
     assert!(!described.status.success(), "{error}");
     assert!(error.contains("rebased"), "{error}");
