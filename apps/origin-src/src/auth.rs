@@ -108,11 +108,12 @@ mod tests {
     #[test]
     fn tells_callers_apart_by_token() {
         let tokens: StaticTokens =
-            toml::from_str("\"user:alice\" = \"a-secret\"\n\"node:ci\" = \"c-secret\"\n").unwrap();
+            toml::from_str("\"user:alice\" = \"a-secret\"\n\"node:ci\" = \"c-secret\"\n")
+                .expect("the text parses");
         let key = NodeKey::from_bytes(&[5; 32]);
         let token = Token::new(
-            "user:bob".parse().unwrap(),
-            vec!["write src".parse().unwrap()],
+            "user:bob".parse().expect("the text parses"),
+            vec!["write src".parse().expect("the text parses")],
             Duration::from_mins(1),
         );
         let signed = token.sign(&key);
@@ -122,11 +123,11 @@ mod tests {
 
         assert_eq!(caller(None), Ok(Caller::Anonymous));
         assert_eq!(
-            principal(caller(Some("Bearer a-secret")).unwrap()).as_deref(),
+            principal(caller(Some("Bearer a-secret")).expect("the token is known")).as_deref(),
             Some("user:alice")
         );
         assert_eq!(
-            principal(caller(Some("Bearer c-secret")).unwrap()).as_deref(),
+            principal(caller(Some("Bearer c-secret")).expect("the token is known")).as_deref(),
             Some("node:ci")
         );
         let Ok(Caller::Principal { principal, scope }) = caller(Some(&format!("Bearer {signed}")))
@@ -134,7 +135,7 @@ mod tests {
             panic!("a signed token");
         };
         assert_eq!(principal.to_string(), "user:bob");
-        let scope = scope.unwrap();
+        let scope = scope.expect("the scope exists");
         assert_eq!(scope.capabilities[0].to_string(), "write src");
         assert_eq!(scope.expires, token.expires, "it carries its expiry");
         assert!(caller(Some("Bearer a-secre")).is_err());

@@ -341,16 +341,32 @@ mod tests {
 
     #[test]
     fn tokens_signed_with_the_key_last_at_most_a_week() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let path = dir.path().join("origin-server.toml");
-        fs::write(&path, "listen = \"127.0.0.1:0\"\nnode = \"hosted\"\n").unwrap();
-        let config = ServerConfig::load(&path).unwrap();
+        fs::write(&path, "listen = \"127.0.0.1:0\"\nnode = \"hosted\"\n")
+            .expect("the file is written");
+        let config = ServerConfig::load(&path).expect("the config loads");
         let month = Duration::from_hours(30 * 24);
         let text = config
-            .issue_token("user:agent".parse().unwrap(), Vec::new(), month)
-            .unwrap();
-        let token = Token::verify(&text, &config.node().unwrap().key().unwrap().public()).unwrap();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            .issue_token(
+                "user:agent".parse().expect("the text parses"),
+                Vec::new(),
+                month,
+            )
+            .expect("the token is issued");
+        let token = Token::verify(
+            &text,
+            &config
+                .node()
+                .expect("the token verifies")
+                .key()
+                .expect("the key is read")
+                .public(),
+        )
+        .expect("the token verifies");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("the clock is after the epoch");
         let cap = (now + OriginService::MAX_TOKEN_TTL).as_secs();
         assert!(token.expires <= cap && token.expires + 60 > cap);
     }

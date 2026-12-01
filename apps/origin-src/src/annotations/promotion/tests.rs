@@ -14,17 +14,19 @@ use crate::index::Index;
 fn target_paths_are_read_from_the_base() {
     let (_dir, store) = store();
     let inputs = Inputs {
-        paths: vec![RepoPath::new("src").unwrap()],
-        target_paths: vec![RepoPath::new("checks.toml").unwrap()],
+        paths: vec![RepoPath::new("src").expect("the path is valid")],
+        target_paths: vec![RepoPath::new("checks.toml").expect("the path is valid")],
         definition: Digest::of(b"cargo test"),
         toolchain: Digest::of(b"rustc 1.99.0"),
         external: false,
     };
     let digest = |revision: RevisionId| {
-        let mut trees = store.input_trees(RecordId::Revision(revision)).unwrap();
+        let mut trees = store
+            .input_trees(RecordId::Revision(revision))
+            .expect("the revision has input trees");
         Snapshots::new(&store)
-            .input_digest(trees.as_mut().unwrap(), &inputs)
-            .unwrap()
+            .input_digest(trees.as_mut().expect("the input trees exist"), &inputs)
+            .expect("the inputs digest")
     };
     let files = [("src/lib.rs", "v1"), ("checks.toml", "its own")];
     let on = |state: &[(&str, &str)]| {
@@ -54,12 +56,14 @@ fn target_paths_are_read_from_the_base() {
             predecessors: Vec::new(),
             base,
             deps: Vec::new(),
-            snapshot: store.get(below).unwrap().snapshot,
+            snapshot: store.get(below).expect("the record is stored").snapshot,
             description: AttachmentId::from(EncodedObject::attachment(b"").id()),
             author: principal("user:alice"),
         }
         .encode();
-        store.write_all(std::slice::from_ref(&revision)).unwrap();
+        store
+            .write_all(std::slice::from_ref(&revision))
+            .expect("the objects are stored");
         RevisionId::from(revision.id())
     };
     assert_eq!(digest(based(Base::Revision(below), 2)), old);
@@ -70,7 +74,7 @@ fn target_paths_are_read_from_the_base() {
 #[test]
 fn results_promote_within_their_target_only() {
     let (_dir, store) = store();
-    let feature = TargetName::new("feature").unwrap();
+    let feature = TargetName::new("feature").expect("the name is valid");
     let result = check(
         revision_on(&store, &feature, 1, &[], FILES),
         "lint",
@@ -90,7 +94,7 @@ fn results_promote_within_their_target_only() {
     };
     let id = forged.encode().id().into();
     assert!(matches!(
-        store.claim(id, forged).unwrap(),
+        store.claim(id, forged).expect("the claim is made"),
         Err(InvalidPromotion::OtherTarget)
     ));
     let on_feature = revision_on(&store, &feature, 3, &[], FILES);
