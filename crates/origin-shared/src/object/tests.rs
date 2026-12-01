@@ -45,7 +45,10 @@ fn sample_statement() -> Statement {
         verdict: Some(Verdict::Pass),
         issuer: "node:ci-1".parse().expect("the text parses"),
         inputs: Some(Inputs {
-            paths: vec![RepoPath::new("src").unwrap(), RepoPath::root()],
+            paths: vec![
+                RepoPath::new("src").expect("the path is valid"),
+                RepoPath::root(),
+            ],
             target_paths: Vec::new(),
             definition: Digest::of(b"cargo test"),
             toolchain: Digest::of(b"rustc 1.99.0"),
