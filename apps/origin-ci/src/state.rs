@@ -388,8 +388,9 @@ impl Checkout {
     pub(crate) fn empty(base: &Path) -> Self {
         use origin_shared::Record;
 
-        let url = RemoteUrl::parse(base.join("repo").to_str().unwrap()).unwrap();
-        let state = State::new(base, &url).unwrap();
+        let url = RemoteUrl::parse(base.join("repo").to_str().expect("the path is UTF-8"))
+            .expect("the url parses");
+        let state = State::new(base, &url).expect("the state opens");
         let root = Tree::default().encode();
         let snapshot = Snapshot::new(
             root.id().into(),
@@ -397,7 +398,7 @@ impl Checkout {
                 objects: vec![root],
             },
         );
-        state.checkout(&snapshot).unwrap()
+        state.checkout(&snapshot).expect("the checkout is made")
     }
 }
 
@@ -464,27 +465,27 @@ mod tests {
     /// Stopping the command must not kill that group.
     #[test]
     fn stopping_a_command_never_kills_a_group_that_took_its_number() {
-        let base = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().expect("the directory is created");
         let checkout = Checkout::empty(base.path());
         let mut escaped = Command::new("sleep");
         escaped.arg("60");
-        let mut escaped = checkout.spawn(escaped).unwrap();
+        let mut escaped = checkout.spawn(escaped).expect("the process starts");
         let mut other = Command::new("sleep")
             .arg("60")
             .process_group(0)
             .stdin(Stdio::null())
             .spawn()
-            .unwrap();
-        checkout.stop(other.id()).unwrap();
+            .expect("the process starts");
+        checkout.stop(other.id()).expect("the process is stopped");
         // wall-clock: time for a kill to land.
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(
-            other.try_wait().unwrap().is_none(),
+            other.try_wait().expect("the process is polled").is_none(),
             "another group was killed"
         );
         for child in [&mut escaped, &mut other] {
-            child.kill().unwrap();
-            child.wait().unwrap();
+            child.kill().expect("the process is killed");
+            child.wait().expect("the process is reaped");
         }
     }
 
@@ -493,14 +494,14 @@ mod tests {
     /// for it.
     #[test]
     fn a_command_never_waits_past_the_grace_for_one_that_escaped() {
-        let base = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().expect("the directory is created");
         let checkout = Checkout::empty(base.path());
         let mut escaped = Command::new("sleep");
         escaped.arg("60");
-        let mut escaped = checkout.spawn(escaped).unwrap();
+        let mut escaped = checkout.spawn(escaped).expect("the process starts");
         let next = checkout.spawn(Command::new("true"));
-        escaped.kill().unwrap();
-        escaped.wait().unwrap();
+        escaped.kill().expect("the process is killed");
+        escaped.wait().expect("the process is reaped");
         assert!(matches!(next, Err(StateError::Held(_))), "{next:?}");
     }
 }

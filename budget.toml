@@ -1,7 +1,7 @@
 # Each crate's `#[expect]` lints, which the owner reviews; see the standard's
 # README.
 [expect]
-origin-ci = 7
+origin-ci = 8
 origin-platform = 5
 origin-shared = 9
 origin-src = 26

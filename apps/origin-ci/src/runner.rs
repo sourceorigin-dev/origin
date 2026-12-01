@@ -687,12 +687,12 @@ mod tests {
     /// than wait for it.
     #[test]
     fn a_command_never_waits_past_the_grace_for_its_output() {
-        let base = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().expect("the directory is created");
         let checkout = Checkout::empty(base.path());
-        let (reader, writer) = io::pipe().unwrap();
+        let (reader, writer) = io::pipe().expect("the pipe opens");
         let mut shell = Runner::shell("true");
-        shell.stdout(writer.try_clone().unwrap());
-        let kind = Kind::new("ci.test").unwrap();
+        shell.stdout(writer.try_clone().expect("the pipe is cloned"));
+        let kind = Kind::new("ci.test").expect("the kind is valid");
         let collected = Runner::collect(&checkout, shell, reader, Runner::read_output, &kind);
         drop(writer);
         assert!(
