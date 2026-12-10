@@ -3,7 +3,8 @@
 //! snapshot with 100 files changed since one the client has, and pushing a
 //! revision with 100 files edited. It also measures a fetch that brings
 //! nothing from a repository with a long history, with and without the
-//! remote's event cursor from the last fetch. Each benchmark includes the
+//! remote's event cursor from the last fetch, and fetching the chains a clone
+//! needs from one that landed many changes. Each benchmark includes the
 //! server's work and the client's durable writes, so run it on a real disk.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,8 +16,8 @@ use origin_shared::api::LandRequest;
 use origin_shared::landing::{Landing, Proposal};
 use origin_shared::pack::Pack;
 use origin_shared::{
-    Base, ChangeId, EncodedObject, Kind, NodeKey, Record, RecordId, Revision, Statement,
-    TargetName, TreeId, Verdict,
+    Base, ChangeId, EncodedObject, EntryKind, Kind, NodeKey, Record, RecordId, Revision, Statement,
+    TargetName, Tree, TreeEntry, TreeId, Verdict,
 };
 use origin_src::fixture::FixtureTree;
 use origin_src::http::Api;
@@ -170,6 +171,14 @@ impl Setup {
     }
 }
 
+/// Returns an empty repository, as a clone starts with.
+fn empty_store() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().join(".origin"), Native::default());
+    store.init().unwrap();
+    (dir, store)
+}
+
 /// Fetches every file of the snapshot into an empty repository, as a clone
 /// does.
 #[divan::bench(sample_count = 10)]
@@ -177,12 +186,7 @@ fn clone_snapshot(bencher: Bencher<'_, '_>) {
     let setup = &*SETUP;
     let remote = setup.remote();
     bencher
-        .with_inputs(|| {
-            let dir = tempfile::tempdir().unwrap();
-            let store = Store::new(dir.path().join(".origin"), Native::default());
-            store.init().unwrap();
-            (dir, store)
-        })
+        .with_inputs(empty_store)
         .bench_local_refs(|(_, store)| {
             let sync = Sync::new(store, &remote, "laptop".parse().unwrap());
             assert!(sync.need(setup.snapshot, &[]).unwrap());
@@ -325,4 +329,53 @@ fn fetch_unchanged_without_cursor(bencher: Bencher<'_, '_>) {
         let fetch = sync.fetch(&[], &[], None).unwrap();
         assert_eq!(fetch.fetched, Fetched::default());
     });
+}
+
+/// How many changes the server of [`clone_chains`] landed on `main`.
+const LANDED: u32 = 1_000;
+
+/// A server whose `main` landed [`LANDED`] changes, one at a time.
+struct Landed {
+    _dir: tempfile::TempDir,
+    _server: Runtime,
+    remote: Remote,
+}
+
+static LANDED_SETUP: LazyLock<Landed> = LazyLock::new(|| {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Node {
+        name: "hosted".parse().unwrap(),
+        key: Arc::new(NodeKey::from_bytes(&[7; 32])),
+    };
+    let policy = Policy::initial(&node.name, &node.key.public());
+    let service = OriginService::create(dir.path().join("demo"), node.clone(), &policy).unwrap();
+    for landing in 0..LANDED {
+        let blob = EncodedObject::blob(&landing.to_le_bytes());
+        let entry = TreeEntry {
+            kind: EntryKind::File,
+            id: blob.id(),
+        };
+        let tree = Tree::from_iter([("file".parse().unwrap(), entry)]).encode();
+        service.store().write_all(&[blob, tree.clone()]).unwrap();
+        land(&service, tree.id().into());
+    }
+    let (runtime, url) = serve(service);
+    Landed {
+        _dir: dir,
+        _server: runtime,
+        remote: Remote::open(&url, node).unwrap(),
+    }
+});
+
+/// Fetches the chains of `policy` and `main` into an empty repository, as a
+/// clone does, from a remote whose `main` landed [`LANDED`] changes.
+#[divan::bench(sample_count = 10)]
+fn clone_chains(bencher: Bencher<'_, '_>) {
+    let landed = &*LANDED_SETUP;
+    bencher
+        .with_inputs(empty_store)
+        .bench_local_refs(|(_, store)| {
+            let sync = Sync::new(store, &landed.remote, "laptop".parse().unwrap());
+            sync.fetch_chains(&[TargetName::MAIN]).unwrap();
+        });
 }

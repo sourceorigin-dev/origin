@@ -293,7 +293,8 @@ pub struct LogQuery {
     /// The target.
     #[param(value_type = String)]
     pub target: TargetName,
-    /// The position of the first acceptance to return. Defaults to 0, the first.
+    /// The position of the first acceptance to return. Defaults to 0, the
+    /// first. A node whose chain starts later returns from where it starts.
     #[serde(default)]
     pub since: u64,
     /// The most acceptances to return. Defaults to all.

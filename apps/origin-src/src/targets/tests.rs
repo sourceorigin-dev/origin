@@ -91,6 +91,25 @@ fn appends_form_a_chain() {
 }
 
 #[test]
+fn fetched_chains_start_at_the_first_acceptance_fetched() {
+    let (_remote_dir, remote) = store();
+    let main = TargetName::MAIN;
+    let ids = land(&remote, &main, 4);
+    let fetched = |seq: usize| remote.get(ids[seq]).unwrap();
+    let (_dir, store) = store();
+    let error = store.append_all(&main, &[fetched(2)], &[]).unwrap_err();
+    assert!(matches!(error, StoreError::Conflict { .. }), "{error}");
+
+    store.append_fetched(&main, &[fetched(2)]).unwrap();
+    store.append_all(&main, &[fetched(3)], &[]).unwrap();
+    assert_eq!(store.held(main.id()).unwrap(), Some(2..=3));
+    assert_eq!(store.log(&main).unwrap(), ids[2..]);
+    assert_eq!(store.log_since(&main, 0, Some(1)).unwrap(), ids[2..3]);
+    assert_eq!(store.acceptance_at(main.id(), 1).unwrap(), None);
+    assert_eq!(store.acceptance_at(main.id(), 2).unwrap(), Some(ids[2]));
+}
+
+#[test]
 fn policy_heads_wait_for_collection() {
     let (_dir, store) = store();
     let collecting = store.lock_for_collection().unwrap();

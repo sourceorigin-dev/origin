@@ -2,9 +2,10 @@
 //! has the details.
 //!
 //! - **Fetching** brings each followed target's chain after the last
-//!   acceptance this node holds, verified against its governing policy, then
-//!   the records of the changes that moved since the last fetch
-//!   ([`Sync::moved`]). [`Sync::need`] fetches a snapshot when it is read.
+//!   acceptance this node holds—or only its tip on a clone, and a newly
+//!   followed target's chain when it meets a held one—verified against its
+//!   policy, then the changes that moved ([`Sync::moved`]). [`Sync::need`]
+//!   fetches a snapshot on demand.
 //! - **Pushing** shares revisions, with their snapshots, and statements, and
 //!   refuses a stale change. It never lands anything.
 //! - Both ways, a transfer stops at [`Pack::LIMIT`] bytes (see [`Part`]).
@@ -23,8 +24,8 @@ use origin_shared::object::{BadSignature, DecodeError};
 use origin_shared::pack::{Pack, Packer, Part};
 use origin_shared::{
     Acceptance, AcceptanceId, Base, ChangeId, EncodedObject, Head, Object, ObjectId, ObjectKind,
-    Principal, PrincipalName, Record, RecordId, Revision, RevisionId, Statement, StatementId,
-    TargetName, TreeId,
+    Principal, PrincipalName, Record, RecordId, Revision, RevisionId, Source, Statement,
+    StatementId, TargetName, TreeId,
 };
 
 use crate::annotations::Annotations;
@@ -144,6 +145,95 @@ struct Chain {
     /// The remote's head: the last of `acceptances`.
     to: Head,
     acceptances: Vec<(AcceptanceId, Acceptance)>,
+}
+
+/// The records a [`Sync::closure`] fetches: those queued, the records they
+/// refer to, and what the acceptances queued by [`Wanted::land`] landed.
+struct Wanted<'a, 'b> {
+    store: &'a Store,
+    held: &'a Batch<'b, Native>,
+    /// The records not to fetch.
+    skip: &'a HashSet<ObjectId>,
+    /// The records fetched or queued.
+    seen: HashSet<ObjectId>,
+    /// The records queued.
+    ids: Vec<ObjectId>,
+    /// The records whose landings come with them.
+    landings: HashSet<ObjectId>,
+    /// What each acceptance fetched outside `landings` landed.
+    unlanded: HashMap<ObjectId, Vec<Source>>,
+}
+
+impl<'a, 'b> Wanted<'a, 'b> {
+    /// Nothing yet, from `store`, whose records `held` makes durable, never
+    /// fetching `skip`.
+    fn new(store: &'a Store, held: &'a Batch<'b, Native>, skip: &'a HashSet<ObjectId>) -> Self {
+        Self {
+            store,
+            held,
+            skip,
+            seen: HashSet::new(),
+            ids: Vec::new(),
+            landings: HashSet::new(),
+            unlanded: HashMap::new(),
+        }
+    }
+
+    /// Queues `id`, unless it is skipped or queued, or this node holds it.
+    /// Returns whether this node holds it.
+    fn want(&mut self, id: ObjectId) -> Result<bool, StoreError> {
+        if self.skip.contains(&id) || self.seen.contains(&id) {
+            return Ok(false);
+        }
+        if self.held.depend(id)? {
+            return Ok(true);
+        }
+        self.seen.insert(id);
+        self.ids.push(id);
+        Ok(false)
+    }
+
+    /// Queues `source` and, if it is an acceptance, what it landed,
+    /// recursively, whether this node fetches it or holds it.
+    fn land(&mut self, source: Source) -> Result<(), StoreError> {
+        let mut next = vec![source];
+        while let Some(source) = next.pop() {
+            let id = source.id();
+            if !self.landings.insert(id) {
+                continue;
+            }
+            let held = self.want(id)?;
+            let Source::Target(acceptance) = source else {
+                continue;
+            };
+            let landed = match self.unlanded.remove(&id) {
+                Some(landed) => landed,
+                None if held => self.store.get(acceptance)?.body().landed.clone(),
+                None => continue,
+            };
+            next.extend(landed);
+        }
+        Ok(())
+    }
+
+    /// Takes `object`, just fetched as `id`: queues the records it refers to,
+    /// and what it landed if its landings come with it.
+    fn fetched(&mut self, id: ObjectId, object: &Object) -> Result<(), StoreError> {
+        for (dependency, _) in Dependencies::of(object).records {
+            self.want(dependency)?;
+        }
+        if let Object::Acceptance(acceptance) = object {
+            let landed = acceptance.body().landed.clone();
+            if self.landings.contains(&id) {
+                for source in landed {
+                    self.land(source)?;
+                }
+            } else {
+                self.unlanded.insert(id, landed);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A union-find over items by position: joins items into groups, each
@@ -406,19 +496,30 @@ impl<'a> Sync<'a> {
         for name in remote.keys() {
             self.store.name_target(name)?;
         }
-        let mut follow: BTreeSet<TargetName> = self.store.targets()?.into_iter().collect();
+        let held_targets = self.store.targets()?;
+        let has_targets = held_targets
+            .iter()
+            .any(|target| *target != TargetName::POLICY);
+        let mut follow = Vec::new();
+        let mut seen = HashSet::new();
         for target in more {
             if !remote.contains_key(target) {
                 return Err(SyncError::UnknownTarget(target.clone()));
             }
-            follow.insert(target.clone());
         }
-        follow.remove(&TargetName::POLICY);
+        for target in held_targets.into_iter().chain(more.iter().cloned()) {
+            if target != TargetName::POLICY && seen.insert(target.clone()) {
+                follow.push(target);
+            }
+        }
         let mut chains = Vec::new();
         for target in [TargetName::POLICY].into_iter().chain(follow) {
             if let Some(&head) = remote.get(&target) {
-                chains.extend(self.chain(target, head)?);
+                chains.extend(self.chain(target, head, has_targets)?);
             }
+        }
+        if has_targets {
+            self.trim_unmet(&mut chains)?;
         }
         self.verify(&chains)?;
         let appending: HashSet<ObjectId> = chains
@@ -426,14 +527,17 @@ impl<'a> Sync<'a> {
             .flat_map(|chain| &chain.acceptances)
             .map(|&(id, _)| id.into())
             .collect();
-        let landed = chains
-            .iter()
-            .flat_map(|chain| &chain.acceptances)
-            .flat_map(|(_, acceptance)| &acceptance.body().landed)
-            .map(|&source| source.id());
         let _held = self.store.hold_objects()?;
         let held = self.store.batch();
-        let records = self.closure(&held, landed, &appending)?;
+        let mut wanted = Wanted::new(self.store, &held, &appending);
+        for chain in &chains {
+            for (_, acceptance) in &chain.acceptances {
+                for &source in &acceptance.body().landed {
+                    wanted.land(source)?;
+                }
+            }
+        }
+        let records = self.closure(wanted)?;
         held.commit()?;
 
         let mut revised = Self::revised(&records)?;
@@ -443,7 +547,7 @@ impl<'a> Sync<'a> {
         let mut advanced = Vec::new();
         for chain in chains {
             let acceptances: Vec<_> = chain.acceptances.into_iter().map(|(_, a)| a).collect();
-            self.store.append_all(&chain.target, &acceptances, &[])?;
+            self.store.append_fetched(&chain.target, &acceptances)?;
             advanced.push(Advanced {
                 target: chain.target,
                 from: chain.from,
@@ -454,26 +558,38 @@ impl<'a> Sync<'a> {
     }
 
     /// Returns the acceptances of `target` after the last one this node holds,
-    /// up to `theirs`, the remote's head. Checks that each matches its id and
-    /// target, and follows the one before it. Returns `None` if there are
-    /// none.
-    fn chain(&self, target: TargetName, theirs: Head) -> Result<Option<Chain>, SyncError> {
+    /// up to `theirs`, the remote's head. If this node holds nothing of
+    /// `target`, brings only `theirs` on a clone (`!has_targets`) or for
+    /// `policy`; otherwise fetches the remote's chain for [`Sync::trim_unmet`]
+    /// to keep or cut to its tip. Returns `None` if none are new.
+    fn chain(
+        &self,
+        target: TargetName,
+        theirs: Head,
+        has_targets: bool,
+    ) -> Result<Option<Chain>, SyncError> {
         let ours = self.store.head(&target)?;
         if ours == Some(theirs) {
             return Ok(None);
         }
+        let full = ours.is_none() && target != TargetName::POLICY && has_targets;
         let query = LogQuery {
             target: target.clone(),
-            since: ours.map_or(0, |ours| ours.seq),
+            since: ours.map_or(if full { 0 } else { theirs.seq }, |ours| ours.seq),
             limit: None,
         };
         let mut entries = self.remote.log(&query)?.into_iter();
-        if let Some(ours) = ours
-            && entries
-                .next()
-                .is_none_or(|entry| entry.id != ours.acceptance)
-        {
-            return Err(SyncError::Diverged(target));
+        if let Some(ours) = ours {
+            match entries.next() {
+                Some(entry) if entry.id == ours.acceptance => {}
+                Some(entry) if entry.acceptance.body().seq > ours.seq => {
+                    return Err(SyncError::Truncated {
+                        target,
+                        seq: ours.seq,
+                    });
+                }
+                _ => return Err(SyncError::Diverged(target)),
+            }
         }
         let mut acceptances = Vec::new();
         let mut before = ours;
@@ -487,9 +603,18 @@ impl<'a> Sync<'a> {
             if entry.acceptance.encode().id() != entry.id.into() || body.target != target.id() {
                 return Err(unverified(Unverified::Id(entry.id)));
             }
-            if body.seq != before.map_or(0, |before| before.seq + 1)
-                || body.prev != before.map(|before| before.acceptance)
-            {
+            let follows = body.seq < u64::MAX
+                && match before {
+                    Some(before) => {
+                        body.seq == before.seq + 1 && body.prev == Some(before.acceptance)
+                    }
+                    None => {
+                        body.seq >= query.since
+                            && body.seq <= theirs.seq
+                            && body.prev.is_none() == (body.seq == 0)
+                    }
+                };
+            if !follows {
                 return Err(unverified(Unverified::Order));
             }
             before = Some(Head {
@@ -501,12 +626,153 @@ impl<'a> Sync<'a> {
         let Some(to) = before.filter(|_| !acceptances.is_empty()) else {
             return Ok(None);
         };
+        if full && to.seq < theirs.seq {
+            return Err(SyncError::Unverified {
+                target,
+                seq: to.seq,
+                why: Unverified::Order,
+            });
+        }
         Ok(Some(Chain {
             target,
             from: ours,
             to,
             acceptances,
         }))
+    }
+
+    /// Trims newly followed non-`policy` chains down to their tip unless they
+    /// meet a held chain or another chain in `chains`: from seq 0 if one of
+    /// their acceptances lands a held acceptance, or from the earliest
+    /// acceptance landed by a held chain's kept suffix. Repeats until nothing
+    /// widens.
+    fn trim_unmet(&self, chains: &mut [Chain]) -> Result<(), SyncError> {
+        let mut keep_from: Vec<usize> = chains
+            .iter()
+            .map(|chain| {
+                if chain.from.is_some() || chain.target == TargetName::POLICY {
+                    0
+                } else {
+                    chain.acceptances.len() - 1
+                }
+            })
+            .collect();
+        for (i, start) in keep_from.iter_mut().enumerate() {
+            if *start > 0 && self.meets_held(i, chains)? {
+                *start = 0;
+            }
+        }
+        if keep_from.iter().all(|&start| start == 0) {
+            return Ok(());
+        }
+        let mut landed = self.landed_by_held(chains, &keep_from)?;
+        loop {
+            let mut changed = false;
+            for i in 0..chains.len() {
+                if keep_from[i] == 0 {
+                    continue;
+                }
+                let Some(idx) = chains[i].acceptances[..keep_from[i]]
+                    .iter()
+                    .position(|(id, _)| landed.contains(id))
+                else {
+                    continue;
+                };
+                let old = mem::replace(&mut keep_from[i], idx);
+                changed = true;
+                for (_, acceptance) in &chains[i].acceptances[idx..old] {
+                    Self::collect_landed_targets(acceptance, &mut landed);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (chain, start) in chains.iter_mut().zip(keep_from) {
+            if start > 0 {
+                chain.acceptances.drain(..start);
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns every target acceptance landed by a non-`policy` chain this node
+    /// holds or the kept suffix of one in `chains`.
+    fn landed_by_held(
+        &self,
+        chains: &[Chain],
+        keep_from: &[usize],
+    ) -> Result<HashSet<AcceptanceId>, SyncError> {
+        let mut landed = HashSet::new();
+        for (chain, &start) in chains.iter().zip(keep_from) {
+            if chain.target != TargetName::POLICY {
+                for (_, acceptance) in &chain.acceptances[start..] {
+                    Self::collect_landed_targets(acceptance, &mut landed);
+                }
+            }
+        }
+        for target in self.store.targets()? {
+            if target == TargetName::POLICY {
+                continue;
+            }
+            for id in self.store.log(&target)? {
+                Self::collect_landed_targets(&self.store.get(id)?, &mut landed);
+            }
+        }
+        Ok(landed)
+    }
+
+    /// Inserts every target acceptance landed by `acceptance` into `out`.
+    fn collect_landed_targets(acceptance: &Acceptance, out: &mut HashSet<AcceptanceId>) {
+        for source in &acceptance.body().landed {
+            if let Source::Target(other) = *source {
+                out.insert(other);
+            }
+        }
+    }
+
+    /// Returns whether any acceptance of `chains[self_idx]` landed an
+    /// acceptance on a non-`policy` chain this node holds or another chain in
+    /// `chains`.
+    fn meets_held(&self, self_idx: usize, chains: &[Chain]) -> Result<bool, SyncError> {
+        for (_, acceptance) in &chains[self_idx].acceptances {
+            for source in &acceptance.body().landed {
+                if let Source::Target(landed) = *source
+                    && self.holds_acceptance(landed, self_idx, chains)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Returns whether `id` is on a non-`policy` chain this node already holds
+    /// or on another chain in `chains` (besides `self_idx`).
+    fn holds_acceptance(
+        &self,
+        id: AcceptanceId,
+        self_idx: usize,
+        chains: &[Chain],
+    ) -> Result<bool, SyncError> {
+        if chains.iter().enumerate().any(|(idx, chain)| {
+            idx != self_idx
+                && chain.target != TargetName::POLICY
+                && chain
+                    .acceptances
+                    .iter()
+                    .any(|&(acceptance, _)| acceptance == id)
+        }) {
+            return Ok(true);
+        }
+        let acceptance = match self.store.get(id) {
+            Ok(acceptance) => acceptance,
+            Err(StoreError::NotFound(_)) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        let body = acceptance.body();
+        Ok(body.target != TargetName::POLICY.id()
+            && self.store.acceptance_at(body.target, body.seq)? == Some(id))
     }
 
     /// Checks that each acceptance is signed by the authority its governing
@@ -516,6 +782,18 @@ impl<'a> Sync<'a> {
     /// always those of `policy`'s new acceptances, to read the policy in
     /// force.
     fn verify(&self, chains: &[Chain]) -> Result<(), SyncError> {
+        let first = match self.store.held(TargetName::POLICY.id())? {
+            Some(held) => self
+                .store
+                .acceptance_at(TargetName::POLICY.id(), *held.start())?
+                .map(|id| self.store.get(id))
+                .transpose()?,
+            None => chains
+                .iter()
+                .find(|chain| chain.target == TargetName::POLICY)
+                .and_then(|chain| chain.acceptances.first())
+                .map(|(_, acceptance)| acceptance.clone()),
+        };
         let mut policies: HashMap<AcceptanceId, Policy> = HashMap::new();
         let mut verified: HashMap<AcceptanceId, TreeId> = HashMap::new();
         for chain in chains {
@@ -539,7 +817,7 @@ impl<'a> Sync<'a> {
                         } else if let Some(&state) = verified.get(&governing) {
                             state
                         } else {
-                            self.on_policy_chain(governing)?
+                            self.policy_state(governing, first.as_ref())?
                                 .ok_or_else(|| unverified(Unverified::OffChain(governing)))?
                         };
                         self.need(state, &[])?;
@@ -565,18 +843,77 @@ impl<'a> Sync<'a> {
         Ok(())
     }
 
-    /// Returns the snapshot of `id`, if `id` is on this node's chain of
-    /// `policy`, which it verified when it appended it.
-    fn on_policy_chain(&self, id: AcceptanceId) -> Result<Option<TreeId>, SyncError> {
-        let acceptance = match self.store.get(id) {
-            Ok(acceptance) => acceptance,
-            Err(StoreError::NotFound(_)) => return Ok(None),
-            Err(error) => return Err(error.into()),
+    /// Returns the snapshot of the `policy` acceptance `id`, if it is on this
+    /// node's chain of `policy`, which it verified when it appended it, or
+    /// before it: `first`, the chain's first acceptance, leads back to it
+    /// through `prev`, one acceptance of `policy` per seq. This node takes the
+    /// history before `first` from the remote on trust.
+    fn policy_state(
+        &self,
+        id: AcceptanceId,
+        first: Option<&Acceptance>,
+    ) -> Result<Option<TreeId>, SyncError> {
+        let mut fetched = Vec::new();
+        let Some(acceptance) = self.acceptance(id, &mut fetched)? else {
+            return Ok(None);
         };
         let body = acceptance.body();
-        let on_chain = body.target == TargetName::POLICY.id()
-            && self.store.acceptance_at(body.target, body.seq)? == Some(id);
+        if body.target != TargetName::POLICY.id() {
+            return Ok(None);
+        }
+        let on_chain = match first {
+            Some(first) if body.seq < first.body().seq => {
+                let mut at = first.body().prev;
+                let mut seq = first.body().seq - 1;
+                while let Some(prev) = at.filter(|&prev| prev != id && seq > body.seq) {
+                    let Some(before) = (self.acceptance(prev, &mut fetched)?).filter(|before| {
+                        before.body().target == body.target && before.body().seq == seq
+                    }) else {
+                        break;
+                    };
+                    at = before.body().prev;
+                    seq -= 1;
+                }
+                at == Some(id) && seq == body.seq
+            }
+            _ => self.store.acceptance_at(body.target, body.seq)? == Some(id),
+        };
+        if on_chain && !fetched.is_empty() {
+            self.store.write_all(&fetched)?;
+        }
         Ok(on_chain.then_some(body.state))
+    }
+
+    /// Returns the acceptance `id` from the store, or else from the remote,
+    /// appending any fetched object to `fetched` so the caller can write them
+    /// together once the walk succeeds. Returns `None` if neither has it.
+    fn acceptance(
+        &self,
+        id: AcceptanceId,
+        fetched: &mut Vec<EncodedObject>,
+    ) -> Result<Option<Acceptance>, SyncError> {
+        match self.store.get(id) {
+            Ok(acceptance) => return Ok(Some(acceptance)),
+            Err(StoreError::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let request = FetchRecords {
+            ids: vec![id.into()],
+        };
+        let objects = match self.remote.records(&request) {
+            Ok(part) => part.pack.objects,
+            Err(error) if error.code() == Some(ErrorCode::NotFound) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let Some(object) = objects.into_iter().find(|object| object.id() == id.into()) else {
+            return Ok(None);
+        };
+        let acceptance = object.decode_as().map_err(|source| SyncError::Malformed {
+            id: object.id(),
+            source,
+        })?;
+        fetched.push(object);
+        Ok(Some(acceptance))
     }
 
     /// Returns the remote's cursor after its events since `since`, and the
@@ -718,7 +1055,12 @@ impl<'a> Sync<'a> {
                 revisions.chain(inventory.statements.iter().map(|&id| id.into()))
             });
             let held = self.store.batch();
-            let records = self.closure(&held, ids, &HashSet::new())?;
+            let skip = HashSet::new();
+            let mut wanted = Wanted::new(self.store, &held, &skip);
+            for id in ids {
+                wanted.want(id)?;
+            }
+            let records = self.closure(wanted)?;
             held.commit()?;
             for change in Self::revised(&records)? {
                 fetched.revisions += 1;
@@ -784,33 +1126,18 @@ impl<'a> Sync<'a> {
         Ok(changes)
     }
 
-    /// Fetches the records `ids` names that this node lacks (except those in
-    /// `skip`), and the records they refer to, recursively: a revision's base
-    /// and dependencies, and a statement's subject and the statements it
-    /// supersedes or promotes, but not their snapshots. Each record comes with
-    /// the blob it carries. Records this node already has are made durable
-    /// by `held`, which must commit before anything refers to them.
-    fn closure(
-        &self,
-        held: &Batch<'_, Native>,
-        ids: impl IntoIterator<Item = ObjectId>,
-        skip: &HashSet<ObjectId>,
-    ) -> Result<Vec<EncodedObject>, SyncError> {
-        let mut seen = HashSet::new();
-        let mut wanted = Vec::new();
-        let mut want = |id: ObjectId, wanted: &mut Vec<ObjectId>| {
-            if !skip.contains(&id) && !held.depend(id)? && seen.insert(id) {
-                wanted.push(id);
-            }
-            Ok::<_, StoreError>(())
-        };
-        for id in ids {
-            want(id, &mut wanted)?;
-        }
+    /// Fetches the records `wanted` queued, and the records they refer to,
+    /// recursively: a revision's base and dependencies, and a statement's
+    /// subject and the statements it supersedes or promotes, but not their
+    /// snapshots. An acceptance queued by [`Wanted::land`] brings what it
+    /// landed; a revision's base comes alone. Each record comes with the blob
+    /// it carries. Records this node already has are made durable by the
+    /// batch `wanted` holds, which must commit before anything refers to them.
+    fn closure(&self, mut wanted: Wanted<'_, '_>) -> Result<Vec<EncodedObject>, SyncError> {
         let mut objects = Vec::new();
-        while !wanted.is_empty() {
+        while !wanted.ids.is_empty() {
             let mut request = FetchRecords {
-                ids: mem::take(&mut wanted),
+                ids: mem::take(&mut wanted.ids),
             };
             while !request.ids.is_empty() {
                 let Part { pack, more } = self.remote.records(&request)?;
@@ -839,14 +1166,7 @@ impl<'a> Sync<'a> {
                             id: object.id(),
                             source,
                         })?;
-                        for (id, _) in Dependencies::of(&decoded).records {
-                            want(id, &mut wanted)?;
-                        }
-                        if let Object::Acceptance(acceptance) = &decoded {
-                            for source in &acceptance.body().landed {
-                                want(source.id(), &mut wanted)?;
-                            }
-                        }
+                        wanted.fetched(object.id(), &decoded)?;
                     }
                     objects.push(object);
                 }
@@ -1306,6 +1626,15 @@ pub enum SyncError {
     /// A target's chain here isn't a prefix of the remote's.
     #[error("the history of `{0}` here differs from the remote's")]
     Diverged(TargetName),
+    /// The remote's chain of a target starts after this node's last acceptance
+    /// of it.
+    #[error("the remote holds `{target}` only from after #{seq}, the last acceptance of it here")]
+    Truncated {
+        /// The target.
+        target: TargetName,
+        /// This node's last acceptance of it.
+        seq: u64,
+    },
     /// A fetched acceptance doesn't verify.
     #[error("acceptance #{seq} of `{target}` from the remote doesn't verify: {why}")]
     Unverified {

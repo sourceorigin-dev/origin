@@ -392,7 +392,7 @@
           {
             "name": "since",
             "in": "query",
-            "description": "The position of the first acceptance to return. Defaults to 0, the first.",
+            "description": "The position of the first acceptance to return. Defaults to 0, the\nfirst. A node whose chain starts later returns from where it starts.",
             "required": false,
             "schema": {
               "type": "integer",

@@ -10,6 +10,8 @@
 //!   protects it.
 //! - `head`: `<seq> <id>`, the latest published acceptance, replaced
 //!   atomically.
+//! - `start`: the seq of the log's first line, 0 if there is none. A chain
+//!   fetched from a remote starts at the acceptance the remote had then.
 //!
 //! Appending writes the acceptance durably, then appends its id to the log
 //! and syncs it, and only then publishes the new head. Readers go by the
@@ -19,7 +21,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::slice;
@@ -59,6 +61,10 @@ impl TargetFiles {
         self.dir.join("head")
     }
 
+    fn start(&self) -> PathBuf {
+        self.dir.join("start")
+    }
+
     /// Reads a file, or `None` if it doesn't exist.
     fn read(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
         match fs::read(path) {
@@ -78,6 +84,20 @@ impl TargetFiles {
             .ok()
             .and_then(Self::parse_head)
             .map(Some)
+            .ok_or(StoreError::Malformed(path))
+    }
+
+    /// The seq of the log's first line: 0 unless `start` says otherwise. It
+    /// can't be after `head`, the log's head.
+    fn read_start(&self, head: Option<Head>) -> Result<u64, StoreError> {
+        let path = self.start();
+        let Some(bytes) = Self::read(&path)? else {
+            return Ok(0);
+        };
+        str::from_utf8(&bytes)
+            .ok()
+            .and_then(|line| line.strip_suffix('\n')?.parse().ok())
+            .filter(|&start| head.is_none_or(|head| start <= head.seq))
             .ok_or(StoreError::Malformed(path))
     }
 
@@ -105,16 +125,16 @@ impl TargetFiles {
             .collect()
     }
 
-    /// Reads the lines `range` of the log. The log must hold them all, or it
-    /// counts as malformed.
-    fn read_lines(&self, range: Range<u64>) -> Result<Vec<AcceptanceId>, StoreError> {
+    /// Reads the acceptances at the seqs `range` of a log whose first line is
+    /// at seq `start`. The log must hold them all, or it counts as malformed.
+    fn read_lines(&self, start: u64, range: Range<u64>) -> Result<Vec<AcceptanceId>, StoreError> {
         let path = self.log();
         let line = Self::LINE as u64;
         let len = usize::try_from((range.end - range.start) * line)
             .map_err(|_| StoreError::Malformed(path.clone()))?;
         let mut bytes = vec![0; len];
         File::open(&path)
-            .and_then(|log| log.read_exact_at(&mut bytes, range.start * line))
+            .and_then(|log| log.read_exact_at(&mut bytes, (range.start - start) * line))
             .map_err(|source| match source.kind() {
                 io::ErrorKind::UnexpectedEof => StoreError::Malformed(path.clone()),
                 _ => StoreError::io(&path, source),
@@ -122,12 +142,13 @@ impl TargetFiles {
         self.parse_log(&bytes)
     }
 
-    /// Reads the complete entries of the locked `log` from position `since` on.
-    fn entries_since(&self, log: &File, since: u64) -> Result<Vec<Head>, StoreError> {
+    /// Reads the complete entries of the locked `log`, whose first line is at
+    /// seq `start`, from seq `since` on.
+    fn entries_since(&self, log: &File, start: u64, since: u64) -> Result<Vec<Head>, StoreError> {
         let mut bytes = Vec::new();
         let mut reader = log;
         reader
-            .seek(SeekFrom::Start(since * Self::LINE as u64))
+            .seek(SeekFrom::Start((since - start) * Self::LINE as u64))
             .and_then(|_| reader.read_to_end(&mut bytes))
             .map_err(|source| StoreError::io(&self.log(), source))?;
         Ok((since..)
@@ -136,9 +157,9 @@ impl TargetFiles {
             .collect())
     }
 
-    /// The last complete entry of a locked log, after cutting off a partial
-    /// line left by a crash.
-    fn last_entry(&self, log: &File) -> Result<Option<Head>, StoreError> {
+    /// The last complete entry of a locked log whose first line is at seq
+    /// `start`, after cutting off a partial line left by a crash.
+    fn last_entry(&self, log: &File, start: u64) -> Result<Option<Head>, StoreError> {
         let io_error = |source| StoreError::io(&self.log(), source);
         let len = log.metadata().map_err(io_error)?.len();
         let line = Self::LINE as u64;
@@ -146,17 +167,22 @@ impl TargetFiles {
         if len % line != 0 {
             log.set_len(entries * line).map_err(io_error)?;
         }
-        let Some(seq) = entries.checked_sub(1) else {
+        let Some(last) = entries.checked_sub(1) else {
             return Ok(None);
         };
         let mut bytes = [0; Self::LINE];
         let mut reader = log;
         reader
-            .seek(SeekFrom::Start(seq * line))
+            .seek(SeekFrom::Start(last * line))
             .and_then(|_| reader.read_exact(&mut bytes))
             .map_err(io_error)?;
         let acceptance = self.parse_log(&bytes)?[0];
-        Ok(Some(Head { seq, acceptance }))
+        Ok(Some(Head {
+            seq: start
+                .checked_add(last)
+                .ok_or_else(|| StoreError::Malformed(self.start()))?,
+            acceptance,
+        }))
     }
 }
 
@@ -176,7 +202,7 @@ impl<P: Platform> Store<P> {
         self.target_files(target.id()).read_head()
     }
 
-    /// The acceptances of `target`, oldest first.
+    /// The acceptances of `target` from [`Store::held`] on, oldest first.
     ///
     /// # Errors
     ///
@@ -186,8 +212,9 @@ impl<P: Platform> Store<P> {
     }
 
     /// Returns the acceptances of `target` from position `since` on, oldest
-    /// first, at most `limit` of them. Reads only those lines of the log, and
-    /// the head's line, which must match the head.
+    /// first, at most `limit` of them, starting no earlier than
+    /// [`Store::held`]. Reads only those lines of the log, and the head's
+    /// line, which must match the head.
     ///
     /// # Errors
     ///
@@ -202,6 +229,8 @@ impl<P: Platform> Store<P> {
         let Some(head) = files.read_head()? else {
             return Ok(Vec::new());
         };
+        let start = files.read_start(Some(head))?;
+        let since = since.max(start);
         if since > head.seq {
             return Ok(Vec::new());
         }
@@ -210,11 +239,14 @@ impl<P: Platform> Store<P> {
         let end = limit.map_or(head.seq + 1, |limit| {
             since.saturating_add(limit).min(head.seq + 1)
         });
-        let log = files.read_lines(since..end)?;
+        let log = files.read_lines(start, since..end)?;
         let at_head = if end > head.seq {
             log.last().copied()
         } else {
-            files.read_lines(head.seq..head.seq + 1)?.first().copied()
+            files
+                .read_lines(start, head.seq..head.seq + 1)?
+                .first()
+                .copied()
         };
         if at_head != Some(head.acceptance) {
             return Err(StoreError::Malformed(files.log()));
@@ -223,7 +255,8 @@ impl<P: Platform> Store<P> {
     }
 
     /// Returns the acceptance at position `seq` of `target`'s log, or `None` if
-    /// none is published there yet. Reads one line of the log.
+    /// none is published there yet, or it is before [`Store::held`]. Reads one
+    /// line of the log.
     ///
     /// # Errors
     ///
@@ -240,7 +273,26 @@ impl<P: Platform> Store<P> {
         if seq >= head.seq {
             return Ok((seq == head.seq).then_some(head.acceptance));
         }
-        Ok(files.read_lines(seq..seq + 1)?.first().copied())
+        let start = files.read_start(Some(head))?;
+        if seq < start {
+            return Ok(None);
+        }
+        Ok(files.read_lines(start, seq..seq + 1)?.first().copied())
+    }
+
+    /// Returns the seqs of the acceptances of `target` this store holds, or
+    /// `None` if it holds none. A chain fetched from a remote starts where the
+    /// remote's was then; see [`Store::append_fetched`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the target's files cannot be read or are malformed.
+    pub fn held(&self, target: TargetId) -> Result<Option<RangeInclusive<u64>>, StoreError> {
+        let files = self.target_files(target);
+        let Some(head) = files.read_head()? else {
+            return Ok(None);
+        };
+        Ok(Some(files.read_start(Some(head))?..=head.seq))
     }
 
     /// Returns the acceptance that landed `revision`, whose id is `id`, if one
@@ -349,6 +401,33 @@ impl<P: Platform> Store<P> {
         acceptances: &[Acceptance],
         with: &[EncodedObject],
     ) -> Result<(), StoreError> {
+        self.append_chain(target, acceptances, with, false)
+    }
+
+    /// Appends `acceptances` fetched from a remote, like [`Store::append_all`],
+    /// except that a target this store holds nothing of yet starts at the
+    /// first of them, whatever its seq.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Store::append_all`].
+    pub fn append_fetched(
+        &self,
+        target: &TargetName,
+        acceptances: &[Acceptance],
+    ) -> Result<(), StoreError> {
+        self.append_chain(target, acceptances, &[], true)
+    }
+
+    /// Appends like [`Store::append_all`]. With `anywhere`, a target this store
+    /// holds nothing of starts at the first of `acceptances`.
+    fn append_chain(
+        &self,
+        target: &TargetName,
+        acceptances: &[Acceptance],
+        with: &[EncodedObject],
+        anywhere: bool,
+    ) -> Result<(), StoreError> {
         let Some(first) = acceptances.first() else {
             return Ok(());
         };
@@ -374,8 +453,9 @@ impl<P: Platform> Store<P> {
         // INVARIANT: named before its first head, so a target that exists is never nameless.
         self.name_target(target)?;
         let log = LockedFile::open(&self.platform, &files.log(), LockMode::Exclusive)?;
-        let latest = files.last_entry(&log)?;
         let head = files.read_head()?;
+        let saved = files.read_start(head)?;
+        let latest = files.last_entry(&log, saved)?;
         let log_error = |source| StoreError::io(&files.log(), source);
         if head != latest {
             match latest {
@@ -383,22 +463,28 @@ impl<P: Platform> Store<P> {
                 // durable acceptances, but may not be durable themselves.
                 Some(latest) if head.is_none_or(|head| head.seq < latest.seq) => {
                     self.platform.sync_file(&log).map_err(log_error)?;
-                    let next = head.map_or(0, |head| head.seq + 1);
-                    let advanced = files.entries_since(&log, next)?;
+                    let next = head.map_or(saved, |head| head.seq + 1);
+                    let advanced = files.entries_since(&log, saved, next)?;
                     self.publish(&files, target, &advanced)?;
                 }
                 _ => return Err(StoreError::Malformed(files.log())),
             }
         }
+        let start = match latest {
+            None if anywhere => first.body().seq,
+            None => 0,
+            Some(_) => saved,
+        };
         let mut previous = latest;
         for (acceptance, &id) in acceptances.iter().zip(&ids) {
             let body = acceptance.body();
-            let follows = match previous {
-                None => body.seq == 0 && body.prev.is_none(),
-                Some(previous) => {
-                    body.seq == previous.seq + 1 && body.prev == Some(previous.acceptance)
-                }
-            };
+            let follows = body.seq < u64::MAX
+                && match previous {
+                    None => body.seq == start && body.prev.is_none() == (body.seq == 0),
+                    Some(previous) => {
+                        body.seq == previous.seq + 1 && body.prev == Some(previous.acceptance)
+                    }
+                };
             if !follows {
                 return Err(StoreError::Conflict {
                     target: target.clone(),
@@ -411,6 +497,9 @@ impl<P: Platform> Store<P> {
                 acceptance: id,
             });
         }
+        if start != saved {
+            self.write_start(&files, start)?;
+        }
 
         let mut lines = String::with_capacity(ids.len() * TargetFiles::LINE);
         for id in &ids {
@@ -419,7 +508,9 @@ impl<P: Platform> Store<P> {
         }
         let mut writer = &*log;
         writer
-            .seek(SeekFrom::Start(first.body().seq * TargetFiles::LINE as u64))
+            .seek(SeekFrom::Start(
+                (first.body().seq - start) * TargetFiles::LINE as u64,
+            ))
             .and_then(|_| writer.write_all(lines.as_bytes()))
             .map_err(log_error)?;
         self.platform.sync_file(&log).map_err(log_error)?;
@@ -454,6 +545,15 @@ impl<P: Platform> Store<P> {
         write.stage(files.name(), target.as_str().as_bytes())?;
         write.commit()?;
         self.sync_dir(&self.targets_dir())
+    }
+
+    /// Durably writes that the empty log of `files` starts at seq `start`,
+    /// before any line of it is written.
+    fn write_start(&self, files: &TargetFiles, start: u64) -> Result<(), StoreError> {
+        let write = self.durable_write();
+        write.stage(files.start(), format!("{start}\n").as_bytes())?;
+        write.commit()?;
+        Ok(())
     }
 
     /// Durably replaces the head of a target with the last of `advanced`, the
