@@ -23,11 +23,3 @@ approvers = ["PiquelChips"]
 # Exceptions are only reported until the open stack, which predates the
 # standard, lands.
 enforce-lint-exceptions = false
-
-# Each deviation lists the files its findings were in when origin adopted the
-# standard; `cargo xtask standard --fix` drops each file once it complies.
-[deviations]
-
-[deviations.workspace-lints]
-reason = "`clippy::unwrap_used` is unset: its findings are fixed in follow-ups"
-paths = ["Cargo.toml"]
