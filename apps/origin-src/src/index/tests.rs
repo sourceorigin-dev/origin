@@ -30,7 +30,7 @@ fn revision(change: ChangeId, predecessors: &[&EncodedObject], seed: &str) -> En
         deps: Vec::new(),
         snapshot: Tree::default().encode().id().into(),
         description: AttachmentId::from(EncodedObject::attachment(seed.as_bytes()).id()),
-        author: "user:alice".parse().unwrap(),
+        author: "user:alice".parse().expect("the text parses"),
     }
     .encode()
 }

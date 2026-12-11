@@ -359,11 +359,17 @@ mod tests {
         let rights = Rights {
             paths: PathAccess::new(
                 Level::Read,
-                [(RepoPath::new("secrets").unwrap(), Level::None)],
+                [(
+                    RepoPath::new("secrets").expect("the path is valid"),
+                    Level::None,
+                )],
             ),
             ..Rights::all()
         };
-        let json = serde_json::to_vec(&rights).unwrap();
-        assert_eq!(serde_json::from_slice::<Rights>(&json).unwrap(), rights);
+        let json = serde_json::to_vec(&rights).expect("the rights encode");
+        assert_eq!(
+            serde_json::from_slice::<Rights>(&json).expect("the rights parse"),
+            rights
+        );
     }
 }

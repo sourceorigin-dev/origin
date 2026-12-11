@@ -220,9 +220,12 @@ fn pending_landings_round_trip() {
             ..conflict.clone()
         },
         submitter: Caller::Principal {
-            principal: "user:agent".parse().unwrap(),
+            principal: "user:agent".parse().expect("the text parses"),
             scope: Some(Scope {
-                capabilities: capabilities.iter().map(|c| c.parse().unwrap()).collect(),
+                capabilities: capabilities
+                    .iter()
+                    .map(|c| c.parse().expect("the text parses"))
+                    .collect(),
                 expires: 1_900_000_000,
             }),
         },
@@ -259,7 +262,7 @@ fn only_the_creator_of_a_change_abandons_it() {
             abandon("user:eve", revision).encode(),
             abandon("user:root", given_up).encode(),
         ])
-        .unwrap();
+        .expect("the objects are stored");
     assert!(matches!(repo.land(1)[..], [Landing::Landed { .. }]));
     let error = repo
         .queue()
@@ -268,7 +271,7 @@ fn only_the_creator_of_a_change_abandons_it() {
             ChangeId::from_bytes([2; 16]),
             &TargetName::MAIN,
         )
-        .unwrap_err();
+        .expect_err("the call is refused");
     assert!(
         matches!(error, LandError::Abandoned(_)),
         "an admin may: {error}"
@@ -315,7 +318,7 @@ fn an_expired_submitter_lands_nothing() {
     let repo = Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
     repo.change_on_main(1, &[("src/lib.rs", "v2")]);
     let expired = Caller::Principal {
-        principal: "user:eve".parse().unwrap(),
+        principal: "user:eve".parse().expect("the text parses"),
         scope: Some(Scope {
             capabilities: Vec::new(),
             expires: 1,
