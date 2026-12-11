@@ -114,8 +114,12 @@ impl Repo {
         }
         .encode();
         let description = EncodedObject::attachment(b"");
-        self.store.write_all(&[content, tree, description]).unwrap();
-        self.store.write_all(&[revision]).unwrap();
+        self.store
+            .write_all(&[content, tree, description])
+            .expect("the records are stored");
+        self.store
+            .write_all(&[revision])
+            .expect("the records are stored");
         change
     }
 

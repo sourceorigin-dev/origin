@@ -40,11 +40,18 @@ struct Hosted {
 
 impl Hosted {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let node = Node::new("hosted".parse().unwrap(), NodeKey::from_bytes(&[7; 32]));
-        let policy = Policy::initial(&node.name, &node.key().unwrap().public(), None);
-        let service =
-            OriginService::create(dir.path().join("demo"), node.clone(), &policy).unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
+        let node = Node::new(
+            "hosted".parse().expect("the text parses"),
+            NodeKey::from_bytes(&[7; 32]),
+        );
+        let policy = Policy::initial(
+            &node.name,
+            &node.key().expect("the node key is valid").public(),
+            None,
+        );
+        let service = OriginService::create(dir.path().join("demo"), node.clone(), &policy)
+            .expect("the repository is created");
         let revision = Self::put_change(&service, 0);
         Self {
             dir,
@@ -88,7 +95,7 @@ impl Hosted {
             deps: Vec::new(),
             snapshot: tree.id().into(),
             description: AttachmentId::from(description.id()),
-            author: "user:bench".parse().unwrap(),
+            author: "user:bench".parse().expect("the text parses"),
         }
         .encode();
         let id = revision.id().into();
@@ -104,11 +111,15 @@ impl Hosted {
     /// Starts serving the repository. Returns the runtime that runs the server
     /// and the SDK's handle on the repository.
     fn serve(&self) -> (Runtime, Repo) {
-        let runtime = Runtime::new().unwrap();
-        let tokens: StaticTokens = toml::from_str("\"node:ci\" = \"bench\"").unwrap();
-        let credentials = Credentials::new(self.node.key().unwrap().public(), Box::new(tokens));
+        let runtime = Runtime::new().expect("the runtime starts");
+        let tokens: StaticTokens =
+            toml::from_str("\"node:ci\" = \"bench\"").expect("the TOML parses");
+        let credentials = Credentials::new(
+            self.node.key().expect("the node key is valid").public(),
+            Box::new(tokens),
+        );
         let mut repositories = Repositories::new(credentials);
-        repositories.insert("demo".parse().unwrap(), self.service());
+        repositories.insert("demo".parse().expect("the text parses"), self.service());
         let url = runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
@@ -119,7 +130,7 @@ impl Hosted {
         });
         let repo = origin_client::Client::new(&url)
             .with_token("bench")
-            .repo("demo".parse().unwrap());
+            .repo("demo".parse().expect("the text parses"));
         (runtime, repo)
     }
 }

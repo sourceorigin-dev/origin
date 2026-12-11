@@ -4,6 +4,8 @@
 //! and as a user whom path rules withhold one directory from and keep from
 //! writing another. Landings sync, so run it on a real disk.
 
+#![expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
+
 use std::sync::LazyLock;
 
 use divan::Bencher;
@@ -57,20 +59,28 @@ struct Setup {
 }
 
 static SETUP: LazyLock<Setup> = LazyLock::new(|| {
-    let files = tempfile::tempdir().unwrap();
-    TREE.write(files.path()).unwrap();
-    let repos = tempfile::tempdir().unwrap();
-    let node = Node::new("hosted".parse().unwrap(), NodeKey::from_bytes(&[7; 32]));
-    let initial = Policy::initial(&node.name, &node.key().unwrap().public(), None);
+    let files = tempfile::tempdir().expect("a temporary directory is created");
+    TREE.write(files.path()).expect("the tree is written");
+    let repos = tempfile::tempdir().expect("a temporary directory is created");
+    let node = Node::new(
+        "hosted".parse().expect("the text parses"),
+        NodeKey::from_bytes(&[7; 32]),
+    );
+    let initial = Policy::initial(
+        &node.name,
+        &node.key().expect("the node key is valid").public(),
+        None,
+    );
     let create = |name: &str, policy: &str| {
-        OriginService::create(repos.path().join(name), node.clone(), policy).unwrap()
+        OriginService::create(repos.path().join(name), node.clone(), policy)
+            .expect("the repository is created")
     };
     let open = create("open", &initial);
     let ruled = create("ruled", &format!("{initial}{RULES}"));
     for service in [&open, &ruled] {
         let (tree, _) = Worktree::new(files.path(), service.store())
             .snapshot(&StatCache::default())
-            .unwrap();
+            .expect("the tree is snapshotted");
         let change = put(service, tree);
         land(service, &Caller::Owner, change);
     }
@@ -95,7 +105,7 @@ impl Who {
         match self {
             Self::Owner => Caller::Owner,
             Self::NoRules | Self::Rules => Caller::Principal {
-                principal: "user:bench".parse().unwrap(),
+                principal: "user:bench".parse().expect("the text parses"),
                 scope: None,
             },
         }
@@ -107,8 +117,8 @@ fn tip(service: &OriginService) -> AcceptanceId {
     service
         .store()
         .head(&TargetName::MAIN)
-        .unwrap()
-        .unwrap()
+        .expect("the head is readable")
+        .expect("the target has a head")
         .acceptance
 }
 
@@ -116,18 +126,20 @@ fn tip(service: &OriginService) -> AcceptanceId {
 fn put(service: &OriginService, snapshot: TreeId) -> ChangeId {
     let description = EncodedObject::attachment(b"bench");
     let revision = Revision {
-        change: ChangeId::random().unwrap(),
+        change: ChangeId::random().expect("the system has randomness"),
         predecessors: Vec::new(),
         base: Base::Acceptance(tip(service)),
         deps: Vec::new(),
         snapshot,
         description: description.id().into(),
-        author: "user:bench".parse().unwrap(),
+        author: "user:bench".parse().expect("the text parses"),
     };
     let pack = Pack {
         objects: vec![description, revision.encode()],
     };
-    service.put_records(&Caller::Owner, pack).unwrap();
+    service
+        .put_records(&Caller::Owner, pack)
+        .expect("the records are stored");
     revision.change
 }
 
@@ -136,7 +148,7 @@ fn land(service: &OriginService, caller: &Caller, change: ChangeId) {
         proposal: Proposal::Change(change),
         onto: None,
     };
-    let landed = service.land(caller, &request).unwrap();
+    let landed = service.land(caller, &request).expect("the change lands");
     assert!(matches!(landed.landings[..], [Landing::Landed { .. }]));
 }
 
@@ -152,7 +164,11 @@ fn walk(bencher: Bencher<'_, '_>, who: Who) {
         skip: 0,
     };
     let caller = who.caller();
-    bencher.bench(|| service.snapshot(&caller, &request).unwrap());
+    bencher.bench(|| {
+        service
+            .snapshot(&caller, &request)
+            .expect("the snapshot is taken")
+    });
 }
 
 /// Lands a change made on the tip that edits one file.
@@ -165,13 +181,17 @@ fn land_one_edit(bencher: Bencher<'_, '_>, who: Who) {
     bencher
         .with_inputs(|| {
             version += 1;
-            let state = store.get(tip(service)).unwrap().body().state;
+            let state = store
+                .get(tip(service))
+                .expect("the record is stored")
+                .body()
+                .state;
             let content = EncodedObject::blob(format!("version {version}\n").as_bytes());
             let file = TreeEntry {
                 kind: EntryKind::File,
                 id: content.id(),
             };
-            store.write_all(&[content]).unwrap();
+            store.write_all(&[content]).expect("the records are stored");
             let snapshot = replace(service, state, &["dir0", "sub0", "file0.rs"], file);
             put(service, snapshot)
         })
@@ -182,20 +202,26 @@ fn land_one_edit(bencher: Bencher<'_, '_>, who: Who) {
 /// trees on the way to it.
 fn replace(service: &OriginService, tree: TreeId, components: &[&str], entry: TreeEntry) -> TreeId {
     let store = service.store();
-    let mut tree: Tree = store.get(tree).unwrap();
-    let (name, rest) = components.split_first().unwrap();
+    let mut tree: Tree = store.get(tree).expect("the record is stored");
+    let (name, rest) = components.split_first().expect("the path has components");
     let entry = if rest.is_empty() {
         entry
     } else {
-        let subtree = tree.get(name).unwrap().subtree().unwrap();
+        let subtree = tree
+            .get(name)
+            .expect("the entry exists")
+            .subtree()
+            .expect("the entry is a tree");
         TreeEntry {
             kind: EntryKind::Tree,
             id: replace(service, subtree, rest, entry).into(),
         }
     };
-    tree.insert(EntryName::new(*name).unwrap(), entry);
+    tree.insert(EntryName::new(*name).expect("the name is valid"), entry);
     let encoded = tree.encode();
-    store.write_all(std::slice::from_ref(&encoded)).unwrap();
+    store
+        .write_all(std::slice::from_ref(&encoded))
+        .expect("the records are stored");
     encoded.id().into()
 }
 
@@ -206,8 +232,19 @@ fn replace(service: &OriginService, tree: TreeId, components: &[&str], entry: Tr
 fn walk_ids(bencher: Bencher<'_, '_>, checked: bool) {
     let service = &SETUP.ruled;
     let store = service.store();
-    let state = store.get(tip(service)).unwrap().body().state;
-    let rights = service.rights(&Who::Rules.caller()).unwrap();
+    let state = store
+        .get(tip(service))
+        .expect("the record is stored")
+        .body()
+        .state;
+    let rights = service
+        .rights(&Who::Rules.caller())
+        .expect("the caller has rights");
     let access = checked.then_some(&rights.paths);
-    bencher.bench(|| store.added(state, &[], &[], access).unwrap().len());
+    bencher.bench(|| {
+        store
+            .added(state, &[], &[], access)
+            .expect("the paths are listed")
+            .len()
+    });
 }

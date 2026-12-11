@@ -2,6 +2,8 @@
 //! `origin-ci` binaries: as a tool in a working copy, and as a worker
 //! answering a server's check requests.
 
+#![expect(clippy::expect_used, reason = "Test helpers fail by panicking.")]
+
 #[path = "../../origin-src/tests/common/mod.rs"]
 mod common;
 
