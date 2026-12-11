@@ -1002,6 +1002,7 @@ impl ServiceError {
                 LandError::UnknownTarget(_) | LandError::UnknownChange(_) => ErrorCode::NotFound,
                 LandError::TargetExists(_)
                 | LandError::SameTarget(_)
+                | LandError::IncompleteHistory { .. }
                 | LandError::NoAuthority(_)
                 | LandError::NotAuthority { .. }
                 | LandError::WrongKey(_)

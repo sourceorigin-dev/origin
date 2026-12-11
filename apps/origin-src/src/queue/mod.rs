@@ -56,6 +56,7 @@ use origin_shared::{
     Record, RecordId, RepoPath, RevisionId, Source, TargetId, TargetName, Tree, TreeId,
 };
 
+use crate::ancestry::MergeBase;
 use crate::annotations::{AnnotateError, Annotations};
 use crate::conflict::Conflicts;
 use crate::policy::{Policy, PolicyError};
@@ -167,7 +168,8 @@ impl<'a, P: Platform> Queue<'a, P> {
     /// # Errors
     ///
     /// Fails if either target does not exist or they are the same, if this node
-    /// is not the authority of `onto`, or if the records cannot be read or
+    /// is not the authority of `onto`, if this node lacks enough of their
+    /// history to find a merge base, or if the records cannot be read or
     /// written.
     pub fn land_target(
         &self,
@@ -186,7 +188,16 @@ impl<'a, P: Platform> Queue<'a, P> {
         let state = self.store.get(tip.acceptance)?.body().state;
         let tips = [session.tip.acceptance, tip.acceptance];
         let history = session.history(&tips)?;
-        let base = history.merge_base(self.store, &tips)?;
+        let MergeBase::Exact(base) =
+            history
+                .ancestry
+                .merge_base_checked(self.store, &tips, &history.truncated)?
+        else {
+            return Err(LandError::IncompleteHistory {
+                from: source.clone(),
+                onto: onto.clone(),
+            });
+        };
         let merge = self.store.merge(base, state, session.state)?;
         let proposal = Proposal::Target(source.clone());
         if !merge.conflicts.is_empty() {
@@ -197,7 +208,8 @@ impl<'a, P: Platform> Queue<'a, P> {
         // one tip is in the other's history: the target has the source's
         // already, or the source has nothing the target lacks.
         let [ours, theirs] = tips;
-        let either = history.descends(ours, theirs) || history.descends(theirs, ours);
+        let either =
+            history.ancestry.descends(ours, theirs) || history.ancestry.descends(theirs, ours);
         if merge.tree == session.state && either {
             session.forget(&proposal)?;
             return Ok(Landing::Unchanged(proposal));
@@ -395,6 +407,18 @@ pub enum LandError {
     /// A target was landed on itself.
     #[error("cannot land `{0}` on itself")]
     SameTarget(TargetName),
+    /// Truncated history outside the found merge base could hide a newer
+    /// shared acceptance.
+    #[error(
+        "cannot land `{from}` on `{onto}`: this node does not hold enough of their history to \
+         find a merge base (land from a node with full history)"
+    )]
+    IncompleteHistory {
+        /// The target being landed.
+        from: TargetName,
+        /// The target it would land on.
+        onto: TargetName,
+    },
     /// The policy names no authority for the target.
     #[error("policy.toml names no authority for `{0}`: give it, or `policy`, a [targets] table")]
     NoAuthority(TargetName),

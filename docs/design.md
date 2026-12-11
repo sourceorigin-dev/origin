@@ -592,18 +592,20 @@ keys, come later.
 
 ## Sync
 
-- **`clone`** fetches the chains of `policy` and one target (`main` by
-  default), then that tip's snapshot. Other snapshots are fetched lazily, when
-  a command needs them.
+- **`clone`** fetches the tips of `policy` and one target (`main` by
+  default), with the changes that tip landed, then its snapshot. Older
+  acceptances, and what they landed, stay on the remote. Other snapshots are
+  fetched lazily, when a command needs them.
 - **`push`** shares revisions and statements. It never lands anything:
   sharing work and accepting it are separate steps.
   - It refuses a stale change, and compares the expected heads atomically.
   - It sends a statement together with the statements it depends on.
   - It splits large transfers into parts of at most 64 MiB.
 - **`fetch`** fetches each held target's chain after the last acceptance this
-  node has, and verifies it. It then fetches the changes the remote's events
-  say moved since the last fetch, and falls back to comparing every known
-  change when it has no valid cursor.
+  node has, or only the tip of a target it holds nothing of, and verifies it.
+  It then fetches the changes the remote's events say moved since the last
+  fetch, and falls back to comparing every known change when it has no valid
+  cursor.
 - **`pull`** fetches, then catches the working copy up (see
   [Behind](#behind)).
 - **`land`** against a remote pushes the stack, submits it to that remote
@@ -620,19 +622,40 @@ the user may newly read.
 ### Fetching chains
 
 A fetch brings the chain of each target this node follows (those it holds and
-those asked for), starting after the last acceptance it holds. Each acceptance
-must follow the one before it, and must be signed by the authority that its
-governing policy (`Policy::governing`) names:
+those asked for), starting after the last acceptance it holds. Of a target it
+holds nothing of, it brings only the tip, and its chain starts there
+(`Store::append_fetched`), so a clone costs the same however long the history,
+plus any policy changes since that tip. When this node already holds another
+non-`policy` target, a newly followed target reads its remote log and keeps its
+chain from seq 0 if it lands an acceptance on a held chain (or another fetched
+chain), from the earliest acceptance a held chain landed, or else only its tip,
+so targets created on other nodes can still be merged. A remote whose chain
+starts after the last acceptance this node holds can't serve the fetch. Each
+acceptance must follow the one before it, and must be signed by the authority
+that its governing policy (`Policy::governing`) names:
 
 - An acceptance of `policy` is governed by the acceptance before it. Only the
   first acceptance of `policy` is checked against itself.
 - Any other acceptance is governed by the policy it names, which must be on
   this node's verified chain of `policy`.
-- Acceptances this node only stores, such as a fetched revision's base, never
-  govern anything.
+- A policy from before this node's chain of `policy` starts counts if the
+  chain's first acceptance leads back to it through `prev`. This node fetches
+  the acceptances it walks as it needs them, and keeps them, so it can serve
+  them in turn. It takes the history before that first acceptance from the
+  remote on trust: the client isn't the gatekeeper, the authority checks
+  everything a push sends.
+- Any other acceptance this node only stores, such as a fetched revision's
+  base, never governs anything.
 
 Each acceptance comes with what it landed, and the records of those changes.
-Fetched records are written before the chains that refer to them.
+An acceptance fetched as a revision's base comes alone, so a fetch never walks
+back through the history. Fetched records are written before the chains that
+refer to them.
+
+A node knows a chain only from where it starts. It can't tell whether a
+revision landed before that, and a merge of two targets looks for their base
+only in held chains, refusing to merge if truncated history could hide a newer
+base.
 
 Then the fetch compares the records of changes with the remote's, by id. It
 fetches the missing ones, the records they refer to, and the records of the
@@ -717,7 +740,7 @@ A repository is a directory. Its store:
   objects/packs/manifest                 # the packs in use; replacing it publishes packs
   objects/packs/lock                     # held by the single compactor
   objects/collection                     # writers hold it shared, gc exclusive
-  targets/<target id>/{name,log,head}    # the chain, and its latest acceptance
+  targets/<target id>/                   # the chain: name, log, head, and its start
   queue/<target id>/                     # landings waiting, and the queue's lock
   index/{log,lock}                       # derived: heads, statements by subject, digests
   oplog/{generation,lock,writers/,<segments>}

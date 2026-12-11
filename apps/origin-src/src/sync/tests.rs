@@ -23,11 +23,12 @@ struct Client {
 
 impl Client {
     fn new(server: &Repo) -> Self {
-        Self::answered_in_parts(server, Pack::LIMIT)
+        Self::answered_in_parts(&server.store, Pack::LIMIT)
     }
 
-    /// A client of a server that answers in parts of `limit` bytes.
-    fn answered_in_parts(server: &Repo, limit: usize) -> Self {
+    /// A client of the node whose store is `server`, which answers in parts of
+    /// `limit` bytes.
+    fn answered_in_parts(server: &Store, limit: usize) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().join(".origin"), Native::default());
         store.init().unwrap();
@@ -35,7 +36,7 @@ impl Client {
             name: "queue".parse().unwrap(),
             key: Arc::new(NodeKey::from_bytes(&[7; 32])),
         };
-        let service = OriginService::new(server.store.clone(), node).with_pack_limit(limit);
+        let service = OriginService::new(server.clone(), node).with_pack_limit(limit);
         let remote = Remote::Local(Box::new(service));
         Self {
             _dir: dir,
@@ -94,6 +95,23 @@ fn policy_snapshot(store: &Store, key: &NodeKey) -> TreeId {
     tree.id().into()
 }
 
+/// Appends to `policy` on `server` an acceptance of the same policy.
+fn change_policy(server: &Repo) {
+    let tip = server.tip(&TargetName::POLICY);
+    let key = NodeKey::from_bytes(&[7; 32]);
+    let policy = AcceptanceBody {
+        target: TargetName::POLICY.id(),
+        seq: tip.seq + 1,
+        prev: Some(tip.acceptance),
+        state: policy_snapshot(&server.store, &key),
+        landed: Vec::new(),
+        evidence: Vec::new(),
+        policy: Some(tip.acceptance),
+    }
+    .sign(&key);
+    server.store.append(&TargetName::POLICY, &policy).unwrap();
+}
+
 #[test]
 fn fetches_verified_chains_and_what_they_landed_but_not_snapshots() {
     let server = Repo::new(MAIN_RULES);
@@ -111,7 +129,7 @@ fn fetches_verified_chains_and_what_they_landed_but_not_snapshots() {
     assert_eq!(advanced[0].to, server.tip(&TargetName::MAIN));
     assert_eq!(
         client.store.log(&TargetName::MAIN).unwrap(),
-        server.store.log(&TargetName::MAIN).unwrap()
+        [server.tip(&TargetName::MAIN).acceptance]
     );
     assert!(
         client.store.contains(landed.into()).unwrap(),
@@ -137,6 +155,254 @@ fn fetches_verified_chains_and_what_they_landed_but_not_snapshots() {
     assert!(!client.sync().need(state, &[]).unwrap(), "once");
     assert_eq!(client.store.diff(state, state).unwrap(), []);
     assert_eq!(client.sync().fetch_chains(&[]).unwrap(), []);
+}
+
+#[test]
+fn a_node_that_holds_nothing_of_a_chain_fetches_only_its_tip() {
+    let server = Repo::new(MAIN_RULES);
+    let first = server.change_on_main(1, &[("a", "a")]);
+    server.land(1);
+    change_policy(&server);
+    let second = server.change_on_main(2, &[("b", "b")]);
+    server.land(2);
+    let client = Client::new(&server);
+
+    client.sync().fetch_chains(&[TargetName::MAIN]).unwrap();
+    assert_eq!(
+        client.store.log(&TargetName::POLICY).unwrap(),
+        [server.tip(&TargetName::POLICY).acceptance]
+    );
+    let peer = Client::answered_in_parts(&client.store, Pack::LIMIT);
+    peer.sync().fetch_chains(&[TargetName::MAIN]).unwrap();
+    assert_eq!(
+        peer.store.log(&TargetName::MAIN).unwrap(),
+        client.store.log(&TargetName::MAIN).unwrap(),
+        "a clone can be cloned from"
+    );
+    assert!(client.store.contains(second.into()).unwrap());
+    assert!(
+        !client.store.contains(first.into()).unwrap(),
+        "what landed before the tip stays on the remote"
+    );
+
+    server.change_on_main(3, &[("c", "c")]);
+    server.land(3);
+    client.sync().fetch_chains(&[]).unwrap();
+    let main = server.store.log(&TargetName::MAIN).unwrap();
+    assert_eq!(client.store.log(&TargetName::MAIN).unwrap(), main[2..]);
+}
+
+#[test]
+fn a_promotion_brings_what_it_landed_even_if_held() {
+    let feature = TargetName::new("feature").unwrap();
+    let server = Repo::new(&format!(
+        "{MAIN_RULES}[targets.feature]\nauthority = \"node:queue\"\n"
+    ));
+    server
+        .queue()
+        .create_target(&feature, &TargetName::MAIN)
+        .unwrap();
+    let base = Base::Acceptance(server.tip(&feature).acceptance);
+    let landed = server.revision(1, &[], base, &[("a", "a")]);
+    server
+        .queue()
+        .land_change(
+            &mut server.annotations(),
+            ChangeId::from_bytes([1; 16]),
+            &feature,
+        )
+        .unwrap();
+    let base = Base::Acceptance(server.tip(&feature).acceptance);
+    server.revision(2, &[], base, &[("a", "a"), ("b", "b")]);
+    let client = Client::new(&server);
+    client.sync().fetch_chains(&[TargetName::MAIN]).unwrap();
+    client
+        .sync()
+        .fetch_changes(&[ChangeId::from_bytes([2; 16])])
+        .unwrap();
+    assert!(
+        !client.store.contains(landed.into()).unwrap(),
+        "a revision's base comes alone"
+    );
+
+    server
+        .queue()
+        .land_target(&mut server.annotations(), &feature, &TargetName::MAIN)
+        .unwrap();
+    client.sync().fetch_chains(&[]).unwrap();
+    assert!(client.store.contains(landed.into()).unwrap());
+}
+
+#[test]
+fn landing_a_target_merges_when_a_base_is_held_and_refuses_without_one() {
+    let feature = TargetName::new("feature").unwrap();
+    let stack = TargetName::new("stack").unwrap();
+    let server = Repo::new(&format!(
+        "{MAIN_RULES}[targets.feature]\nauthority = \"node:queue\"\n\
+         [targets.stack]\nauthority = \"node:queue\"\n"
+    ));
+    server.change_on_main(1, &[("keep", "k"), ("delete", "d")]);
+    server.land(1);
+    let authority = Client::new(&server);
+    authority.sync().fetch_chains(&[TargetName::MAIN]).unwrap();
+
+    let land_on = |change: u8, target: &TargetName, files: &[(&str, &str)]| {
+        let base = Base::Acceptance(server.tip(target).acceptance);
+        server.revision(change, &[], base, files);
+        let id = ChangeId::from_bytes([change; 16]);
+        server
+            .queue()
+            .land_change(&mut server.annotations(), id, target)
+            .unwrap();
+    };
+    server
+        .queue()
+        .create_target(&feature, &TargetName::MAIN)
+        .unwrap();
+    server.change_on_main(2, &[("from_main", "m")]);
+    server.land(2);
+    land_on(3, &feature, &[("keep", "k"), ("delete", "d"), ("new", "n")]);
+    server
+        .queue()
+        .land_target(&mut server.annotations(), &TargetName::MAIN, &feature)
+        .unwrap();
+    land_on(4, &TargetName::MAIN, &[("keep", "k"), ("from_main", "m")]);
+    let feature_files = [
+        ("keep", "k"),
+        ("delete", "d"),
+        ("from_main", "m"),
+        ("new", "n"),
+        ("new2", "2"),
+    ];
+    land_on(5, &feature, &feature_files);
+    server.queue().create_target(&stack, &feature).unwrap();
+    land_on(6, &stack, &[("keep", "k"), ("stack", "s")]);
+
+    let key = NodeKey::from_bytes(&[7; 32]);
+    let state_of = |store: &Store, target: &TargetName| {
+        let head = store.head(target).unwrap().unwrap().acceptance;
+        store.get(head).unwrap().body().state
+    };
+    let land = |client: &Client, targets: &[TargetName]| {
+        client.sync().fetch_chains(targets).unwrap();
+        for target in [&TargetName::MAIN, &feature] {
+            for id in client.store.log(target).unwrap() {
+                let state = client.store.get(id).unwrap().body().state;
+                client.sync().need(state, &[]).unwrap();
+            }
+        }
+        crate::queue::Queue::new(&client.store, &key, "queue".parse().unwrap()).land_target(
+            &mut Annotations::open(&client.store).unwrap(),
+            &feature,
+            &TargetName::MAIN,
+        )
+    };
+    let landed = land(&authority, &[stack.clone(), feature.clone()]).unwrap();
+    assert_eq!(authority.store.held(stack.id()).unwrap(), Some(0..=1));
+    assert!(
+        matches!(landed, origin_shared::landing::Landing::Landed { .. }),
+        "{landed:?}"
+    );
+    let expected = [
+        ("keep", "k"),
+        ("from_main", "m"),
+        ("new", "n"),
+        ("new2", "2"),
+    ];
+    assert_eq!(
+        state_of(&authority.store, &TargetName::MAIN),
+        build(&authority.store, &expected)
+    );
+
+    let late = Client::new(&server);
+    let error = land(&late, &[TargetName::MAIN, feature.clone()]).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            crate::queue::LandError::IncompleteHistory { from, onto }
+                if *from == feature && *onto == TargetName::MAIN
+        ),
+        "{error}"
+    );
+
+    server
+        .queue()
+        .land_target(&mut server.annotations(), &TargetName::MAIN, &feature)
+        .unwrap();
+    let empty = Client::new(&server);
+    empty
+        .sync()
+        .fetch_chains(&[TargetName::MAIN, feature.clone()])
+        .unwrap();
+    assert_eq!(empty.store.held(feature.id()).unwrap(), Some(4..=4));
+}
+
+#[test]
+fn following_a_target_previously_landed_onto_a_held_target_keeps_its_chain() {
+    let release = TargetName::new("release").unwrap();
+    let feature = TargetName::new("feature").unwrap();
+    let server = Repo::new(&format!(
+        "{MAIN_RULES}[targets.release]\nauthority = \"node:queue\"\n\
+         [targets.feature]\nauthority = \"node:queue\"\n"
+    ));
+    let authority = Client::new(&server);
+    authority.sync().fetch_chains(&[TargetName::MAIN]).unwrap();
+
+    server
+        .queue()
+        .create_target(&release, &TargetName::MAIN)
+        .unwrap();
+    server.queue().create_target(&feature, &release).unwrap();
+    let base = Base::Acceptance(server.tip(&feature).acceptance);
+    server.revision(1, &[], base, &[("f1", "1")]);
+    server
+        .queue()
+        .land_change(
+            &mut server.annotations(),
+            ChangeId::from_bytes([1; 16]),
+            &feature,
+        )
+        .unwrap();
+    server
+        .queue()
+        .land_target(&mut server.annotations(), &feature, &TargetName::MAIN)
+        .unwrap();
+    server.change_on_main(2, &[("m2", "2")]);
+    server.land(2);
+    let base = Base::Acceptance(server.tip(&feature).acceptance);
+    server.revision(3, &[], base, &[("f1", "1"), ("f2", "2")]);
+    server
+        .queue()
+        .land_change(
+            &mut server.annotations(),
+            ChangeId::from_bytes([3; 16]),
+            &feature,
+        )
+        .unwrap();
+
+    authority
+        .sync()
+        .fetch_chains(std::slice::from_ref(&feature))
+        .unwrap();
+    assert_eq!(authority.store.held(feature.id()).unwrap(), Some(1..=2));
+    for target in [&TargetName::MAIN, &feature] {
+        for id in authority.store.log(target).unwrap() {
+            let state = authority.store.get(id).unwrap().body().state;
+            authority.sync().need(state, &[]).unwrap();
+        }
+    }
+    let key = NodeKey::from_bytes(&[7; 32]);
+    let landed = crate::queue::Queue::new(&authority.store, &key, "queue".parse().unwrap())
+        .land_target(
+            &mut Annotations::open(&authority.store).unwrap(),
+            &feature,
+            &TargetName::MAIN,
+        )
+        .unwrap();
+    assert!(
+        matches!(landed, origin_shared::landing::Landing::Landed { .. }),
+        "{landed:?}"
+    );
 }
 
 #[test]
@@ -179,12 +445,33 @@ fn acceptances_that_do_not_verify_are_refused() {
 #[test]
 fn only_the_chain_of_policy_governs() {
     let server = Repo::new(MAIN_RULES);
+    let genesis = server.tip(&TargetName::POLICY).acceptance;
+    change_policy(&server);
+    change_policy(&server);
     let client = Client::new(&server);
     client.sync().fetch_chains(&[TargetName::MAIN]).unwrap();
+    let tip = server.tip(&TargetName::MAIN);
+    let lagging = AcceptanceBody {
+        target: TargetName::MAIN.id(),
+        seq: tip.seq + 1,
+        prev: Some(tip.acceptance),
+        state: server.store.get(tip.acceptance).unwrap().body().state,
+        landed: Vec::new(),
+        evidence: Vec::new(),
+        policy: Some(genesis),
+    }
+    .sign(&NodeKey::from_bytes(&[7; 32]));
+    server.store.append(&TargetName::MAIN, &lagging).unwrap();
+    client.sync().fetch_chains(&[]).unwrap();
+    assert_eq!(
+        client.store.head(&TargetName::MAIN).unwrap(),
+        Some(server.tip(&TargetName::MAIN)),
+        "a policy the chain of `policy` leads back to governs"
+    );
     let attacker = NodeKey::from_bytes(&[8; 32]);
     let fake = AcceptanceBody {
         target: TargetName::POLICY.id(),
-        seq: 40,
+        seq: 0,
         prev: None,
         state: policy_snapshot(&server.store, &attacker),
         landed: Vec::new(),
@@ -322,7 +609,7 @@ fn acceptances_fetched_before_their_chain_advance_it_once_appended() {
     client.sync().fetch_chains(&[TargetName::MAIN]).unwrap();
     assert_eq!(
         advanced(cursor).0,
-        [0, 1],
+        [1],
         "the acceptance held before advances `main` too, once appended"
     );
 }
@@ -429,7 +716,7 @@ fn pushes_statements_after_those_they_need() {
 fn transfers_go_in_parts_in_dependency_order() {
     let server = Repo::new(MAIN_RULES);
     let limit = 200;
-    let client = Client::answered_in_parts(&server, limit);
+    let client = Client::answered_in_parts(&server.store, limit);
     client.sync().fetch_chains(&[TargetName::MAIN]).unwrap();
     let base = main_tip(&client.store);
     let files: Vec<(String, String)> = (0..20)
@@ -454,7 +741,7 @@ fn transfers_go_in_parts_in_dependency_order() {
         .unwrap();
     assert_eq!((pushed.revisions, pushed.statements), (2, 1));
 
-    let other = Client::answered_in_parts(&server, limit);
+    let other = Client::answered_in_parts(&server.store, limit);
     other.sync().fetch_chains(&[TargetName::MAIN]).unwrap();
     let fetched = other.sync().fetch_changes(&[change]).unwrap();
     assert_eq!(

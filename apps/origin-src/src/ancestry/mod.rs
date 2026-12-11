@@ -11,6 +11,16 @@ use origin_shared::TreeId;
 
 use crate::store::{Store, StoreError};
 
+/// The merge base of a set of tips in a possibly truncated history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeBase {
+    /// The merge base snapshot, or `None` if the tips share no ancestor.
+    Exact(Option<TreeId>),
+    /// A truncated node outside the found base may hide a newer common
+    /// ancestor.
+    Incomplete,
+}
+
 /// A history, as far as it was walked: the parents and the snapshot of
 /// each record in it.
 #[derive(Debug)]
@@ -59,7 +69,27 @@ impl<I: Copy + Eq + Hash + Ord> Ancestry<I> {
         tips: &[I],
     ) -> Result<Option<TreeId>, StoreError> {
         let groups: Vec<_> = tips.iter().map(std::slice::from_ref).collect();
-        self.merge_base_of(store, &groups)
+        match self.merge_base_of(store, &groups, &HashSet::new())? {
+            MergeBase::Exact(tree) => Ok(tree),
+            MergeBase::Incomplete => Ok(None),
+        }
+    }
+
+    /// Like [`Ancestry::merge_base`], but returns [`MergeBase::Incomplete`]
+    /// when a record in `truncated` (whose walk skipped a parent) sits outside
+    /// the found base and neither side already dominates the other.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a tree cannot be read or written.
+    pub fn merge_base_checked<P: Platform>(
+        &self,
+        store: &Store<P>,
+        tips: &[I],
+        truncated: &HashSet<I>,
+    ) -> Result<MergeBase, StoreError> {
+        let groups: Vec<_> = tips.iter().map(std::slice::from_ref).collect();
+        self.merge_base_of(store, &groups, truncated)
     }
 
     /// The snapshot to merge `groups` from, each standing for all it holds.
@@ -67,21 +97,41 @@ impl<I: Copy + Eq + Hash + Ord> Ancestry<I> {
         &self,
         store: &Store<P>,
         groups: &[&[I]],
-    ) -> Result<Option<TreeId>, StoreError> {
+        truncated: &HashSet<I>,
+    ) -> Result<MergeBase, StoreError> {
         let bases = self.best_common(groups);
+        if !truncated.is_empty() {
+            let covered = self.reachable(bases.iter().copied());
+            let exact = groups
+                .iter()
+                .any(|group| group.iter().all(|id| covered.contains(id)));
+            if !exact
+                && groups.iter().any(|group| {
+                    self.reachable(group.iter().copied())
+                        .into_iter()
+                        .any(|id| !covered.contains(&id) && truncated.contains(&id))
+                })
+            {
+                return Ok(MergeBase::Incomplete);
+            }
+        }
         let Some((&first, others)) = bases.split_first() else {
-            return Ok(None);
+            return Ok(MergeBase::Exact(None));
         };
         let mut merged = vec![first];
         let mut tree = self.snapshot(first);
         for &other in others {
-            let base = self.merge_base_of(store, &[&merged, &[other]])?;
+            let MergeBase::Exact(base) =
+                self.merge_base_of(store, &[&merged, &[other]], truncated)?
+            else {
+                return Ok(MergeBase::Incomplete);
+            };
             let merge = store.merge_bases(base, tree, self.snapshot(other))?;
             store.write_all(&merge.trees)?;
             tree = merge.tree;
             merged.push(other);
         }
-        Ok(Some(tree))
+        Ok(MergeBase::Exact(Some(tree)))
     }
 
     /// The best common ancestors of `groups`: the records that every group

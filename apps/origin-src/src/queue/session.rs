@@ -2,7 +2,8 @@
 //! evidence the policy requires, then appending its acceptance, or keeping
 //! it waiting.
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -13,7 +14,7 @@ use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
 use origin_shared::policy::Requirement;
 use origin_shared::{
     AcceptanceBody, AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, Record, RecordId,
-    Revision, RevisionId, Source, StatementId, TargetName, TreeId,
+    Revision, RevisionId, Source, StatementId, TargetId, TargetName, TreeId,
 };
 
 use crate::ancestry::Ancestry;
@@ -25,6 +26,15 @@ use crate::store::{Store, StoreError};
 
 use super::pending::PendingFile;
 use super::{LandError, Queue};
+
+/// The part of two targets' histories this node holds, for merging them.
+pub(super) struct History {
+    /// The ancestry graph within the held chains.
+    pub(super) ancestry: Ancestry<AcceptanceId>,
+    /// Acceptances in `ancestry` whose walk skipped a parent outside a held
+    /// chain.
+    pub(super) truncated: HashSet<AcceptanceId>,
+}
 
 /// Landings onto one target, made while holding its queue's lock.
 pub(super) struct Session<'q, 'a, P> {
@@ -375,19 +385,50 @@ impl<P: Platform> Session<'_, '_, P> {
     ///
     /// Both histories are read whole, each acceptance once, because the nearest
     /// shared acceptance can be an old one: a target may have forked early and
-    /// landed recently.
-    pub(super) fn history(
-        &self,
-        tips: &[AcceptanceId],
-    ) -> Result<Ancestry<AcceptanceId>, StoreError> {
-        Ancestry::walk(tips, |id| {
+    /// landed recently. They keep to the acceptances on this node's chains
+    /// (see [`Store::held`]), so they stop where those start.
+    pub(super) fn history(&self, tips: &[AcceptanceId]) -> Result<History, StoreError> {
+        let mut chains = HashMap::new();
+        let mut held = |target: TargetId, seq: u64| {
+            let held = match chains.entry(target) {
+                Entry::Occupied(held) => held.into_mut(),
+                Entry::Vacant(vacant) => vacant.insert(self.store().held(target)?),
+            };
+            Ok::<_, StoreError>(held.as_ref().is_some_and(|held| held.contains(&seq)))
+        };
+        let mut truncated = HashSet::new();
+        let ancestry = Ancestry::walk(tips, |id| {
             let acceptance = self.store().get(id)?;
             let body = acceptance.body();
-            let landed = body.landed.iter().filter_map(|source| match *source {
-                Source::Target(landed) => Some(landed),
-                Source::Revision(_) => None,
-            });
-            Ok::<_, StoreError>((landed.chain(body.prev).collect(), body.state))
+            let mut parents = Vec::new();
+            if let Some(prev) = body.prev {
+                if let Some(seq) = body.seq.checked_sub(1)
+                    && held(body.target, seq)?
+                {
+                    parents.push(prev);
+                } else {
+                    truncated.insert(id);
+                }
+            }
+            for source in &body.landed {
+                if let Source::Target(landed) = *source {
+                    let other = self.store().get(landed)?;
+                    if self
+                        .store()
+                        .acceptance_at(other.body().target, other.body().seq)?
+                        == Some(landed)
+                    {
+                        parents.push(landed);
+                    } else {
+                        truncated.insert(id);
+                    }
+                }
+            }
+            Ok::<_, StoreError>((parents, body.state))
+        })?;
+        Ok(History {
+            ancestry,
+            truncated,
         })
     }
 }
