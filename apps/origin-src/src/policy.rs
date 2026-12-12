@@ -37,7 +37,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::str::FromStr;
+use std::str::{self, FromStr, Utf8Error};
 use std::time::Duration;
 
 use origin_platform::Platform;
@@ -165,8 +165,9 @@ impl Policy {
         let content = store
             .try_blob(entry.id)?
             .ok_or(StoreError::NotFound(entry.id))?;
-        let content = String::from_utf8(content).map_err(|_| PolicyError::NotText(snapshot))?;
-        toml::from_str(&content)
+        let content =
+            str::from_utf8(&content).map_err(|source| PolicyError::NotText { snapshot, source })?;
+        toml::from_str(content)
             .map(Some)
             .map_err(|source| PolicyError::Invalid {
                 snapshot,
@@ -688,8 +689,13 @@ pub enum PolicyError {
     #[error(transparent)]
     Store(#[from] StoreError),
     /// `policy.toml` isn't UTF-8.
-    #[error("the policy.toml of snapshot {} is not text", .0.short())]
-    NotText(TreeId),
+    #[error("the policy.toml of snapshot {} is not text", snapshot.short())]
+    NotText {
+        /// The snapshot holding it.
+        snapshot: TreeId,
+        /// Where it stops being UTF-8.
+        source: Utf8Error,
+    },
     /// `policy.toml` isn't a valid policy.
     #[error("invalid policy.toml in snapshot {}", snapshot.short())]
     Invalid {

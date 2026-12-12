@@ -18,9 +18,6 @@ scopes = [
 ]
 approvers = ["PiquelChips"]
 
-[deviations]
-dylint-lints = "adopted in #233"
-
 [deviations.test-sleeps]
 reason = "22 findings, fixed in a follow-up"
 paths = [

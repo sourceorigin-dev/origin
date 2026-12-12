@@ -353,10 +353,17 @@ impl<P: Platform> Store<P> {
         manifest: &[u8],
         open: &[Arc<Pack>],
     ) -> Result<Option<Vec<Arc<Pack>>>, StoreError> {
-        let malformed = || StoreError::Malformed(dir.join(Self::MANIFEST));
+        let path = || dir.join(Self::MANIFEST);
+        let manifest = str::from_utf8(manifest).map_err(|error| StoreError::DecodeFile {
+            path: path(),
+            source: error.into(),
+        })?;
         let mut packs = Vec::new();
-        for line in str::from_utf8(manifest).map_err(|_| malformed())?.lines() {
-            let id: Digest = line.parse().map_err(|_| malformed())?;
+        for line in manifest.lines() {
+            let id: Digest = line.parse().map_err(|source| StoreError::MalformedId {
+                path: path(),
+                source,
+            })?;
             let pack = match open.iter().find(|pack| pack.id == id) {
                 Some(pack) => Arc::clone(pack),
                 None => match Pack::open(&self.platform, dir, id)? {
@@ -599,8 +606,9 @@ impl<P: Platform> Store<P> {
                 let modified = file.metadata().and_then(|metadata| metadata.modified());
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes).map_err(io_error)?;
-                let len = u32::try_from(bytes.len())
-                    .map_err(|_| io_error(io::ErrorKind::FileTooLarge.into()))?;
+                let len = u32::try_from(bytes.len()).map_err(|error| {
+                    io_error(io::Error::new(io::ErrorKind::FileTooLarge, error))
+                })?;
                 let stored = modified
                     .map_err(io_error)?
                     .duration_since(UNIX_EPOCH)
