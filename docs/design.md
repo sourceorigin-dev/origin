@@ -3,7 +3,8 @@
 Origin is version control for repositories that many people, agents, CI
 runners and review bots read and write at the same time. This document
 describes the model the v2 prototype implements. Ideas planned for later are
-listed at the end.
+listed at the end. The [review and landing plan](plans/review-and-landing.md)
+records decisions for the next stages of Origin and SourceOrigin.
 
 ## Principles
 
