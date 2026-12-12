@@ -1,94 +1,50 @@
 //! `cargo xtask check-changed`: CI's quick checks, for only what changed since
-//! the merge base with `origin/main`. The table below describes
-//! `.github/workflows/ci.yml`: the filters of `.github/filters.yml` that start
-//! each job, and the recipes it runs.
+//! the merge base with `origin/main`. It reads the jobs and recipes from
+//! `.github/workflows/ci.yml` and the filters from `.github/filters.yml`; the
+//! table below gives the recipes that don't run as `just <recipe>` on the
+//! whole workspace.
 
-use sourceorigin_standard::check_changed::{self, Ci, Job, Recipe, Run, Trigger};
+use sourceorigin_standard::check_changed::{Ci, Recipe, Run};
 
-/// A filter of `.github/filters.yml`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Filter {
-    /// Rust sources and what builds or checks them.
-    Rust,
-    /// What cargo-deny reads.
-    Deny,
-}
-
-impl check_changed::Filter for Filter {
-    const ALL: &'static [Self] = &[Self::Rust, Self::Deny];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Rust => "rust",
-            Self::Deny => "deny",
-        }
-    }
-}
-
-/// A recipe that `run`s as given.
-const fn recipe(command: &'static [&'static str], run: Run) -> Recipe {
-    Recipe { command, run }
-}
-
-/// The jobs of `.github/workflows/ci.yml`. It ignores `changes`, which runs the
-/// filters, and `ci`, the summary.
-pub const CI: Ci<Filter> = Ci {
-    jobs: &[
-        Job {
-            id: "checks",
-            trigger: Trigger::AnyOf(&[Filter::Rust, Filter::Deny]),
-            recipes: &[
-                recipe(&["just", "fmt-check"], Run::Workspace),
-                recipe(&["just", "audit"], Run::Workspace),
-                recipe(&["just", "unused"], Run::Workspace),
-            ],
+/// The recipes of `.github/workflows/ci.yml` that don't run as
+/// `just <recipe>` on the whole workspace.
+pub const CI: Ci = Ci {
+    recipes: &[
+        Recipe {
+            command: &["just", "lint"],
+            run: Run::Crates {
+                libraries_only: false,
+            },
         },
-        Job {
-            id: "rust",
-            trigger: Trigger::AnyOf(&[Filter::Rust]),
-            recipes: &[
-                recipe(
-                    &["just", "lint"],
-                    Run::Crates {
-                        libraries_only: false,
-                    },
-                ),
-                recipe(
-                    &["just", "test"],
-                    Run::Crates {
-                        libraries_only: false,
-                    },
-                ),
-                recipe(
-                    &["just", "doc-test"],
-                    Run::Crates {
-                        libraries_only: true,
-                    },
-                ),
-            ],
+        Recipe {
+            command: &["just", "test"],
+            run: Run::Crates {
+                libraries_only: false,
+            },
         },
-        Job {
-            id: "msrv",
-            trigger: Trigger::AnyOf(&[Filter::Rust]),
-            recipes: &[],
+        Recipe {
+            command: &["just", "doc-test"],
+            run: Run::Crates {
+                libraries_only: true,
+            },
         },
-        Job {
-            id: "standard",
-            trigger: Trigger::EveryChange,
-            recipes: &[recipe(&["just", "standard"], Run::Workspace)],
+        Recipe {
+            command: &["just", "msrv"],
+            run: Run::InCi("installs the minimum supported Rust and builds again with it"),
         },
     ],
-    ignored: &["changes", "ci"],
 };
 
 #[cfg(test)]
 mod tests {
+    use sourceorigin_standard::workspace;
+
     use super::CI;
 
-    /// Fails until the table and ci.yml change together.
+    /// Fails while `check-changed` can't follow ci.yml with the table.
     #[test]
     fn ci_matches_the_workflow() {
-        CI.check_workflow(&crate::root())
-            .expect("the CI table matches ci.yml and filters.yml");
+        CI.check_workflow(workspace!().root())
+            .expect("check-changed follows ci.yml and filters.yml");
     }
 }
