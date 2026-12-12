@@ -914,6 +914,7 @@ fn concurrent_roots_never_make_a_change_diverge() {
     let pushed: Vec<_> = std::thread::scope(|scope| {
         let push = |objects| scope.spawn(move || fixture.put(ada, objects));
         let pushes = [first, second].map(push);
+        // wall-clock: long enough for both pushes to be waiting for the lock, which nothing signals.
         std::thread::sleep(std::time::Duration::from_millis(100));
         drop(publishing);
         pushes

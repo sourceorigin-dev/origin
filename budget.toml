@@ -7,9 +7,9 @@ origin-shared = 2
 origin-src = 8
 
 [wall-clock]
-origin-ci = 1
-origin-platform = 1
-origin-src = 5
+origin-ci = 6
+origin-platform = 3
+origin-src = 20
 
 [invariant]
 origin-shared = 1

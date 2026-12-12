@@ -2053,6 +2053,7 @@ mod tests {
                 scope.spawn(|| {
                     service.annotations(|_| {
                         most.fetch_max(open.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        // wall-clock: holds the index open long enough for the other calls to pile up.
                         thread::sleep(Duration::from_millis(50));
                         open.fetch_sub(1, Ordering::SeqCst);
                         Ok(())
@@ -2108,6 +2109,7 @@ mod tests {
             [Landing::Pending(_)]
         ));
         while Token::now() <= expires {
+            // wall-clock: the scope expires by the system clock.
             thread::sleep(Duration::from_millis(100));
         }
         let tip = repo.tip(&TargetName::MAIN);

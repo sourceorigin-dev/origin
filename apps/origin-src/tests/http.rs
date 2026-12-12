@@ -986,6 +986,7 @@ async fn events_long_poll() {
             .await
             .expect("`events(&query)` succeeds")
     });
+    // wall-clock: long enough for the poll to be waiting.
     tokio::time::sleep(Duration::from_millis(100)).await;
     let made = Made::revision(change(1), main_tip(&server.demo).await, vec![], &[]);
     server
