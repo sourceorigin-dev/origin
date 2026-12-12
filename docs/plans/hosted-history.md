@@ -67,8 +67,10 @@ for a repository landing page later. The two targets can have different
 editors and review requirements. Editing a description leaves the policy
 chain untouched.
 
-Every repository operation must work without `meta`. Hosting settings,
-the project catalog and personal preferences stay in SourceOrigin.
+Every repository operation must work without `meta`. SourceOrigin keeps
+the project catalog, personal preferences and platform defaults. A
+repository can version its explicit [limit overrides](#hosted-limits)
+on `meta`.
 
 **Open.** The repository metadata schema and file names remain undecided.
 Should metadata specify a default target? If so, how would a clone find it
@@ -193,10 +195,21 @@ signatures and unlanded work.
 
 ## External contributions
 
-**Decided for public hosting.** A signed-in contributor can use a standard
-Origin client and `origin push` on the same remote throughout, without a
-fork. Any host offering [triage](https://github.com/sourceorigin-dev/sourceorigin/blob/9c4a2956d569b28c67a6cc8fb194d2310b7e8c45/docs/plans/platform/triage.md)
-must support this workflow. SourceOrigin v0.2 can ship without triage.
+**Decided for public hosting.** [Triage](https://github.com/sourceorigin-dev/sourceorigin/blob/5475e3e91495243382de8758ababd6ca758a424a/docs/plans/platform/triage.md)
+is an optional Origin protocol capability. On any supporting host, a
+signed-in contributor can use `origin push` on the same remote throughout,
+without a fork. Standalone Origin can offer direct pushes alone.
+SourceOrigin v0.2 can ship without triage.
+
+Origin defines how a standard client submits work, explicitly fetches a
+pending version, checks status and admits or declines a submission. Origin
+applies its normal transfer, authorization and validation rules. The host
+provides temporary storage, manages the queue and presents it to users.
+SourceOrigin also handles replies, moderation and notifications.
+
+**Open.** Define the wire format and storage interface. One option is to
+share submission logic in `origin-server` and plug in a temporary store
+from the host.
 
 | Repository mode | What happens to a new outside contribution |
 | --- | --- |
@@ -215,9 +228,11 @@ before the first pack. Show the visibility and retention terms. If a client
 cannot represent a pending submission, refuse it before upload.
 
 Keep pending objects outside the repository's store, log, indexes and
-permanent archive. Ordinary clones, fetches and change feeds skip them.
-They produce no ordinary repository events and cannot start CI, deployments
-or agent tasks.
+permanent archive. Stage only new objects. Resolve dependencies through
+a read-only view of repository data the contributor can access. Keep the
+base available while the submission exists. Ordinary clones, fetches and
+change feeds skip pending work. It produces no ordinary repository events
+and cannot start CI, deployments or agent tasks.
 
 On a public repository, visitors can discover pending contributions in
 the separate queue and inspect their history, dependencies and full diff.
@@ -226,10 +241,17 @@ changes out of the public queue. Signed-in participants can reply to add
 context. Replies carry no review verdict.
 
 Return a **Submitted for triage** receipt with a stable link, change ID,
-submitted revision and expiry. Warn that the work may be dropped and the
-author should keep a local copy. The author can check status, update the
-same entry by pushing another revision or withdraw it. Decline and expiry
-leave local work intact.
+submitted revision and actual expiry. Initially, pending storage is best
+effort. Expiry is a cleanup deadline. The receipt must warn contributors
+that **work can disappear earlier and they must keep a local copy until
+admission**. An independent staging replica can wait. The author can check
+status, update the same entry by pushing another revision or withdraw it.
+
+**Explicit fetch, agreed in outline.** A reader with access, including
+the author on another device, can fetch a specific pending version by
+link or ID into a fresh workspace. Recheck access when serving it. Show
+its source and pending status. Fetching leaves the change pending. The
+local checkout survives expiry, withdrawal or decline.
 
 ### Admit once per change
 
@@ -252,33 +274,36 @@ changes, approval and checks belong to ordinary review after admission.
    general push, approval or landing rights. Apply the repository's mode
    to each new change, even in the same push.
 
-**Limits agreed in outline.** Start with a configurable 30-day default
-and show the actual deadline. Limit open pending changes per contributor
-per repository. Rate-limit requests and bytes, including direct updates
-after admission. Bound incomplete uploads and expire them too.
+### Hosted limits
 
-### Proposals and open questions
+SourceOrigin enforces a shared request and bandwidth budget per caller
+across repositories, submissions, updates and direct pushes. Changing
+repositories or gaining direct push rights gives no extra capacity.
+Bound and expire incomplete uploads too.
 
-- **Ownership and protocol.** Origin could offer an optional capability
-  for negotiation, staging, status, explicit fetch, admission and decline.
-  The shared server could reuse Origin's transfer and validation code with
-  pluggable temporary storage. Combine new objects with a read-only view
-  of accessible repository data, keeping the base available until expiry.
-  SourceOrigin could provide the hosted queue, replies, moderation and
-  notifications. The split between Origin and SourceOrigin remains open.
-- **Explicit fetch.** Anyone with access, including the author on a second
-  device, could fetch a specific pending version into a fresh workspace.
-  Show its source and pending status. Fetching would leave it pending.
-- **Stacks.** One proposal groups a stack but counts each distinct pending
-  change against its author's limit. Check capacity before upload. Updates
-  and retries would use the same slots. If B needs A and C needs B, a
-  maintainer could admit A alone, both A and B, or all three. The rest
-  would stay pending. Decide when to support stacks, how to handle branches
-  and multiple authors, and what happens when a prerequisite is declined.
-- **Retention and recovery.** Settle the open-change limit, deadline
-  extensions and whether to guarantee recovery until expiry with a second
-  temporary copy or offer best-effort storage. A pending receipt never
-  acknowledges a durable repository push.
+SourceOrigin starts with **five pending changes per contributor per
+repository** and **30 days of best-effort retention**. The host owns the
+defaults, counters and enforcement. Only explicit repository overrides
+are versioned on that repository's `meta` target. SourceOrigin reads the
+landed settings, falls back to its defaults when absent and always applies
+platform limits. Origin stores the settings as ordinary files. The protocol
+prescribes no rate policy or numeric defaults.
+
+### Stacks
+
+**Agreed in outline.** Submit a related stack in one push and group it in
+the queue. Count each distinct pending change against its author's limit.
+Updates reuse the existing slot and admitted dependencies cost none.
+Check capacity for the entire stack before upload. A retry must never
+reserve the same slots twice.
+
+If B needs A and C needs B, show prerequisites and let a maintainer admit
+A alone, both A and B, or all three. Leave the rest pending. Declining A
+blocks B and C until their author changes their bases or withdraws them.
+Updates and replies should leave the deadline unchanged.
+
+**Open.** Decide when to ship stack support, how to handle branches and
+multiple authors, and how maintainers can extend a deadline.
 
 ## Before switching away from GitHub
 
