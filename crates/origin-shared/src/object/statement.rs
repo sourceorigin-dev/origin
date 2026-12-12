@@ -205,6 +205,13 @@ impl FromStr for RecordId {
             input: input.to_owned(),
         };
         let (kind, id) = input.split_once(':').ok_or_else(invalid)?;
+        #[cfg_attr(
+            dylint_lib = "standard_lints",
+            expect(
+                map_err_ignore,
+                reason = "The record's error names the whole input, the id this one names included."
+            )
+        )]
         let id: ObjectId = id.parse().map_err(|_| invalid())?;
         Ok(match kind {
             "snapshot" => Self::Snapshot(id.into()),

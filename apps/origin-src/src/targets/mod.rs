@@ -117,8 +117,9 @@ impl TargetFiles {
     fn read_lines(&self, start: u64, range: Range<u64>) -> Result<Vec<AcceptanceId>, StoreError> {
         let path = self.log();
         let line = Self::LINE as u64;
-        let len = usize::try_from((range.end - range.start) * line)
-            .map_err(|_| StoreError::Malformed(path.clone()))?;
+        let len = usize::try_from((range.end - range.start) * line).map_err(|error| {
+            StoreError::io(&path, io::Error::new(io::ErrorKind::FileTooLarge, error))
+        })?;
         let mut bytes = vec![0; len];
         File::open(&path)
             .and_then(|log| log.read_exact_at(&mut bytes, (range.start - start) * line))

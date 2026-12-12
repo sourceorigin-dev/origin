@@ -40,9 +40,9 @@ use std::sync::OnceLock;
 use origin_platform::{LockMode, LockedFile, Native};
 use origin_shared::api::{LogQuery, RevisionEntry, Revisions};
 use origin_shared::{
-    AcceptanceId, AttachmentId, Base, ChangeId, EncodedObject, Kind, ObjectKind, Principal, Record,
-    RecordId, RepoPath, Revision, RevisionId, Source, Statement, StatementId, TargetId, TargetName,
-    Tree, TreeId,
+    AcceptanceId, AttachmentId, Base, ChangeId, EncodedObject, Kind, ObjectKind, ParseIdError,
+    Principal, Record, RecordId, RepoPath, Revision, RevisionId, Source, Statement, StatementId,
+    TargetId, TargetName, Tree, TreeId,
 };
 
 use crate::ancestry::Ancestry;
@@ -388,8 +388,11 @@ impl Workspace {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(source) => return Err(WorkspaceError::io(&path, source)),
         };
-        let revision = pointer.trim_end().parse();
-        Ok(Some(revision.map_err(|_| WorkspaceError::Malformed(path))?))
+        let revision = pointer
+            .trim_end()
+            .parse()
+            .map_err(|source| WorkspaceError::Malformed { path, source })?;
+        Ok(Some(revision))
     }
 
     fn meta(&self, name: &str) -> PathBuf {
@@ -1633,8 +1636,21 @@ pub enum WorkspaceError {
     #[error(transparent)]
     FindChange(#[from] FindChangeError),
     /// The `workspace` file doesn't hold a revision id.
-    #[error("{} is not a revision id", .0.display())]
-    Malformed(PathBuf),
+    #[error("{} is not a revision id", path.display())]
+    Malformed {
+        /// The file.
+        path: PathBuf,
+        /// Why it doesn't parse.
+        source: ParseIdError,
+    },
+    /// A file of [`Workspace::ACCESS`] doesn't hold the rights origin saved.
+    #[error("{} doesn't hold the rights origin saved", path.display())]
+    MalformedAccess {
+        /// The file.
+        path: PathBuf,
+        /// Why it doesn't parse.
+        source: serde_json::Error,
+    },
     /// A workspace's creation never finished.
     #[error(
         "the workspace at {} was never finished: remove it with `origin workspace rm`",

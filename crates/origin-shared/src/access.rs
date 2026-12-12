@@ -320,7 +320,7 @@ impl Field for Capability {
         reader
             .prefixed_str()?
             .parse()
-            .map_err(|_| DecodeError::NonCanonical("capability"))
+            .map_err(DecodeError::InvalidCapability)
     }
 }
 

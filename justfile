@@ -17,11 +17,13 @@ fmt-check:
     @cargo fmt --all -- --check
 
 # Clippy, then Clippy on each crate alone, which catches a crate that builds
-# only with features another crate turns on. ARGS, such as
+# only with features another crate turns on, then the standard's Dylint lints,
+# which need cargo-dylint and dylint-link. ARGS, such as
 # `--package origin-src`, replace `--workspace` in the first pass.
 lint *ARGS='--workspace':
     @cargo clippy --locked --all-targets --all-features {{ARGS}} -- -D warnings
     @cargo xtask standard lint-crates
+    @CARGO_NET_GIT_FETCH_WITH_CLI=true DYLINT_RUSTFLAGS='-D warnings' cargo dylint --all -- --locked --all-targets --all-features
 
 # ARGS, such as `--package origin-src`, replace `--workspace`.
 test *ARGS='--workspace':
