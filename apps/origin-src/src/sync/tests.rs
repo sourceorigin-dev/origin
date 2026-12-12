@@ -1566,6 +1566,7 @@ fn queue_rebases_and_pushes_never_make_a_change_diverge() {
                 .queue()
                 .land_change(&mut server.annotations(), change, &TargetName::MAIN)
         });
+        // wall-clock: long enough for the landing to be waiting for the lock, which nothing signals.
         std::thread::sleep(std::time::Duration::from_millis(100));
         server
             .store

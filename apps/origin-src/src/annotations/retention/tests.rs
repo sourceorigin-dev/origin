@@ -111,6 +111,7 @@ fn collection_waits_for_writers_holding_objects() {
                 .expect("`drop_expired_payloads()` succeeds");
             done.send(dropped).expect("`send(dropped)` succeeds");
         });
+        // wall-clock: long enough for collection to have finished, were it not waiting.
         thread::sleep(Duration::from_millis(100));
         assert!(collected.try_recv().is_err(), "collection waits");
         let reusing = Revision {
@@ -160,6 +161,7 @@ fn promotions_and_collection_exclude_each_other() {
                 .expect("the promotion is checked");
             done.send(promotions.len()).expect("the receiver listens");
         });
+        // wall-clock: long enough for the promotion to have finished, were it not waiting.
         thread::sleep(Duration::from_millis(100));
         assert!(promoted.try_recv().is_err(), "promotion waits");
         drop(collecting);

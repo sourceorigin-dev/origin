@@ -1504,6 +1504,7 @@ fn commands_in_one_workspace_wait_for_each_other() {
     let lock = fs::File::create(repo.path(".origin/lock")).expect("the file is created");
     lock.lock().expect("the lock is taken");
     let (mut status, _) = repo.spawn(&["status"]);
+    // wall-clock: long enough for the command to have finished, were it not waiting.
     thread::sleep(Duration::from_millis(500));
     assert!(
         status
@@ -2083,6 +2084,7 @@ fn revisions_never_follow_one_the_queue_rebased_meanwhile() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("the command starts");
+    // wall-clock: `describe` reads the change before it waits for the lock, which nothing signals.
     thread::sleep(Duration::from_millis(500));
     let rebased = Revision {
         predecessors: vec![head],
