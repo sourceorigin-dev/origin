@@ -35,7 +35,7 @@ timestamp decision adds fields to the existing record bodies.
    work may be re-authored under the signed-in identity before first push.
 4. **[Repository identity](https://github.com/sourceorigin-dev/origin/issues/78).**
    Put a random value in the first policy. The repository takes its ID from
-   the signed genesis acceptance of the target that holds the policy.
+   the signed genesis acceptance of `policy`.
    Pin that ID in the catalog and client, even for [tip-only clones](https://github.com/sourceorigin-dev/origin/pull/224).
    Check it when opening a repository or reconnecting to a remote. Clones,
    restores and replicas preserve it. An independent fork with its own
@@ -60,21 +60,19 @@ separate design discussions.
 
 ## Where portable metadata lives
 
-**Decided.** Keep portable repository metadata in Origin. Hosting settings,
+**Decided.** Keep `policy` as the special target for authority and
+permissions. An optional ordinary `meta` target holds portable repository
+information, such as a description or homepage. It could also hold content
+for a repository landing page later. The two targets can have different
+editors and review requirements. Editing a description leaves the policy
+chain untouched.
+
+Every repository operation must work without `meta`. Hosting settings,
 the project catalog and personal preferences stay in SourceOrigin.
 
-**Open before permanent history.** A target's name affects its ID and
-therefore genesis. Choose between two designs before pinning real history.
-
-- Rename the special `policy` target to `meta`. Keep `policy.toml` alongside
-  descriptive fields such as the homepage, description and default target
-  in `repository.toml`. A clone has one place to look. A description edit
-  also advances the chain used to verify policy and, under today's rules,
-  requires the same authority and review as a policy edit.
-- Keep the special `policy` target and put `repository.toml` on an ordinary
-  `meta` target. Description edits can have their own editors and review
-  rules without advancing policy. A clone needs a way to find the default
-  target before checking it out, including when `meta` is absent.
+**Open.** The metadata schema, file names and fields remain undecided.
+Should metadata specify a default target? If so, how would a clone find it
+before checkout and choose a target when the metadata is absent?
 
 ## One server library, two hosts
 
@@ -108,14 +106,17 @@ Origin even if a process crashes before sending a notification.
 
 ## How clients reach a repository
 
-**Decided.** The website, T3 Code, agents and independent clients call
-Origin's standard API directly for changes, history, reviews, checks,
-events and landings. Add missing repository operations to Origin. For
-example, a client reads a revision from Origin and its private viewing
-marks from SourceOrigin. SourceOrigin provides hosting, the project catalog
-and the cross-project inbox. Initially, a human admin manages membership
-manually in each repository and lands policy edits under its own rules.
-Project templates and bulk policy updates can wait.
+**Decided.** Clients and SDKs must work with any standard Origin host.
+The website, T3 Code, agents and independent clients call Origin directly
+for changes, history, reviews, checks, events and landings. Add missing
+repository operations to Origin.
+
+SourceOrigin features are optional. For example, a client can review a
+revision on any Origin host. On SourceOrigin it can also save private
+viewing marks through the platform API. SourceOrigin provides hosting,
+the project catalog and the cross-project inbox. Initially, a human admin
+manages membership manually in each repository and lands policy edits
+under its own rules. Project templates and bulk policy updates can wait.
 
 People use `sourceorigin.dev/<project>/<repo>` for hosted repositories.
 Origin treats the project as a namespace. Given the repository address
@@ -131,18 +132,23 @@ The prototype CLI rejects HTTPS and splits HTTP URLs at the final slash.
 That leaves the namespace in the server base, ahead of the SDK's API
 prefix. Coordinate [HTTPS](https://github.com/sourceorigin-dev/origin/issues/33),
 parsing, SDK paths and clone naming with the two-segment server routes.
-Bare names currently denote local paths. Whether to accept a hostname
-without a scheme and how to keep local paths unambiguous remain open.
 
-**Proposal.** A host could serve the stock API on a separate hostname.
-For example, an unauthenticated `GET https://sourceorigin.dev/-/origin`
-could advertise `https://origin.sourceorigin.dev` as the server base.
-The SDK would then use the ordinary repository routes there. Keep discovery
-optional and generic. An explicit server URL must work without the site.
-Resolve the destination before sign-in, never forward site credentials,
-and keep the original address, resolved base and pinned repository identity.
-A destination change must preserve that pin. The hostname, discovery
-mechanism and example path are all open.
+**Agreed in outline.** SourceOrigin plans to serve the standard Origin API
+at `origin.sourceorigin.dev` and the platform API at `api.sourceorigin.dev`.
+Any host can offer optional discovery. An explicit server URL must work
+without discovery or a separate site.
+
+For example, a public `GET https://sourceorigin.dev/-/origin` could
+advertise `https://origin.sourceorigin.dev` as the server base. The SDK
+would use the ordinary repository routes there. Resolve the destination
+before sign-in, never forward site credentials and preserve the original
+address, resolved base and pinned repository identity across reconnects.
+
+**Open in Origin.** Decide the discovery path, document format and rules
+for trusting a destination or a change of destination. The example path
+is illustrative. Bare names currently denote local paths. Whether to
+accept a hostname without a scheme and how to keep local paths unambiguous
+remain open.
 
 ## What success guarantees
 
