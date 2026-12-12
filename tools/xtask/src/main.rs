@@ -6,30 +6,31 @@
 //!   files, or a copy of PATH.
 //! - `edit DIR COUNT`: appends a line to COUNT files spread across DIR. The
 //!   benchmarks use it to change files between runs.
-//! - `standard [--fix | report | rules | skills]`: checks the engineering
-//!   standard's rules ([`standard`]).
+//! - `standard [ARGS]`: the engineering standard's rules and commands;
+//!   `cargo xtask standard --help` lists them.
 //! - `check-changed [BASE]`: CI's quick checks, for only what changed since
 //!   the merge base with BASE, `origin/main` by default ([`check_changed`]).
 
 mod check_changed;
-mod standard;
 
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write as _};
+use std::io::{BufRead, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, iter};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use origin_src::fixture::FixtureTree;
 use sourceorigin_standard::check_changed::DEFAULT_BASE;
+use sourceorigin_standard::{CommandExt, Workspace, rules, workspace};
 
 fn main() -> Result<ExitCode> {
+    let workspace = workspace!();
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
-        Some("bench-git") => BenchGit::parse(args)?.run()?,
+        Some("bench-git") => BenchGit::parse(args)?.run(workspace)?,
         Some("edit") => {
             let (Some(dir), Some(count)) = (args.next(), args.next()) else {
                 bail!("usage: cargo xtask edit DIR COUNT");
@@ -39,22 +40,17 @@ fn main() -> Result<ExitCode> {
                 count.parse().context("COUNT must be a number")?,
             )?;
         }
-        Some("standard") => return standard::Standard::parse(args)?.run(&root()),
+        Some("standard") => return Ok(rules::run(workspace.root(), args)?),
         Some("check-changed") => {
             let base = args.next();
             let base = base.as_deref().unwrap_or(DEFAULT_BASE);
-            return Ok(check_changed::CI.run(&root(), base)?);
+            return Ok(check_changed::CI.run(workspace.root(), base)?);
         }
         _ => bail!(
-            "usage: cargo xtask <bench-git [--files N] [--tree PATH] | edit DIR COUNT | standard [--fix | report | rules | skills] | check-changed [BASE]>"
+            "usage: cargo xtask <bench-git [--files N] [--tree PATH] | edit DIR COUNT | standard [ARGS] | check-changed [BASE]>"
         ),
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// The repository's root, two directories above this crate.
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// Appends a line to `count` files spread evenly across `dir`, so that both
@@ -112,22 +108,24 @@ impl BenchGit {
         Ok(task)
     }
 
-    fn run(&self) -> Result<()> {
-        run(Command::new("hyperfine")
+    fn run(&self, workspace: Workspace) -> Result<()> {
+        Command::new("hyperfine")
             .arg("--version")
-            .stdout(Stdio::null()))?;
-        let workspace = root();
-        run(Command::new(env!("CARGO"))
+            .stdout(Stdio::null())
+            .run()?;
+        workspace
+            .command("cargo")
             .args([
                 "build",
+                "--locked",
                 "--release",
                 "--package",
                 "origin-src",
                 "--bin",
                 "origin",
             ])
-            .current_dir(&workspace))?;
-        let target = workspace.join(env::var_os("CARGO_TARGET_DIR").unwrap_or("target".into()));
+            .run()?;
+        let target = workspace.target_dir()?;
 
         let base = target.join("bench-git");
         if base.exists() {
@@ -151,7 +149,7 @@ impl BenchGit {
         bench.local()?;
         bench.sync(self)?;
 
-        let path = workspace.join("docs/benchmarks.md");
+        let path = workspace.root().join("docs/benchmarks.md");
         fs::create_dir_all(path.parent().context("docs has a parent")?)?;
         fs::write(&path, bench.report)?;
         println!("Wrote {}", path.canonicalize()?.display());
@@ -171,7 +169,7 @@ impl BenchGit {
                     }
                 }
                 if !entries.is_empty() {
-                    run(Command::new("cp").arg("-a").args(entries).arg(dir))?;
+                    Command::new("cp").arg("-a").args(entries).arg(dir).run()?;
                 }
             }
             None => FixtureTree {
@@ -275,20 +273,22 @@ impl Bench {
 
     /// Runs origin with `args` in `dir`, outside of hyperfine.
     fn run_origin(&self, dir: &Path, args: &[&str]) -> Result<()> {
-        run(Command::new(&self.origin)
+        Ok(Command::new(&self.origin)
             .args(args)
             .current_dir(dir)
             .env("ORIGIN_CONFIG_DIR", &self.config)
-            .stdout(Stdio::null()))
+            .stdout(Stdio::null())
+            .run()?)
     }
 
     /// Runs git with `args` in `dir`, outside of hyperfine.
     fn run_git(dir: &Path, args: &[&str]) -> Result<()> {
-        run(Command::new("git")
+        Ok(Command::new("git")
             .args(args)
             .current_dir(dir)
             .envs(BenchGit::environment())
-            .stdout(Stdio::null()))
+            .stdout(Stdio::null())
+            .run()?)
     }
 
     /// Times both sides with hyperfine and appends the results to the report.
@@ -306,9 +306,10 @@ impl Bench {
             }
             hyperfine.arg("--command-name").arg(name).arg(command);
         }
-        run(hyperfine
+        hyperfine
             .envs(BenchGit::environment())
-            .env("ORIGIN_CONFIG_DIR", &self.config))?;
+            .env("ORIGIN_CONFIG_DIR", &self.config)
+            .run()?;
         writeln!(
             self.report,
             "\n## {title}\n\n{}",
@@ -471,10 +472,11 @@ impl Server {
                 Self::TOKEN
             ),
         )?;
-        run(Command::new(origin)
+        Command::new(origin)
             .args(["repo", "create", "demo"])
             .current_dir(&dir)
-            .stdout(Stdio::null()))?;
+            .stdout(Stdio::null())
+            .run()?;
         let mut server = Self {
             child: Command::new(origin)
                 .arg("serve")
@@ -514,15 +516,4 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-fn run(command: &mut Command) -> Result<()> {
-    let status = match command.status() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            bail!("{} is not installed", command.get_program().display())
-        }
-        status => status.with_context(|| format!("cannot run {command:?}"))?,
-    };
-    ensure!(status.success(), "{command:?} failed with {status}");
-    Ok(())
 }

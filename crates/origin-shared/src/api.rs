@@ -142,10 +142,6 @@ pub struct FetchSnapshot {
     pub skip: u64,
 }
 
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde passes a reference"
-)]
 fn is_zero(value: &u64) -> bool {
     *value == 0
 }
