@@ -1,10 +1,11 @@
 # Reviewing and landing changes with SourceOrigin
 
-Our first integration milestone is to **review and land a real Origin change
+Our first review milestone is to **review and land a real Origin change
 entirely through SourceOrigin**. This plan records decisions for that work.
 See the [Origin design](../design.md) for what the prototype implements and
 [SourceOrigin's platform plan](https://github.com/sourceorigin-dev/sourceorigin/pull/527)
-for the hosting and migration milestones.
+for the platform milestones. The [first hosted repository](hosted-history.md)
+has its own requirements for permanent history, recovery and migration.
 
 **Repeat only the work that has become invalid.** When a revision changes,
 keep every review, check, resolution and decision whose inputs still hold.
@@ -93,6 +94,11 @@ Agent transcripts stay out of the repository.
 
 ## What to build first
 
+These phases order the review work. Start the
+[workflow rehearsal and hosting preparations](hosted-history.md#before-switching-away-from-github)
+in parallel. The one-way Git mirror is needed for the first migration.
+The broader bridge can wait.
+
 1. **Reliable foundations.** Address [checkout](https://github.com/sourceorigin-dev/origin/issues/229)
    and [sync](https://github.com/sourceorigin-dev/origin/issues/230), add
    [three-way line merging](https://github.com/sourceorigin-dev/origin/issues/25)
@@ -104,15 +110,16 @@ Agent transcripts stay out of the repository.
    with the host's catalog and authentication. Expose active change discovery,
    [streamed diffs](https://github.com/sourceorigin-dev/origin/issues/81),
    review coverage, dependencies and decision explanations. Exercise the
-   workflow on a copy of Origin's own history while Git remains authoritative.
+   workflow on a disposable copy while GitHub remains authoritative.
 3. **Repository history and protected files.** Build `origin why`, reuse
-   conflict resolutions and support [Git interoperability](https://github.com/sourceorigin-dev/origin/issues/32).
+   conflict resolutions and support [a two-way Git bridge](https://github.com/sourceorigin-dev/origin/issues/32).
    Keep representation, access rights and what appears in a working copy
    independent. Start with [whole-file encryption and rotation](https://github.com/sourceorigin-dev/origin/issues/226),
    then [structured files](https://github.com/sourceorigin-dev/origin/issues/227)
    such as dotenv with visible names and encrypted values. Review the
-   cryptography and [algorithm identifiers](https://github.com/sourceorigin-dev/origin/issues/228)
-   before freezing the format.
+   cryptography before freezing the encryption format. Decide
+   [how to identify signature algorithms](hosted-history.md#before-the-first-permanent-snapshot)
+   before freezing the signed record encoding.
 4. **Scale with demand.** Defer [speculative landing and batching](https://github.com/sourceorigin-dev/origin/issues/26),
    virtual workspaces and large-scale replication until the workload calls
    for them. Measure time from finished implementation to acceptance.
