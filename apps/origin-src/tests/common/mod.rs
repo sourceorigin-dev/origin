@@ -362,6 +362,7 @@ impl Repo {
         };
         while !ready() {
             assert!(Instant::now() < deadline, "never ready");
+            // wall-clock: polls the command's state, which it reports to nothing the test can await.
             thread::sleep(Duration::from_millis(20));
         }
         child.kill().expect("the process is killed");
