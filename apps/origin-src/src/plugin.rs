@@ -15,7 +15,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
-use origin_shared::RevisionId;
+use origin_shared::{ParseIdError, RevisionId};
 
 use crate::remote::{RemoteError, RemoteUrl};
 
@@ -51,10 +51,9 @@ impl Context {
         let read = |name: &'static str| {
             env::var(name).map_err(|source| ContextError::Variable { name, source })
         };
-        let revision = read(Self::REVISION)?;
-        let revision = revision
+        let revision = read(Self::REVISION)?
             .parse()
-            .map_err(|_| ContextError::Revision(revision))?;
+            .map_err(ContextError::Revision)?;
         let remote = match env::var_os(Self::REMOTE) {
             Some(_) => Some(RemoteUrl::parse(&read(Self::REMOTE)?)?),
             None => None,
@@ -137,8 +136,8 @@ pub enum ContextError {
         source: env::VarError,
     },
     /// `ORIGIN_REVISION` isn't a revision id.
-    #[error("$ORIGIN_REVISION is not a revision id: {0:?}")]
-    Revision(String),
+    #[error("$ORIGIN_REVISION is not a revision id")]
+    Revision(#[source] ParseIdError),
     /// `ORIGIN_REMOTE` isn't a valid remote.
     #[error(transparent)]
     Remote(#[from] RemoteError),

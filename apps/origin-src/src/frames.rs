@@ -96,6 +96,14 @@ impl Frames {
         while !rest.is_empty() {
             let offset = (bytes.len() - rest.len()) as u64;
             let frame = Self::payload(rest).and_then(|(payload, len)| {
+                #[cfg_attr(
+                    dylint_lib = "standard_lints",
+                    expect(
+                        map_err_ignore,
+                        reason = "A frame that doesn't decode is damage, which `Tail::Damaged` \
+                                  reports without its cause."
+                    )
+                )]
                 let frame = decode(payload).map_err(|_| Broken::Damaged)?;
                 Ok((frame, len))
             });

@@ -12,10 +12,11 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
+use std::error::Error;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::PathBuf;
+use std::{fmt, iter};
 
 use origin_platform::{LockMode, LockedFile, Platform};
 use origin_shared::object::{DecodeError, IdMismatch, Reader};
@@ -79,23 +80,23 @@ pub struct Rebuilt {
 #[derive(Debug, thiserror::Error)]
 pub enum Skipped {
     /// Its content doesn't hash to its id.
-    #[error("the index skips a corrupt object: {0}")]
-    Corrupt(IdMismatch),
+    #[error("the index skips a corrupt object")]
+    Corrupt(#[source] IdMismatch),
     /// Its file doesn't decompress.
-    #[error("the index skips object {id}, which doesn't decompress: {error}")]
+    #[error("the index skips object {id}, which doesn't decompress")]
     Undecompressable {
         /// The object.
         id: ObjectId,
         /// Why decompressing failed.
-        error: io::Error,
+        source: io::Error,
     },
     /// A record that doesn't decode.
-    #[error("the index skips record {id}, which doesn't decode: {error}")]
+    #[error("the index skips record {id}, which doesn't decode")]
     Undecodable {
         /// The record.
         id: ObjectId,
         /// Why it doesn't decode.
-        error: DecodeError,
+        source: DecodeError,
     },
 }
 
@@ -160,7 +161,11 @@ impl Index {
             .collect();
         let (mut entries, skipped) = store.entries()?;
         for skipped in &skipped {
-            eprintln!("warning: {skipped}");
+            let chain: Vec<String> =
+                iter::successors(Some(skipped as &dyn Error), |&error| error.source())
+                    .map(ToString::to_string)
+                    .collect();
+            eprintln!("warning: {}", chain.join(": "));
         }
         entries.sort_unstable_by_key(|entry| {
             let record = entry.record();
@@ -861,12 +866,12 @@ impl<P: Platform> Store<P> {
                 match self.try_read(id) {
                     Ok(Some(object)) => match Entry::of(&object) {
                         Ok(entry) => entries.extend(entry),
-                        Err(error) => skipped.push(Skipped::Undecodable { id, error }),
+                        Err(source) => skipped.push(Skipped::Undecodable { id, source }),
                     },
                     Ok(None) => {}
                     Err(StoreError::Corrupt(mismatch)) => skipped.push(Skipped::Corrupt(mismatch)),
                     Err(StoreError::Decompress { id, source, .. }) => {
-                        skipped.push(Skipped::Undecompressable { id, error: source });
+                        skipped.push(Skipped::Undecompressable { id, source });
                     }
                     Err(error) => return Err(error),
                 }

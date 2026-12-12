@@ -28,7 +28,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use origin_platform::{CloneError, CloneFile, Platform};
 use origin_shared::object::{DecodeError, Reader};
 use origin_shared::{
-    EncodedObject, EntryKind, EntryName, ObjectId, Record, RepoPath, Tree, TreeEntry, TreeId,
+    EncodedObject, EntryKind, EntryName, InvalidName, ObjectId, Record, RepoPath, Tree, TreeEntry,
+    TreeId,
 };
 use parking_lot::Mutex;
 
@@ -439,8 +440,10 @@ impl<'a, P: Platform> Worktree<'a, P> {
             if EntryName::is_reserved(&name) {
                 continue;
             }
-            let name =
-                EntryName::new(name).map_err(|_| SnapshotError::UntrackableName(entry.path()))?;
+            let name = EntryName::new(name).map_err(|source| SnapshotError::UntrackableName {
+                path: entry.path(),
+                source,
+            })?;
             let file_type = entry.file_type().map_err(io_error)?;
             let listed = if file_type.is_dir() {
                 Listed::Dir
@@ -1003,8 +1006,13 @@ pub enum SnapshotError {
     #[error("cannot track {}: its name is not UTF-8", .0.display())]
     NonUtf8Name(PathBuf),
     /// A file name cannot appear in a tree.
-    #[error("cannot track {}: invalid file name", .0.display())]
-    UntrackableName(PathBuf),
+    #[error("cannot track {}", path.display())]
+    UntrackableName {
+        /// The file.
+        path: PathBuf,
+        /// Why its name can't appear in a tree.
+        source: InvalidName,
+    },
     /// A checkout found a file edited since the snapshot it starts from, and
     /// changed nothing.
     #[error(

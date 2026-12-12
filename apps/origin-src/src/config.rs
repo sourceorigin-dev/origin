@@ -227,8 +227,7 @@ impl KeyFile {
             path: path.clone(),
             source,
         })?;
-        let secret: [u8; Self::KEY_LEN] = bytes
-            .try_into()
+        let secret = <[u8; Self::KEY_LEN]>::try_from(bytes.as_slice())
             .map_err(|_| ConfigError::MalformedKey(path.clone()))?;
         Ok(NodeKey::from_bytes(&secret))
     }

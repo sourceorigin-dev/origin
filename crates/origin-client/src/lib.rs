@@ -250,14 +250,14 @@ impl Response {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The server refused the request, and said why.
-    #[error("the server refused: {0}")]
-    Api(ApiError),
+    #[error("the server refused")]
+    Api(#[source] ApiError),
     /// The server answered with an error status, without saying why.
     #[error("the server answered with status {0}")]
     Status(u16),
     /// The server could not be reached, or its response could not be read.
     #[error("cannot reach the server")]
-    Transport(#[source] Box<dyn std::error::Error + Send + Sync>),
+    Transport(#[source] TransportError),
     /// The server sent invalid objects.
     #[error("the server sent invalid objects")]
     Pack(#[from] PackError),
@@ -265,6 +265,11 @@ pub enum Error {
 
 impl From<reqwest::Error> for Error {
     fn from(error: reqwest::Error) -> Self {
-        Self::Transport(Box::new(error))
+        Self::Transport(TransportError(error))
     }
 }
+
+/// Why the server could not be reached, or its response could not be read.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct TransportError(reqwest::Error);

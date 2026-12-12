@@ -12,9 +12,9 @@ use std::path::{self, Path, PathBuf};
 use origin_client::Client;
 use origin_shared::access::Rights;
 use origin_shared::api::{
-    Annotation, BrowseQuery, ErrorCode, EventsQuery, FetchRecords, FetchSnapshot, Inventory,
-    InventoryRequest, IssuedToken, LandRequest, Landings, Listing, LogEntry, LogQuery, NewTarget,
-    PromoteRequest, PutQuery, RepoName, Revisions, StatementsQuery, Stored, TargetInfo,
+    Annotation, BrowseQuery, ErrorCode, EventsQuery, FetchRecords, FetchSnapshot, InvalidRepoName,
+    Inventory, InventoryRequest, IssuedToken, LandRequest, Landings, Listing, LogEntry, LogQuery,
+    NewTarget, PromoteRequest, PutQuery, RepoName, Revisions, StatementsQuery, Stored, TargetInfo,
     TokenRequest,
 };
 use origin_shared::event::Page;
@@ -194,8 +194,11 @@ impl RemoteUrl {
             return Err(RemoteError::HttpsUnsupported);
         }
         let Some(rest) = url.strip_prefix("http://") else {
-            let path = path::absolute(Path::new(url))
-                .map_err(|_| RemoteError::InvalidUrl(url.to_owned()))?;
+            let path =
+                path::absolute(Path::new(url)).map_err(|source| RemoteError::Unresolvable {
+                    path: url.to_owned(),
+                    source,
+                })?;
             return Ok(Self::Path(path));
         };
         let invalid = || RemoteError::InvalidUrl(url.to_owned());
@@ -205,7 +208,10 @@ impl RemoteUrl {
             .ok_or_else(invalid)?;
         Ok(Self::Http {
             base: format!("http://{host}"),
-            repo: RepoName::new(name).map_err(|_| invalid())?,
+            repo: RepoName::new(name).map_err(|source| RemoteError::RepoName {
+                url: url.to_owned(),
+                source,
+            })?,
         })
     }
 
@@ -235,6 +241,22 @@ pub enum RemoteError {
     /// The remote URL cannot be used.
     #[error("invalid remote `{0}`: expected http://host[:port]/<repository> or a path")]
     InvalidUrl(String),
+    /// The remote URL names a repository that can't exist.
+    #[error("invalid remote `{url}`")]
+    RepoName {
+        /// The URL.
+        url: String,
+        /// Why the repository's name is invalid.
+        source: InvalidRepoName,
+    },
+    /// The remote path can't be made absolute.
+    #[error("cannot resolve the remote path `{path}`")]
+    Unresolvable {
+        /// The path.
+        path: String,
+        /// Why it can't.
+        source: std::io::Error,
+    },
     /// The client has no TLS support yet.
     #[error("HTTPS remotes are not supported yet")]
     HttpsUnsupported,

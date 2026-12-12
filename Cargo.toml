@@ -56,6 +56,8 @@ zstd = "0.14.3"
 [workspace.lints.rust]
 unsafe_code = "warn"
 missing_docs = "warn"
+# The `dylint_lib` cfg the standard's Dylint lints' exceptions use.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dylint_lib, values(any()))"] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -70,10 +72,16 @@ undocumented_unsafe_blocks = "warn"
 unimplemented = "warn"
 unwrap_used = "warn"
 # Off in the standard: `parent-mod-rs` replaces `self_named_module_files`, there
-# is no length cap, and serde's callbacks take `&T`.
+# is no length cap, the Dylint lint replaces `map_err_ignore`, and serde's
+# callbacks take `&T`.
 self_named_module_files = "allow"
 too_many_lines = "allow"
+map_err_ignore = "allow"
 trivially_copy_pass_by_ref = "allow"
+
+# The engineering standard's Dylint lints, which `just lint` runs.
+[workspace.metadata.dylint]
+libraries = [{ git = "https://github.com/sourceorigin-dev/standard", rev = "3f632a0061425b40b2ac762ddc7faca23f1123ea", pattern = "lints" }]
 
 # Line tables keep file and line numbers in backtraces but drop the variable
 # and type info that makes up most of a debug build's output.

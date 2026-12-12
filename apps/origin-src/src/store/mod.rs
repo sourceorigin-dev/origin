@@ -24,7 +24,9 @@ use std::time::{Duration, SystemTime};
 use origin_platform::{DurableWrite, LockMode, LockedFile, Native, Platform, WritableError};
 use origin_shared::access::PathAccess;
 use origin_shared::object::{DecodeError, IdMismatch};
-use origin_shared::{AttachmentId, EncodedObject, Head, ObjectId, TargetName, TypedId};
+use origin_shared::{
+    AttachmentId, EncodedObject, Head, ObjectId, ParseIdError, TargetName, TypedId,
+};
 use parking_lot::Mutex;
 
 use crate::index::Entry;
@@ -504,7 +506,9 @@ impl<P: Platform> Store<P> {
         if size > Self::ONE_SHOT_MAX {
             return zstd::stream::decode_all(compressed);
         }
-        zstd::bulk::decompress(compressed, usize::try_from(size).map_err(|_| corrupt())?)
+        let size = usize::try_from(size)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        zstd::bulk::decompress(compressed, size)
     }
 
     /// Reads a blob's content, or `None` if the store does not have it.
@@ -861,6 +865,14 @@ pub enum StoreError {
     /// A file is not in the format the store writes.
     #[error("malformed file {}", .0.display())]
     Malformed(PathBuf),
+    /// An id in one of the store's text files doesn't parse.
+    #[error("malformed file {}", path.display())]
+    MalformedId {
+        /// The file.
+        path: PathBuf,
+        /// Why the id doesn't parse.
+        source: ParseIdError,
+    },
     /// A file in one of the store's binary formats doesn't decode.
     #[error("cannot decode {}", path.display())]
     DecodeFile {

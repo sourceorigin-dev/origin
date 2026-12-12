@@ -266,7 +266,7 @@ impl<'a> Reader<'a> {
     }
 
     fn utf8(&mut self, len: usize) -> Result<&'a str, DecodeError> {
-        str::from_utf8(self.take(len)?).map_err(|_| DecodeError::InvalidUtf8)
+        Ok(str::from_utf8(self.take(len)?)?)
     }
 
     /// How many bytes are left to read.

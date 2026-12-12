@@ -110,7 +110,10 @@ impl Workspace {
         };
         serde_json::from_slice(&content)
             .map(Some)
-            .map_err(|_| WorkspaceError::Malformed(path.to_owned()))
+            .map_err(|source| WorkspaceError::MalformedAccess {
+                path: path.to_owned(),
+                source,
+            })
     }
 
     /// Returns the rights of the user of `config` on the remote, as of their last
