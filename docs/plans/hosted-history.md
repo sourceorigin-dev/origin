@@ -34,9 +34,9 @@ timestamp decision adds fields to the existing record bodies.
    name over 255 bytes. Generate random local IDs. Only unshared local
    work may be re-authored under the signed-in identity before first push.
 4. **[Repository identity](https://github.com/sourceorigin-dev/origin/issues/78).**
-   Put a random value in the first policy. The ID of its signed genesis
-   acceptance identifies the repository. Pin that ID in the catalog and
-   client, even for [tip-only clones](https://github.com/sourceorigin-dev/origin/pull/224).
+   Put a random value in the first policy. The repository takes its ID from
+   the signed genesis acceptance of the target that holds the policy.
+   Pin that ID in the catalog and client, even for [tip-only clones](https://github.com/sourceorigin-dev/origin/pull/224).
    Check it when opening a repository or reconnecting to a remote. Clones,
    restores and replicas preserve it. An independent fork with its own
    authority gets a new genesis and can reference its upstream separately.
@@ -57,6 +57,24 @@ vectors. A layout migration cannot add tags to existing signed records.
 [private changes](https://github.com/sourceorigin-dev/origin/issues/87) and
 [redaction](https://github.com/sourceorigin-dev/origin/issues/80) remain
 separate design discussions.
+
+## Where portable metadata lives
+
+**Decided.** Keep portable repository metadata in Origin. Hosting settings,
+the project catalog and personal preferences stay in SourceOrigin.
+
+**Open before permanent history.** A target's name affects its ID and
+therefore genesis. Choose between two designs before pinning real history.
+
+- Rename the special `policy` target to `meta`. Keep `policy.toml` alongside
+  descriptive fields such as the homepage, description and default target
+  in `repository.toml`. A clone has one place to look. A description edit
+  also advances the chain used to verify policy and, under today's rules,
+  requires the same authority and review as a policy edit.
+- Keep the special `policy` target and put `repository.toml` on an ordinary
+  `meta` target. Description edits can have their own editors and review
+  rules without advancing policy. A clone needs a way to find the default
+  target before checking it out, including when `meta` is absent.
 
 ## One server library, two hosts
 
@@ -87,6 +105,44 @@ on startup, on wakeup and periodically. Save the cursor after processing,
 tolerate duplicates and reconcile with repository state if it expires.
 SourceOrigin must be able to rebuild its browsing and discovery index from
 Origin even if a process crashes before sending a notification.
+
+## How clients reach a repository
+
+**Decided.** The website, T3 Code, agents and independent clients call
+Origin's standard API directly for changes, history, reviews, checks,
+events and landings. Add missing repository operations to Origin. For
+example, a client reads a revision from Origin and its private viewing
+marks from SourceOrigin. SourceOrigin provides hosting, the project catalog
+and the cross-project inbox. Initially, a human admin manages membership
+manually in each repository and lands policy edits under its own rules.
+Project templates and bulk policy updates can wait.
+
+People use `sourceorigin.dev/<project>/<repo>` for hosted repositories.
+Origin treats the project as a namespace. Given the repository address
+`https://sourceorigin.dev/sourceorigin/origin`, the CLI and SDK must agree
+on the following pieces regardless of which host serves the API.
+
+- The repository is `sourceorigin/origin`. The default clone folder is
+  `origin`, the final component. An explicit destination still wins.
+- The SDK adds `/api/v1/repos/` once, followed by both components and the
+  operation, for example `/api/v1/repos/sourceorigin/origin/targets`.
+
+The prototype CLI rejects HTTPS and splits HTTP URLs at the final slash.
+That leaves the namespace in the server base, ahead of the SDK's API
+prefix. Coordinate [HTTPS](https://github.com/sourceorigin-dev/origin/issues/33),
+parsing, SDK paths and clone naming with the two-segment server routes.
+Bare names currently denote local paths. Whether to accept a hostname
+without a scheme and how to keep local paths unambiguous remain open.
+
+**Proposal.** A host could serve the stock API on a separate hostname.
+For example, an unauthenticated `GET https://sourceorigin.dev/-/origin`
+could advertise `https://origin.sourceorigin.dev` as the server base.
+The SDK would then use the ordinary repository routes there. Keep discovery
+optional and generic. An explicit server URL must work without the site.
+Resolve the destination before sign-in, never forward site credentials,
+and keep the original address, resolved base and pinned repository identity.
+A destination change must preserve that pin. The hostname, discovery
+mechanism and example path are all open.
 
 ## What success guarantees
 
@@ -147,14 +203,12 @@ either service needs repair.
   [colocated Git mode](https://github.com/sourceorigin-dev/origin/issues/59)
   on hold. The [engineering standard](https://github.com/sourceorigin-dev/standard/issues/245)
   needs file discovery and changed paths relative to a base.
-- **SourceOrigin** owns projects, group templates and private viewing
-  progress. A human admin lands policy edits under each repository's own
-  rules. Origin owns durable approvals, checks, deploy and release evidence.
+- **SourceOrigin** reads durable approvals, checks, deploy and release
+  evidence from Origin.
   Stream [diffs between arbitrary records](https://github.com/sourceorigin-dev/origin/issues/81)
   filtered by access. Expose dependency-aware stack operations and explain
-  changed review and check coverage. The cross-project inbox, T3 integration
-  and independent clients use the same public APIs. How to attribute agent
-  work and link it to a task remains open.
+  changed review and check coverage. How to attribute agent work and link
+  it to a task remains open.
 - **piqueld** can start separating its Git and GitHub integrations from
   Origin and SourceOrigin adapters now. A [target advancement notification](https://github.com/sourceorigin-dev/origin/issues/24)
   wakes reconciliation. [Export the exact acceptance](https://github.com/sourceorigin-dev/origin/issues/64)

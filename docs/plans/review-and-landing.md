@@ -52,6 +52,29 @@ effects they couldn't see. CI still uses
 [declared inputs](../design.md#promotion-by-input-digest). Equal file effects
 alone say nothing about whether a check must run again.
 
+## Keep the revision the caller chose
+
+**Decided.** Pin the revision under review. If a change moves while a
+reviewer reads revision A, their review still refers to A. Where stale
+state could change the meaning of an action, the caller supplies the
+expected revision or version. The service publishing the result checks
+that expectation atomically with publication, including on queued retries.
+
+Suppose a request to land A waits for CI. An agent pushes B, then CI
+passes for A. The queue must preserve the original expectation across
+retries and restarts. On conflict, report expected A and current B, or
+all current heads if the change diverged. Even if B inherits all of A's
+review coverage, the request to land A cannot silently land B.
+
+The prototype's landing proposal names a change by ID. The queue's
+evidence subject identifies what needs checking. Retrying the proposal
+by change ID alone can select a newer revision.
+
+**Open.** When the queue itself rebases A onto a newer target tip,
+which rebases can proceed under the original request and which require
+fresh confirmation? Reusing evidence and authorizing a landing are
+separate decisions.
+
 ## Dependencies can branch and join
 
 Suppose the API and background jobs both need a schema change. Integration
