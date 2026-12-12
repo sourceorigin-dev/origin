@@ -193,50 +193,92 @@ signatures and unlanded work.
 
 ## External contributions
 
-**Proposal for public hosting.** A maintainer could decide whether an
-outside contribution enters the repository for review. SourceOrigin
-would own the [triage queue and notifications](https://github.com/sourceorigin-dev/sourceorigin/blob/cf21bd09a6c094957fb3fd203919c8d1b7878b95/docs/plans/platform/triage.md).
-The protocol is open and SourceOrigin v0.2 can ship without it.
+**Decided for public hosting.** A signed-in contributor can use a standard
+Origin client and `origin push` on the same remote throughout, without a
+fork. Any host offering [triage](https://github.com/sourceorigin-dev/sourceorigin/blob/9c4a2956d569b28c67a6cc8fb194d2310b7e8c45/docs/plans/platform/triage.md)
+must support this workflow. SourceOrigin v0.2 can ship without triage.
+
+| Repository mode | What happens to a new outside contribution |
+| --- | --- |
+| Closed | Refuse the submission before upload. |
+| Triaged | Stage it for a maintainer's decision. This is the default when a public repository enables outside contributions. |
+| Open | Eligible contributors push directly. |
+
+Origin enforces repository permissions. Maintainers and trusted contributors
+can have direct push access without permission to land.
+
+### While a change is pending
 
 The prototype can send a push in several [packs](../design.md#pushing)
-and store snapshots before checking expected heads. By the time a change
-appears in a review queue, its objects can already be in the repository.
+and write snapshots before checking expected heads. Choose the destination
+before the first pack. Show the visibility and retention terms. If a client
+cannot represent a pending submission, refuse it before upload.
 
-1. **Choose the destination before the first pack.** A signed-in contributor
-   pushes local work with a standard Origin client. The host offers a direct
-   push, a staged submission with retention terms, or a refusal. Repository
-   policy could allow selected contributors to push directly without granting
-   landing rights. If the client cannot represent a pending submission,
-   explain the refusal before uploading.
-2. **Stage the entire upload outside the repository.** Store only new
-   objects and resolve dependencies against repository data the contributor
-   can read. Keep pending work out of ordinary reads, clones, search,
-   the permanent archive and repository events. It cannot trigger CI,
-   deployments or agent tasks.
-3. **Return a pending receipt.** After a complete upload, identify the
-   submission, its exact version and revision, a status link and an expiry.
-   The receipt confirms temporary submission only. The contributor keeps
-   their local work. A maintainer can ask for changes, decline with a
-   reason or admit the version they inspected.
-4. **Admit only the selected history.** Show the maintainer the target,
-   revisions, dependencies and storage cost alongside the diff. At
-   publication, atomically check the selected submission version and
-   expected heads. Recheck permissions, authorship and dependencies. If
-   anything moved, return the updated state for another decision. Import only
-   the required objects and permitted statements through Origin's normal
-   validation. Preserve the author and IDs. Authorize and record the
-   maintainer's admission separately.
-5. **Resume by submission version.** Retrying an interrupted import must
-   yield the same change exactly once. Report a [successful push](#what-success-guarantees)
-   only after the primary and independent archive are durable. Admission
-   starts ordinary review and checks. It grants no approval, landing
-   rights or future trust.
+Keep pending objects outside the repository's store, log, indexes and
+permanent archive. Ordinary clones, fetches and change feeds skip them.
+They produce no ordinary repository events and cannot start CI, deployments
+or agent tasks.
 
-**Open.** Define how standard clients negotiate the upload and how Origin
-authorizes admission while preserving authorship. Decide how to handle stacks,
-updates after admission, storage limits and temporary retention, including
-incomplete uploads, withdrawal, decline, expiry and what the receipt
-guarantees until then.
+On a public repository, visitors can discover pending contributions in
+the separate queue and inspect their history, dependencies and full diff.
+Apply current read rules, including hidden paths, on every read. Keep private
+changes out of the public queue. Signed-in participants can reply to add
+context. Replies carry no review verdict.
+
+Return a **Submitted for triage** receipt with a stable link, change ID,
+submitted revision and expiry. Warn that the work may be dropped and the
+author should keep a local copy. The author can check status, update the
+same entry by pushing another revision or withdraw it. Decline and expiry
+leave local work intact.
+
+### Admit once per change
+
+A maintainer takes a quick look and either **declines with a reason** or
+**admits for review**. Notify the contributor of the decision. Requests for
+changes, approval and checks belong to ordinary review after admission.
+
+1. At publication, atomically compare the complete submission version and
+   expected heads with what the maintainer inspected. If either moved,
+   show the new state for another decision. Recheck permissions, authorship,
+   target and dependencies. Import only the selected revisions, required
+   objects and permitted statements through Origin's normal validation.
+2. Preserve the link, change ID, revision IDs and author. Record the
+   admitting maintainer separately. Resume interrupted imports by version
+   without duplicating work. Confirm admission only once the primary and
+   independent archive meet the [push guarantee](#what-success-guarantees).
+   Reconcile the outcome before releasing temporary objects.
+3. The author can now push revisions directly to that change under current
+   permissions, limits and rules for closed changes. Admission grants no
+   general push, approval or landing rights. Apply the repository's mode
+   to each new change, even in the same push.
+
+**Limits agreed in outline.** Start with a configurable 30-day default
+and show the actual deadline. Limit open pending changes per contributor
+per repository. Rate-limit requests and bytes, including direct updates
+after admission. Bound incomplete uploads and expire them too.
+
+### Proposals and open questions
+
+- **Ownership and protocol.** Origin could offer an optional capability
+  for negotiation, staging, status, explicit fetch, admission and decline.
+  The shared server could reuse Origin's transfer and validation code with
+  pluggable temporary storage. Combine new objects with a read-only view
+  of accessible repository data, keeping the base available until expiry.
+  SourceOrigin could provide the hosted queue, replies, moderation and
+  notifications. The split between Origin and SourceOrigin remains open.
+- **Explicit fetch.** Anyone with access, including the author on a second
+  device, could fetch a specific pending version into a fresh workspace.
+  Show its source and pending status. Fetching would leave it pending.
+- **Stacks.** One proposal groups a stack but counts each distinct pending
+  change against its author's limit. Check capacity before upload. Updates
+  and retries would use the same slots. If B needs A and C needs B, a
+  maintainer could admit A alone, both A and B, or all three. The rest
+  would stay pending. Decide when to support stacks, how to handle branches
+  and multiple authors, and what happens when a prerequisite is declined.
+- **Retention and recovery.** Settle the open-change limit, deadline
+  extensions and whether to guarantee recovery until expiry with a second
+  temporary copy or offer best-effort storage. A pending receipt never
+  acknowledges a durable repository push.
 
 ## Before switching away from GitHub
 
