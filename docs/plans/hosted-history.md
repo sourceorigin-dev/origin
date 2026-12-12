@@ -70,9 +70,25 @@ chain untouched.
 Every repository operation must work without `meta`. Hosting settings,
 the project catalog and personal preferences stay in SourceOrigin.
 
-**Open.** The metadata schema, file names and fields remain undecided.
+**Open.** The repository metadata schema and file names remain undecided.
 Should metadata specify a default target? If so, how would a clone find it
 before checkout and choose a target when the metadata is absent?
+
+## SourceOrigin projects and releases
+
+Projects are a hosting convention. SourceOrigin looks for `project.toml`
+at the root of the default repository's optional `meta` target. If the
+target or file is absent, SourceOrigin keeps the default page and tells
+maintainers how to customize it. Its settings API edits the file as the
+caller through an ordinary Origin change. The target's review rules apply.
+While an update awaits review, the live page and its assets still come
+from the same `meta` acceptance.
+
+An individual release uses an acceptance on a release target. Statements
+on that acceptance describe the version, builds, artifacts, digests and
+release notes. Repositories can release independently. Components and
+coordinated releases are deferred. This plan needs no project-wide Origin
+object or transaction across repositories.
 
 ## One server library, two hosts
 
@@ -174,6 +190,53 @@ independent heads can establish completeness. A clone can start at the tips.
 The [one-way Git mirror](https://github.com/sourceorigin-dev/origin/issues/58)
 continues existing Git history for builds and repairs. It omits policy,
 signatures and unlanded work.
+
+## External contributions
+
+**Proposal for public hosting.** A maintainer could decide whether an
+outside contribution enters the repository for review. SourceOrigin
+would own the [triage queue and notifications](https://github.com/sourceorigin-dev/sourceorigin/blob/cf21bd09a6c094957fb3fd203919c8d1b7878b95/docs/plans/platform/triage.md).
+The protocol is open and SourceOrigin v0.2 can ship without it.
+
+The prototype can send a push in several [packs](../design.md#pushing)
+and store snapshots before checking expected heads. By the time a change
+appears in a review queue, its objects can already be in the repository.
+
+1. **Choose the destination before the first pack.** A signed-in contributor
+   pushes local work with a standard Origin client. The host offers a direct
+   push, a staged submission with retention terms, or a refusal. Repository
+   policy could allow selected contributors to push directly without granting
+   landing rights. If the client cannot represent a pending submission,
+   explain the refusal before uploading.
+2. **Stage the entire upload outside the repository.** Store only new
+   objects and resolve dependencies against repository data the contributor
+   can read. Keep pending work out of ordinary reads, clones, search,
+   the permanent archive and repository events. It cannot trigger CI,
+   deployments or agent tasks.
+3. **Return a pending receipt.** After a complete upload, identify the
+   submission, its exact version and revision, a status link and an expiry.
+   The receipt confirms temporary submission only. The contributor keeps
+   their local work. A maintainer can ask for changes, decline with a
+   reason or admit the version they inspected.
+4. **Admit only the selected history.** Show the maintainer the target,
+   revisions, dependencies and storage cost alongside the diff. At
+   publication, atomically check the selected submission version and
+   expected heads. Recheck permissions, authorship and dependencies. If
+   anything moved, return the updated state for another decision. Import only
+   the required objects and permitted statements through Origin's normal
+   validation. Preserve the author and IDs. Authorize and record the
+   maintainer's admission separately.
+5. **Resume by submission version.** Retrying an interrupted import must
+   yield the same change exactly once. Report a [successful push](#what-success-guarantees)
+   only after the primary and independent archive are durable. Admission
+   starts ordinary review and checks. It grants no approval, landing
+   rights or future trust.
+
+**Open.** Define how standard clients negotiate the upload and how Origin
+authorizes admission while preserving authorship. Decide how to handle stacks,
+updates after admission, storage limits and temporary retention, including
+incomplete uploads, withdrawal, decline, expiry and what the receipt
+guarantees until then.
 
 ## Before switching away from GitHub
 
