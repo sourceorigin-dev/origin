@@ -16,9 +16,12 @@ fmt:
 fmt-check:
     @cargo fmt --all -- --check
 
-# ARGS, such as `--package origin-src`, replace `--workspace`.
+# Clippy, then Clippy on each crate alone, which catches a crate that builds
+# only with features another crate turns on. ARGS, such as
+# `--package origin-src`, replace `--workspace` in the first pass.
 lint *ARGS='--workspace':
     @cargo clippy --locked --all-targets --all-features {{ARGS}} -- -D warnings
+    @cargo xtask standard lint-crates
 
 # ARGS, such as `--package origin-src`, replace `--workspace`.
 test *ARGS='--workspace':
@@ -31,6 +34,10 @@ doc:
 # ARGS, such as `--package origin-src`, replace `--workspace`.
 doc-test *ARGS='--workspace':
     @cargo test --locked --doc --all-features {{ARGS}}
+
+# Checks the published crates with the Rust `rust-version` promises.
+msrv:
+    @cargo xtask standard msrv --all-features
 
 audit:
     @cargo deny check
