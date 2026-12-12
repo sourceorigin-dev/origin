@@ -89,13 +89,12 @@ widening project visibility or narrowing repository access. Reject
 incompatible settings changes and let the maintainer change or clear
 the default first. Never widen repository access automatically.
 
-Policy can also change directly on the Origin node. SourceOrigin must
-check current access even for cached project content.
-
-**Proposed fallback.** If the default no longer qualifies or access cannot
-be verified, show the catalog overview without repository content. Treat
-an incompatible default as unset, reconcile the catalog and tell
-maintainers why.
+Policy can also change directly on the Origin node. If the default loses
+the required audience, SourceOrigin immediately stops serving its content,
+including cached pages and assets. It shows the catalog overview, clears
+the incompatible default and asks maintainers to choose a replacement.
+If SourceOrigin cannot verify access, it withholds the content until it
+can check again. A failed lookup alone leaves the default in place.
 
 **Project settings.** SourceOrigin looks for `project.toml` at the root
 of the default repository's optional `meta` target. If the target or file
@@ -129,11 +128,6 @@ Each host installs its subscriber.
   submitted a landing and rechecks their rights when it lands. A queued
   request can outlive a short sign-in token. How to preserve its original
   scope across expiry still needs a precise rule.
-- SourceOrigin reserves the name, stable catalog ID and first administrator
-  in PostgreSQL before the host initializes the store on disk. A retry
-  resumes the same reservation and reuses any signed genesis. SourceOrigin
-  records the signed genesis ID and activates the repository in one
-  transaction before serving it.
 
 Mutation hooks wake consumers. Replay durable events from a saved cursor
 on startup, on wakeup and periodically. Save the cursor after processing,
@@ -143,22 +137,29 @@ Origin even if a process crashes before sending a notification.
 
 ### How the host reaches the catalog
 
-**Open in SourceOrigin.** The async `RepoCatalog` contract stays the same
-whether `apps/origin-host` reads PostgreSQL through a restricted role or
-calls the platform. Direct access avoids a service call but couples the
-host to catalog migrations. A private API keeps SQL in one service and
-makes lookups depend on that service's availability.
-
-**Proposal.** Over a private piqueld link, the platform could resolve
-names and list catalog entries. The host would check the pinned genesis
-when opening a store and apply Origin's read rules before listing names.
-The platform could also return unfinished creations keyed by catalog ID.
-Completing the same creation again with the same signed genesis ID would
-succeed. A different genesis ID would be a conflict.
-
-The proposed API stays internal to SourceOrigin. Stock Origin needs no
-API changes, polling registry or
+**Decided.** `apps/origin-host` implements the async `RepoCatalog`
+contract by calling the private catalog API in `apps/sourceorigin` over a
+piqueld link. The platform alone manages catalog credentials, SQL and
+migrations. The host authenticates as a service with access limited to
+the catalog operations it needs. Clients exchange repository data directly
+with the host. Stock Origin needs no API changes, polling registry or
 [private creation listener](https://github.com/sourceorigin-dev/origin/issues/84).
+
+For each repository request, the host asks the platform to resolve the
+name to a stable catalog ID, current hosting state and pinned genesis ID.
+Reuse open local stores by catalog ID. If the catalog is unavailable,
+return a temporary failure.
+A stale mapping must never allow writes to a suspended repository. Measure
+lookup latency and availability during a platform restart before considering
+a catalog cache. When listing repositories, page through catalog entries
+and apply Origin's read rules before returning names.
+
+The platform reserves the name, stable catalog ID and first administrator
+in PostgreSQL. The host lists its pending creations and uses the catalog ID
+to resume each one, reusing any signed genesis already on disk. On
+completion, the platform records the signed genesis ID and activates the
+repository in one transaction. Repeating completion for the same ID pair
+succeeds. A different genesis ID for the same reservation is a conflict.
 
 ## How clients reach a repository
 
