@@ -68,7 +68,7 @@ static SETUP: LazyLock<Setup> = LazyLock::new(|| {
         name: "hosted".parse().unwrap(),
         key: Arc::new(NodeKey::from_bytes(&[7; 32])),
     };
-    let policy = Policy::initial(&node.name, &node.key.public());
+    let policy = Policy::initial(&node.name, &node.key.public(), None);
     let service = OriginService::create(server.path().join("demo"), node.clone(), &policy).unwrap();
     let mut cache = StatCache::default();
     let mut snapshot_into = |store: &Store, version: Option<u64>| {
@@ -289,7 +289,7 @@ static HISTORY_SETUP: LazyLock<History> = LazyLock::new(|| {
         name: "hosted".parse().unwrap(),
         key: Arc::new(NodeKey::from_bytes(&[7; 32])),
     };
-    let policy = Policy::initial(&node.name, &node.key.public());
+    let policy = Policy::initial(&node.name, &node.key.public(), None);
     let service = OriginService::create(server.path().join("demo"), node.clone(), &policy).unwrap();
     let tip = service.store().head(&TargetName::MAIN).unwrap().unwrap();
     let state = service.store().get(tip.acceptance).unwrap().body().state;
@@ -396,7 +396,7 @@ static LANDED_SETUP: LazyLock<Landed> = LazyLock::new(|| {
         name: "hosted".parse().unwrap(),
         key: Arc::new(NodeKey::from_bytes(&[7; 32])),
     };
-    let policy = Policy::initial(&node.name, &node.key.public());
+    let policy = Policy::initial(&node.name, &node.key.public(), None);
     let service = OriginService::create(dir.path().join("demo"), node.clone(), &policy).unwrap();
     for landing in 0..LANDED {
         let blob = EncodedObject::blob(&landing.to_le_bytes());
@@ -404,7 +404,8 @@ static LANDED_SETUP: LazyLock<Landed> = LazyLock::new(|| {
             kind: EntryKind::File,
             id: blob.id(),
         };
-        let tree = Tree::from_iter([("file".parse().unwrap(), entry)]).encode();
+        let name = "file".parse().unwrap();
+        let tree = Tree::from_iter([(name, entry)]).encode();
         service.store().write_all(&[blob, tree.clone()]).unwrap();
         land(&service, tree.id().into());
     }
