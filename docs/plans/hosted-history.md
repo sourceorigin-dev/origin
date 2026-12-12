@@ -78,10 +78,29 @@ before checkout and choose a target when the metadata is absent?
 
 ## SourceOrigin projects and releases
 
-Projects are a hosting convention. SourceOrigin looks for `project.toml`
-at the root of the default repository's optional `meta` target. If the
-target or file is absent, SourceOrigin keeps the default page and tells
-maintainers how to customize it. Its settings API edits the file as the
+SourceOrigin manages projects and name reservations. A default repository
+is optional. Everyone who can see a project must be able to read its
+default repository. Public and unlisted projects need an anonymously
+readable default. For private projects, compare the actual sets of
+readers. Other repositories may have narrower access.
+
+SourceOrigin checks Origin's current rules when choosing the default,
+widening project visibility or narrowing repository access. Reject
+incompatible settings changes and let the maintainer change or clear
+the default first. Never widen repository access automatically.
+
+Policy can also change directly on the Origin node. SourceOrigin must
+check current access even for cached project content.
+
+**Proposed fallback.** If the default no longer qualifies or access cannot
+be verified, show the catalog overview without repository content. Treat
+an incompatible default as unset, reconcile the catalog and tell
+maintainers why.
+
+**Project settings.** SourceOrigin looks for `project.toml` at the root
+of the default repository's optional `meta` target. If the target or file
+is absent, SourceOrigin keeps the default page and tells maintainers
+how to customize it. Its settings API edits the file as the
 caller through an ordinary Origin change. The target's review rules apply.
 While an update awaits review, the live page and its assets still come
 from the same `meta` acceptance.
@@ -97,8 +116,8 @@ object or transaction across repositories.
 After the prototype stack lands, extract
 [`origin-server`](https://github.com/sourceorigin-dev/origin/issues/53).
 Stock `origin serve` uses a static catalog and generic OpenID Connect.
-SourceOrigin's `apps/origin-host` embeds the same server with PostgreSQL,
-Origin Auth and private service links. The library emits
+SourceOrigin's `apps/origin-host` embeds the same server with its own
+catalog adapter and Origin Auth. The library emits
 [tracing spans](https://github.com/sourceorigin-dev/origin/issues/55).
 Each host installs its subscriber.
 
@@ -110,11 +129,11 @@ Each host installs its subscriber.
   submitted a landing and rechecks their rights when it lands. A queued
   request can outlive a short sign-in token. How to preserve its original
   scope across expiry still needs a precise rule.
-- Reserve the catalog ID in PostgreSQL before initializing the store on
-  disk. Record the signed genesis ID before serving the repository. A retry
-  resumes the same reservation and reuses any signed genesis. It must
-  never sign a second one. This replaces the HTTP registry and
-  [private creation listener](https://github.com/sourceorigin-dev/origin/issues/84).
+- SourceOrigin reserves the name, stable catalog ID and first administrator
+  in PostgreSQL before the host initializes the store on disk. A retry
+  resumes the same reservation and reuses any signed genesis. SourceOrigin
+  records the signed genesis ID and activates the repository in one
+  transaction before serving it.
 
 Mutation hooks wake consumers. Replay durable events from a saved cursor
 on startup, on wakeup and periodically. Save the cursor after processing,
@@ -122,12 +141,36 @@ tolerate duplicates and reconcile with repository state if it expires.
 SourceOrigin must be able to rebuild its browsing and discovery index from
 Origin even if a process crashes before sending a notification.
 
+### How the host reaches the catalog
+
+**Open in SourceOrigin.** The async `RepoCatalog` contract stays the same
+whether `apps/origin-host` reads PostgreSQL through a restricted role or
+calls the platform. Direct access avoids a service call but couples the
+host to catalog migrations. A private API keeps SQL in one service and
+makes lookups depend on that service's availability.
+
+**Proposal.** Over a private piqueld link, the platform could resolve
+names and list catalog entries. The host would check the pinned genesis
+when opening a store and apply Origin's read rules before listing names.
+The platform could also return unfinished creations keyed by catalog ID.
+Completing the same creation again with the same signed genesis ID would
+succeed. A different genesis ID would be a conflict.
+
+The proposed API stays internal to SourceOrigin. Stock Origin needs no
+API changes, polling registry or
+[private creation listener](https://github.com/sourceorigin-dev/origin/issues/84).
+
 ## How clients reach a repository
 
 **Decided.** Clients and SDKs must work with any standard Origin host.
 The website, T3 Code, agents and independent clients call Origin directly
 for changes, history, reviews, checks, events and landings. Add missing
 repository operations to Origin.
+
+Origin Auth registers Origin and SourceOrigin as separate API resources
+with distinct audiences and scopes. Each API checks its own audience and
+the scopes required by the operation. When the platform acts on a
+repository for a caller, it exchanges the token for one scoped to Origin.
 
 SourceOrigin features are optional. For example, a client can review a
 revision on any Origin host. On SourceOrigin it can also save private
