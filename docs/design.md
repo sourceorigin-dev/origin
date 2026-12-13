@@ -547,11 +547,13 @@ from a directory swap.
   They report read-only rights in `whoami` and refuse pushes, promotions,
   landings, target creation and token issuance with HTTP 403.
 - Suspended repositories disappear from listings and return HTTP 404.
-- A failed lookup or unreadable policy returns HTTP 503 to all callers.
-  Clients can retry. A pin mismatch returns 503 to readers. Other
-  callers still get 404. Listings log and
-  skip entries whose policy or pin cannot be verified. The router keeps
-  no previous catalog answer.
+- If the catalog lookup fails or the server cannot read the policy to
+  check visibility, all callers get HTTP 503 and can retry. A pin mismatch
+  returns 503 to readers. Other callers still get 404. Listings log and
+  skip entries that fail either check. The router keeps no previous
+  catalog answer. Visibility checks can use a cached policy. If the policy
+  blob later becomes unreadable, an operation that needs to read it again
+  can return HTTP 500 while the repository remains listed.
 
 An async `Authenticator` returns a `Caller::Principal`. Supply a `Scope`
 to narrow the principal's policy rights and set an expiry. Reject a bad
