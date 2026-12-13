@@ -1452,11 +1452,12 @@ entry. `origin op log` shows operations, and `origin undo` takes them back.
 
 A segment is a file of frames, one entry per frame. Entries are appended to the
 last segment until it is full, then to a new one. The log keeps the latest
-16 MiB of entries and deletes older segments, except those holding entries of a
-writer still writing, since that writer still syncs them and readers stop
-before them; a cursor older than that has expired. So has a cursor from
-another log, such as the one a restored repository had: the log's generation
-(`OpLog::generation`) tells logs apart.
+16 MiB of entries and deletes older segments, but keeps every segment from the
+one holding the first entry of the oldest writer still writing, since that
+writer still syncs them and readers stop before them. A cursor older than the
+oldest segment kept has expired. So has a cursor from another log, such as the
+one a restored repository had: the log's generation (`OpLog::generation`)
+tells logs apart.
 
 **Writing.** A write appends its entries (`Store::commit_logged`) just before
 it commits, and they are synced together with its files
