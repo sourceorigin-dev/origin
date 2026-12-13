@@ -1,3 +1,5 @@
+use std::str::Utf8Error;
+
 use super::ObjectKind;
 use crate::{InvalidName, ObjectId};
 
@@ -53,5 +55,8 @@ pub enum DecodeError {
     UnsortedTree,
     /// A string is not UTF-8.
     #[error("the encoding contains invalid UTF-8")]
-    InvalidUtf8,
+    InvalidUtf8(#[from] Utf8Error),
+    /// A capability is invalid. Holds why.
+    #[error("{0}")]
+    InvalidCapability(String),
 }

@@ -114,6 +114,14 @@ impl FromStr for Period {
             .iter()
             .find(|(name, _)| *name == unit)
             .ok_or_else(invalid)?;
+        #[cfg_attr(
+            dylint_lib = "standard_lints",
+            expect(
+                map_err_ignore,
+                reason = "The period's error names the input and the forms it may take, which \
+                          says more than why its count doesn't parse."
+            )
+        )]
         let count: u64 = period[..period.len() - 1].parse().map_err(|_| invalid())?;
         count.checked_mul(seconds).map(Self).ok_or_else(invalid)
     }

@@ -42,6 +42,14 @@ impl FromStr for Principals {
     fn from_str(input: &str) -> Result<Self, Self::Err> {
         match input.strip_prefix("group:") {
             Some(group) => PrincipalName::new(group).map(Self::Group),
+            #[cfg_attr(
+                dylint_lib = "standard_lints",
+                expect(
+                    map_err_ignore,
+                    reason = "This error names the input and every form it may take, so the \
+                              principal's own adds nothing."
+                )
+            )]
             None => input.parse().map(Self::One).map_err(|_| InvalidName {
                 what: "principal, `user:<name>`, `node:<name>` or `group:<name>`,",
                 name: input.to_owned(),
