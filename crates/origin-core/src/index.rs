@@ -235,7 +235,7 @@ impl Index {
     /// # Errors
     ///
     /// Fails if a record doesn't decode.
-    pub(crate) fn add<'o>(
+    pub fn add<'o>(
         &mut self,
         objects: impl IntoIterator<Item = &'o EncodedObject>,
     ) -> Result<(), StoreError> {

@@ -9,8 +9,8 @@ use origin_shared::access::{InvalidToken, Token};
 use origin_shared::{NodePublicKey, Principal};
 use serde::Deserialize;
 
-use crate::permissions::Scope;
-use crate::service::Caller;
+use origin_core::permissions::Scope;
+use origin_core::service::Caller;
 
 /// Maps static credentials to principals. The server configuration's tokens are
 /// one implementation; external identity providers can be others.
@@ -32,7 +32,7 @@ pub struct StaticTokens(BTreeMap<Principal, String>);
 
 impl fmt::Debug for StaticTokens {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        crate::config::debug_keys(&self.0, f)
+        origin_core::config::debug_keys(&self.0, f)
     }
 }
 

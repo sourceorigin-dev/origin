@@ -31,7 +31,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::server::Repositories;
-use crate::service::{Caller, OriginService, ServiceError};
+use origin_core::service::{Caller, OriginService, ServiceError};
 
 #[derive(OpenApi)]
 #[openapi(info(
@@ -91,7 +91,9 @@ impl Api {
 }
 
 /// Identifies the caller of a request by its bearer token.
-impl FromRequestParts<Arc<Repositories>> for Caller {
+struct Authenticated(Caller);
+
+impl FromRequestParts<Arc<Repositories>> for Authenticated {
     type Rejection = HttpError;
 
     fn from_request_parts(
@@ -106,7 +108,7 @@ impl FromRequestParts<Arc<Repositories>> for Caller {
         let caller = authorization
             .and_then(|authorization| repositories.credentials().caller(authorization))
             .map_err(HttpError::Unauthorized);
-        std::future::ready(caller)
+        std::future::ready(caller.map(Self))
     }
 }
 
@@ -202,7 +204,7 @@ impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let (code, message) = match self {
             Self::Service(error) if error.code() == ErrorCode::Internal => {
-                tracing::error!(error = %anyhow::Error::from(error), "request failed");
+                tracing::error!(?error, "request failed");
                 (ErrorCode::Internal, "internal server error".to_owned())
             }
             Self::Service(error) => (error.code(), error.to_string()),
@@ -258,7 +260,7 @@ impl utoipa::ToSchema for Binary {}
 )]
 async fn list_repos(
     State(repositories): Repos,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
 ) -> Result<Json<Vec<RepoSummary>>, HttpError> {
     tokio::task::spawn_blocking(move || repositories.list(&caller))
         .await
@@ -314,7 +316,7 @@ impl IntoResponse for PackResponse {
 async fn fetch_records(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     Json(request): Json<FetchRecords>,
 ) -> Result<PackResponse, HttpError> {
     call(repos, repo, caller, move |service, caller| {
@@ -341,7 +343,7 @@ async fn fetch_records(
 async fn fetch_snapshot(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     Json(request): Json<FetchSnapshot>,
 ) -> Result<PackResponse, HttpError> {
     call(repos, repo, caller, move |service, caller| {
@@ -371,7 +373,7 @@ async fn put_records(
     repos: Repos,
     Path(repo): Path<RepoName>,
     Query(query): Query<PutQuery>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     body: Bytes,
 ) -> Result<Json<Stored>, HttpError> {
     call(repos, repo, caller, move |service, caller| {
@@ -398,7 +400,7 @@ async fn put_records(
 async fn inventory(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     Json(request): Json<InventoryRequest>,
 ) -> Result<Json<Vec<Inventory>>, HttpError> {
     call(repos, repo, caller, move |service, caller| {
@@ -423,7 +425,7 @@ async fn inventory(
 async fn statements(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     Query(query): Query<StatementsQuery>,
 ) -> Result<Json<Vec<Annotation>>, HttpError> {
     call(repos, repo, caller, move |service, caller| {
@@ -451,7 +453,7 @@ async fn statements(
 async fn promote(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     Json(request): Json<PromoteRequest>,
 ) -> Result<Json<Vec<Annotation>>, HttpError> {
     call(repos, repo, caller, move |service, caller| {
@@ -478,7 +480,7 @@ async fn promote(
 async fn revisions(
     repos: Repos,
     Path((repo, change)): Path<(RepoName, ChangeId)>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
 ) -> Result<Json<Revisions>, HttpError> {
     call(repos, repo, caller, move |service, caller| {
         service.revisions(caller, change)
@@ -501,7 +503,7 @@ async fn revisions(
 async fn targets(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
 ) -> Result<Json<Vec<TargetInfo>>, HttpError> {
     call(repos, repo, caller, OriginService::targets)
         .await
@@ -524,7 +526,7 @@ async fn targets(
 async fn create_target(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     Json(request): Json<NewTarget>,
 ) -> Result<Json<Head>, HttpError> {
     call(repos, repo, caller, move |service, caller| {
@@ -548,7 +550,7 @@ async fn create_target(
 async fn log(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     Query(query): Query<LogQuery>,
 ) -> Result<Json<Vec<LogEntry>>, HttpError> {
     call(repos, repo, caller, move |service, caller| {
@@ -576,7 +578,7 @@ async fn log(
 async fn land(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     Json(request): Json<LandRequest>,
 ) -> Result<Json<Landings>, HttpError> {
     call(repos, repo, caller, move |service, caller| {
@@ -600,7 +602,7 @@ async fn land(
 async fn landings(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
 ) -> Result<Json<Vec<Pending>>, HttpError> {
     call(repos, repo, caller, OriginService::landings)
         .await
@@ -625,7 +627,7 @@ async fn landings(
 async fn events(
     State(repositories): Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     Query(mut query): Query<EventsQuery>,
 ) -> Result<Json<Page>, HttpError> {
     let permit = repositories.poll(&mut query).await;
@@ -652,7 +654,7 @@ async fn events(
 async fn whoami(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
 ) -> Result<Json<Rights>, HttpError> {
     call(repos, repo, caller, OriginService::whoami)
         .await
@@ -676,7 +678,7 @@ async fn whoami(
 async fn issue_token(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     Json(request): Json<TokenRequest>,
 ) -> Result<Json<IssuedToken>, HttpError> {
     call(repos, repo, caller, move |service, caller| {
@@ -703,7 +705,7 @@ async fn issue_token(
 async fn tree(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     Query(query): Query<BrowseQuery>,
 ) -> Result<Json<Listing>, HttpError> {
     call(repos, repo, caller, move |service, caller| {
@@ -729,7 +731,7 @@ async fn tree(
 async fn file(
     repos: Repos,
     Path(repo): Path<RepoName>,
-    caller: Caller,
+    Authenticated(caller): Authenticated,
     Query(query): Query<BrowseQuery>,
 ) -> Result<Response, HttpError> {
     let content = call(repos, repo, caller, move |service, caller| {

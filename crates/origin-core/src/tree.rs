@@ -36,7 +36,7 @@ impl<P: Platform> Store<P> {
     /// Returns the paths this repository may not read at or under `dir`, if
     /// any. Tree operations only check paths while this is some.
     fn withheld_under(&self, dir: &RepoPath) -> Option<&PathAccess> {
-        Self::unsettled(self.readable.as_deref(), dir)
+        Self::unsettled(self.read_access(), dir)
     }
 
     /// Whether a tree operation may read the entry at `path`, in a directory
@@ -767,7 +767,7 @@ impl<P: Platform> Store<P> {
             seen: &mut seen,
             added: &mut added,
         };
-        let access = access.or(self.readable.as_deref());
+        let access = access.or(self.read_access());
         let root = RepoPath::root();
         walk.dir(self, &root, snapshot, have, Self::unsettled(access, &root))?;
         Ok(added)
@@ -896,87 +896,9 @@ impl Walk<'_> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::BTreeMap;
-
-    use origin_platform::Native;
-    use origin_shared::{EncodedObject, EntryKind, Record};
-
     use super::*;
-
-    /// Builds nested trees from files inserted by path.
-    #[derive(Debug, Default)]
-    struct TreeBuilder {
-        entries: BTreeMap<EntryName, Node>,
-    }
-
-    #[derive(Debug)]
-    enum Node {
-        File(TreeEntry),
-        Dir(TreeBuilder),
-    }
-
-    impl TreeBuilder {
-        /// Adds a file at `path`, creating parent directories.
-        fn insert(&mut self, path: &str, entry: TreeEntry) {
-            let (dir, name) = match path.rsplit_once('/') {
-                Some((dir, name)) => (Some(dir), name),
-                None => (None, path),
-            };
-            let mut builder = self;
-            for component in dir.into_iter().flat_map(|dir| dir.split('/')) {
-                let node = builder
-                    .entries
-                    .entry(EntryName::new(component).expect("the name is valid"))
-                    .or_insert_with(|| Node::Dir(Self::default()));
-                let Node::Dir(child) = node else {
-                    panic!("{component} is a file")
-                };
-                builder = child;
-            }
-            builder.entries.insert(
-                EntryName::new(name).expect("the name is valid"),
-                Node::File(entry),
-            );
-        }
-
-        /// Writes every tree to the store and returns the root's id.
-        fn write(self, store: &Store) -> TreeId {
-            let tree: Tree = self
-                .entries
-                .into_iter()
-                .map(|(name, node)| {
-                    let entry = match node {
-                        Node::File(entry) => entry,
-                        Node::Dir(dir) => TreeEntry {
-                            kind: EntryKind::Tree,
-                            id: dir.write(store).into(),
-                        },
-                    };
-                    (name, entry)
-                })
-                .collect();
-            let encoded = tree.encode();
-            store
-                .write_all(std::slice::from_ref(&encoded))
-                .expect("the objects are stored");
-            encoded.id().into()
-        }
-    }
-
-    fn file(content: &str) -> TreeEntry {
-        TreeEntry {
-            kind: EntryKind::File,
-            id: EncodedObject::blob(content.as_bytes()).id(),
-        }
-    }
-
-    pub(crate) fn build(store: &Store, files: &[(&str, &str)]) -> TreeId {
-        let mut builder = TreeBuilder::default();
-        for (path, content) in files {
-            builder.insert(path, file(content));
-        }
-        builder.write(store)
-    }
+    pub(crate) use crate::test_repo::{build, file};
+    use origin_platform::Native;
 
     #[test]
     fn diffs_files_across_directories() {

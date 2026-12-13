@@ -17,16 +17,16 @@ review bots read and write at the same time, written in Rust.
 - `crates/origin-client`: the SDK, a typed client for origin servers. Each
   endpoint is one line of its `endpoints!` macro, over the `origin-shared`
   types; no reqwest type is exposed.
-- `apps/origin-src`: the `origin` binary, both the command line and the
-  server. `OriginService` (`service.rs`) is the one API over a repository:
-  the HTTP routes (`http.rs`) and the command line's commands that the API
-  offers only translate into its calls, so neither duplicates the other.
-  `sync.rs` shares records with a remote (`remote.rs`), which answers the
-  same calls over the SDK or, for a local path, in-process. Every call
-  takes a `Caller`, authenticated by `auth.rs`; `permissions.rs` filters
-  what it reads and checks what it writes, by the rights `policy.rs`
-  resolves from `policy.toml`. `plugin.rs` runs `origin <name>` as
-  `origin-<name>` from `PATH`, passing the repository in the environment.
+- `crates/origin-core`: storage, the record index, permissions, policy,
+  annotations and the landing queue. `OriginService` (`service.rs`) is
+  the one API over a repository. Each call takes a `Caller`.
+- `crates/origin-server`: the HTTP routes (`http.rs`), authentication
+  (`auth.rs`) and repository hosting (`server.rs`). Routes translate
+  requests into `OriginService` calls.
+- `apps/origin-src`: the `origin` CLI, including workspaces, plugins and
+  the configuration and runtime for `origin serve`. `sync` shares records
+  with a remote (`remote.rs`), which answers the same calls over the SDK
+  or, for a local path, in-process.
 - `apps/origin-ci`: the CI plugin, `origin-ci`. It reads `checks.toml`
   from the revision it checks as a tool (`origin ci run`), or as a worker
   answering `check.requested` (`origin ci worker`), from the tip of the

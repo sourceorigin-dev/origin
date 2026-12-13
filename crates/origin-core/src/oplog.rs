@@ -202,7 +202,8 @@ pub enum Why {
 
 impl Why {
     /// Parses what [`Why`]'s `Display` writes.
-    pub(crate) fn parse(text: &str) -> Option<Self> {
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
         Some(match text {
             "draft" => Self::Draft,
             "command" => Self::Command,
@@ -949,7 +950,7 @@ impl<P: Platform> Store<P> {
     /// # Errors
     ///
     /// Fails if an entry cannot be appended or the write committed.
-    pub(crate) fn commit_logged(
+    pub fn commit_logged(
         &self,
         write: DurableWrite<'_, P>,
         effects: &[Effect],

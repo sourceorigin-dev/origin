@@ -4,10 +4,9 @@ use origin_shared::{AcceptanceBody, Kind, NodeKey, Verdict};
 
 use super::*;
 use crate::events::Events;
-use crate::queue::tests::{Repo, ci_test};
 use crate::service::{Node, OriginService};
+use crate::test_repo::{Repo, build, ci_test};
 use crate::tree::Snapshots;
-use crate::tree::tests::build;
 
 const MAIN_RULES: &str = "[targets.main]\nauthority = \"node:queue\"\n";
 

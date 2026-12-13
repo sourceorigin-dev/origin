@@ -136,8 +136,8 @@ impl OriginService {
     }
 
     /// Returns the service, answering fetches in parts of at most `limit` bytes.
-    #[cfg(test)]
-    pub(crate) fn with_pack_limit(self, limit: usize) -> Self {
+    #[must_use]
+    pub fn with_pack_limit(self, limit: usize) -> Self {
         Self {
             pack_limit: limit,
             ..self
@@ -933,7 +933,7 @@ impl OriginService {
     /// # Errors
     ///
     /// Fails if the waiting landings cannot be read.
-    pub(crate) fn resume(&self, subjects: Option<&HashSet<RecordId>>) -> Result<(), ServiceError> {
+    pub fn resume(&self, subjects: Option<&HashSet<RecordId>>) -> Result<(), ServiceError> {
         if subjects.is_some_and(HashSet::is_empty) {
             return Ok(());
         }
@@ -947,10 +947,7 @@ impl OriginService {
                 onto: Some(pending.onto),
             };
             if let Err(error) = self.land(&submitter, &request) {
-                tracing::warn!(
-                    error = %anyhow::Error::from(error),
-                    "a waiting landing cannot continue"
-                );
+                tracing::warn!(?error, "a waiting landing cannot continue");
             }
         }
         Ok(())
@@ -1534,7 +1531,7 @@ impl StatementRounds {
 /// retention may have dropped a payload. An acceptance needs nothing here: its
 /// chain brings what it refers to.
 #[derive(Debug, Default)]
-pub(crate) struct Dependencies {
+pub struct Dependencies {
     /// Revisions, statements and acceptances.
     pub records: Vec<(ObjectId, ObjectKind)>,
     /// Trees, blobs and attachments.
@@ -1542,7 +1539,9 @@ pub(crate) struct Dependencies {
 }
 
 impl Dependencies {
-    pub(crate) fn of(object: &Object) -> Self {
+    /// Returns the dependencies of `object`.
+    #[must_use]
+    pub fn of(object: &Object) -> Self {
         match object {
             Object::Blob(_) | Object::Attachment(_) | Object::Acceptance(_) => Self::default(),
             Object::Tree(tree) => Self {
@@ -1578,7 +1577,8 @@ impl Dependencies {
 
     /// Returns what a statement needs: its subject, and the statements it
     /// supersedes or promotes.
-    pub(crate) fn of_statement(statement: &Statement) -> Self {
+    #[must_use]
+    pub fn of_statement(statement: &Statement) -> Self {
         let mut dependencies = Self::default();
         let subject = (statement.subject.into(), statement.subject.kind());
         match statement.subject {

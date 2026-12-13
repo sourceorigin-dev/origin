@@ -42,13 +42,12 @@ pub mod packs;
 #[derive(Clone, Debug)]
 pub struct Store<P = Native> {
     root: PathBuf,
-    pub(crate) platform: P,
+    /// The platform used for file operations.
+    pub platform: P,
     packs: Arc<Packs>,
     /// The actor that the op log records as the writer.
     pub(crate) actor: Actor,
-    /// The paths this repository may read of its remote's snapshots, if the
-    /// remote withholds some (see [`Store::with_withheld`]).
-    pub(crate) readable: Option<Arc<PathAccess>>,
+    readable: Option<Arc<PathAccess>>,
 }
 
 impl<P: Platform> Store<P> {
@@ -89,6 +88,13 @@ impl<P: Platform> Store<P> {
             readable: (!readable.reads_all()).then(|| Arc::new(readable)),
             ..self
         }
+    }
+
+    /// The paths this repository may read from its remote's snapshots, or
+    /// `None` if it can read everything (see [`Store::with_withheld`]).
+    #[must_use]
+    pub fn read_access(&self) -> Option<&PathAccess> {
+        self.readable.as_deref()
     }
 
     /// The actor that the op log records as the writer.
@@ -195,7 +201,12 @@ impl<P: Platform> Store<P> {
         &self.root
     }
 
-    pub(crate) fn sync_dir(&self, dir: &Path) -> Result<(), StoreError> {
+    /// Makes directory changes durable.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the platform cannot sync `dir`.
+    pub fn sync_dir(&self, dir: &Path) -> Result<(), StoreError> {
         self.platform
             .sync_dir(dir)
             .map_err(|source| StoreError::io(dir, source))
@@ -236,7 +247,7 @@ impl<P: Platform> Store<P> {
     }
 
     /// Starts a durable write of any files in the store.
-    pub(crate) fn durable_write(&self) -> DurableWrite<'_, P> {
+    pub fn durable_write(&self) -> DurableWrite<'_, P> {
         DurableWrite::new(&self.platform)
     }
 
@@ -275,10 +286,7 @@ impl<P: Platform> Store<P> {
 
     /// Splits `items` into one chunk per core, maps each chunk on its own
     /// thread, and returns the results in chunk order.
-    pub(crate) fn on_every_core<T: Sync, R: Send>(
-        items: &[T],
-        map: impl Fn(&[T]) -> R + Sync,
-    ) -> Vec<R> {
+    pub fn on_every_core<T: Sync, R: Send>(items: &[T], map: impl Fn(&[T]) -> R + Sync) -> Vec<R> {
         if items.len() <= 1 {
             return vec![map(items)];
         }

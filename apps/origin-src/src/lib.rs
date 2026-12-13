@@ -1,30 +1,19 @@
-//! The origin command line and server. Both use the repository logic in
-//! this library; `main.rs` only parses arguments and runs the command.
+//! The origin command line and stock server configuration.
 
-pub mod ancestry;
-pub mod annotations;
-pub mod auth;
+pub use origin_core::*;
+pub use origin_server::{auth, http};
+
 pub mod cli;
-pub mod config;
-pub mod conflict;
-pub mod events;
 #[cfg(feature = "fixture")]
 pub mod fixture;
-mod frames;
-pub mod http;
-pub mod index;
-pub mod oplog;
 pub mod output;
-pub mod permissions;
 pub mod plugin;
-pub mod policy;
-pub mod queue;
 pub mod remote;
 pub mod server;
-pub mod service;
-pub mod store;
 pub mod sync;
-pub mod targets;
-pub mod tree;
 pub mod workspace;
 pub mod worktree;
+
+#[cfg(test)]
+#[path = "../../../crates/origin-core/src/test_repo.rs"]
+mod test_repo;

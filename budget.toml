@@ -2,15 +2,19 @@
 # README.
 [expect]
 origin-ci = 4
+origin-core = 5
 origin-platform = 0
 origin-shared = 5
-origin-src = 9
+origin-src = 4
 
 [wall-clock]
 origin-ci = 6
+origin-core = 9
 origin-platform = 3
-origin-src = 20
+origin-src = 11
 
 [invariant]
+origin-core = 14
+origin-server = 1
 origin-shared = 1
-origin-src = 25
+origin-src = 10

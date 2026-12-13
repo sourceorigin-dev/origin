@@ -1,35 +1,25 @@
-//! The queue's tests, grouped by topic, and the test repository they share.
+//! Test repositories and snapshots shared by the queue and sync tests.
 
-mod changes;
-mod conflicts;
-mod evidence;
-mod policy;
-mod targets;
+use std::collections::BTreeMap;
 
 use origin_platform::Native;
-use origin_shared::access::{Level, PathAccess};
-use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
-use origin_shared::policy::Requirement;
+use origin_shared::landing::Landing;
 use origin_shared::{
-    AcceptanceBody, AttachmentId, Base, ChangeId, Digest, EncodedObject, Head, Inputs, Kind,
-    NodeKey, PrincipalName, Record, RecordId, RepoPath, Revision, RevisionId, Source, Statement,
-    StatementId, TargetName, Tree, TreeId, Verdict,
+    AttachmentId, Base, ChangeId, Digest, EncodedObject, EntryKind, EntryName, Head, Inputs, Kind,
+    NodeKey, PrincipalName, Record, RecordId, RepoPath, Revision, RevisionId, Statement,
+    TargetName, Tree, TreeEntry, TreeId, Verdict,
 };
 
-use super::*;
 use crate::annotations::Annotations;
-use crate::conflict::Conflicts;
-use crate::permissions::{Caller, Scope};
-use crate::policy::{Policy, PolicyError};
+use crate::queue::Queue;
 use crate::store::Store;
-use crate::tree::tests::build;
 
 /// A test repository whose `policy` and `main` targets the node `queue`
 /// orders. `Repo::new` adds `extra` to its `policy.toml`.
 pub(crate) struct Repo {
     _dir: tempfile::TempDir,
     pub(crate) store: Store,
-    key: NodeKey,
+    pub(crate) key: NodeKey,
 }
 
 impl Repo {
@@ -51,7 +41,7 @@ impl Repo {
 
     /// Returns a `policy.toml` that makes this node the authority of `policy`,
     /// followed by `extra`.
-    fn policy_toml(&self, extra: &str) -> String {
+    pub(crate) fn policy_toml(&self, extra: &str) -> String {
         format!(
             "[nodes]\nqueue = \"{}\"\n[targets.policy]\nauthority = \"node:queue\"\n{extra}",
             self.key.public()
@@ -85,7 +75,7 @@ impl Repo {
             .expect("`head(target)` yields a value")
     }
 
-    fn state(&self, target: &TargetName) -> TreeId {
+    pub(crate) fn state(&self, target: &TargetName) -> TreeId {
         self.store
             .get(self.tip(target).acceptance)
             .expect("`get(self.tip(target).acceptance)` succeeds")
@@ -132,7 +122,7 @@ impl Repo {
     }
 
     /// Returns the files of `main`'s tip, with their contents.
-    fn main_files(&self) -> Vec<(String, String)> {
+    pub(crate) fn main_files(&self) -> Vec<(String, String)> {
         let empty = build(&self.store, &[]);
         self.store
             .diff(empty, self.state(&TargetName::MAIN))
@@ -167,21 +157,6 @@ impl Repo {
     }
 }
 
-fn change(id: u8) -> Proposal {
-    Proposal::Change(ChangeId::from_bytes([id; 16]))
-}
-
-/// Returns the revision a landing landed. Panics if it landed no revision.
-fn landed(landing: &Landing) -> RevisionId {
-    match landing {
-        Landing::Landed {
-            source: Source::Revision(revision),
-            ..
-        } => *revision,
-        other => panic!("expected a landed revision, got {other:?}"),
-    }
-}
-
 /// Returns a passing `ci.test` result about `subject` from `issuer`, whose
 /// inputs are `src`.
 pub(crate) fn ci_test(subject: RevisionId, issuer: &str) -> Statement {
@@ -203,11 +178,77 @@ pub(crate) fn ci_test(subject: RevisionId, issuer: &str) -> Statement {
     }
 }
 
-/// Returns a repository whose `main` requires a passing `ci.test` from
-/// `user:ci`.
-fn requiring_ci() -> Repo {
-    Repo::new(
-        "[targets.main]\nauthority = \"node:queue\"\n\
-         require = [{ kind = \"ci.test\", verdict = \"pass\", issuer = \"user:ci\" }]\n",
-    )
+/// Builds nested trees from files inserted by path.
+#[derive(Debug, Default)]
+struct TreeBuilder {
+    entries: BTreeMap<EntryName, Node>,
+}
+
+#[derive(Debug)]
+enum Node {
+    File(TreeEntry),
+    Dir(TreeBuilder),
+}
+
+impl TreeBuilder {
+    /// Adds a file at `path`, creating parent directories.
+    fn insert(&mut self, path: &str, entry: TreeEntry) {
+        let (dir, name) = match path.rsplit_once('/') {
+            Some((dir, name)) => (Some(dir), name),
+            None => (None, path),
+        };
+        let mut builder = self;
+        for component in dir.into_iter().flat_map(|dir| dir.split('/')) {
+            let node = builder
+                .entries
+                .entry(EntryName::new(component).expect("the name is valid"))
+                .or_insert_with(|| Node::Dir(Self::default()));
+            let Node::Dir(child) = node else {
+                panic!("{component} is a file")
+            };
+            builder = child;
+        }
+        builder.entries.insert(
+            EntryName::new(name).expect("the name is valid"),
+            Node::File(entry),
+        );
+    }
+
+    /// Writes every tree to the store and returns the root's id.
+    fn write(self, store: &Store) -> TreeId {
+        let tree: Tree = self
+            .entries
+            .into_iter()
+            .map(|(name, node)| {
+                let entry = match node {
+                    Node::File(entry) => entry,
+                    Node::Dir(dir) => TreeEntry {
+                        kind: EntryKind::Tree,
+                        id: dir.write(store).into(),
+                    },
+                };
+                (name, entry)
+            })
+            .collect();
+        let encoded = tree.encode();
+        store
+            .write_all(std::slice::from_ref(&encoded))
+            .expect("the objects are stored");
+        encoded.id().into()
+    }
+}
+
+pub(crate) fn file(content: &str) -> TreeEntry {
+    TreeEntry {
+        kind: EntryKind::File,
+        id: EncodedObject::blob(content.as_bytes()).id(),
+    }
+}
+
+pub(crate) fn build(store: &Store, files: &[(&str, &str)]) -> TreeId {
+    let mut builder = TreeBuilder::default();
+    for (path, content) in files {
+        builder.insert(path, file(content));
+    }
+    builder.write(store)
 }
