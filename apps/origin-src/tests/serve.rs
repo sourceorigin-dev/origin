@@ -14,7 +14,7 @@ async fn serves_the_repositories_it_created() {
     let server = Server::start();
     assert!(server.dir().join("node.key").is_file(), "the server's key");
 
-    let client = Client::new(&server.base);
+    let client = Client::new(&server.base).expect("the client initializes");
     let repos = client.repos().await.expect("the server answers");
     assert_eq!(repos.len(), 1);
     let targets = client

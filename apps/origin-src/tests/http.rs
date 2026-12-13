@@ -87,7 +87,7 @@ impl Server {
             .expect("`tokio::net::TcpListener::bind()` succeeds");
         let address = listener.local_addr().expect("`local_addr()` succeeds");
         tokio::spawn(async move { axum::serve(listener, Api::router(repositories)).await });
-        let anonymous = Client::new(&format!("http://{address}"));
+        let anonymous = Client::new(&format!("http://{address}")).expect("the client initializes");
         let client = anonymous.clone().with_token("ada-token");
         let ci = anonymous.clone().with_token("ci-token");
         Self {
@@ -947,7 +947,9 @@ async fn promotes_results_by_input_digest() {
         repo.promote(&request).await.expect("the server answers"),
         []
     );
-    let anonymous = Client::new(&server.base).repo("demo".parse().expect("the text parses"));
+    let anonymous = Client::new(&server.base)
+        .expect("the client initializes")
+        .repo("demo".parse().expect("the text parses"));
     assert_eq!(
         code(
             anonymous
@@ -1062,7 +1064,9 @@ async fn tells_callers_what_they_may_do_and_issues_narrower_tokens() {
     assert_eq!(anonymous.principal, None);
     assert!(anonymous.paths.reads(&path("README.md")));
     assert!(!anonymous.paths.reads(&path("secrets/key")));
-    let stranger = Client::new(&server.base).with_token("nope");
+    let stranger = Client::new(&server.base)
+        .expect("the client initializes")
+        .with_token("nope");
     assert_eq!(
         code(stranger.repos().await.expect_err("the request is refused")),
         ErrorCode::Unauthorized
@@ -1085,6 +1089,7 @@ async fn tells_callers_what_they_may_do_and_issues_narrower_tokens() {
         "user:ada".parse().expect("the text parses")
     );
     let agent = Client::new(&server.base)
+        .expect("the client initializes")
         .with_token(issued.token)
         .repo("strict".parse().expect("the text parses"));
     let rights = agent.whoami().await.expect("the server answers");

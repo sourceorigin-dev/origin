@@ -5,7 +5,7 @@
 //! use origin_shared::api::RepoName;
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! let client = Client::new("http://127.0.0.1:7878").with_token("a long random secret");
+//! let client = Client::new("https://origin.example.com")?.with_token("a long random secret");
 //! let repo = client.repo(RepoName::new("demo")?);
 //! for target in repo.targets().await? {
 //!     println!("{} is at #{}", target.name, target.head.seq);
@@ -20,10 +20,10 @@
 
 use origin_shared::access::Rights;
 use origin_shared::api::{
-    Annotation, ApiError, BrowseQuery, EventsQuery, FetchRecords, FetchSnapshot, Inventory,
-    InventoryRequest, IssuedToken, LandRequest, Landings, Listing, LogEntry, LogQuery, MORE,
-    NewTarget, PromoteRequest, PutQuery, RepoName, RepoSummary, Revisions, StatementsQuery, Stored,
-    TargetInfo, TokenRequest,
+    Annotation, ApiError, BrowseQuery, EventsQuery, FetchRecords, FetchSnapshot, InvalidRepoName,
+    Inventory, InventoryRequest, IssuedToken, LandRequest, Landings, Listing, LogEntry, LogQuery,
+    MORE, NewTarget, PromoteRequest, PutQuery, RepoName, RepoSummary, Revisions, StatementsQuery,
+    Stored, TargetInfo, TokenRequest,
 };
 use origin_shared::event::Page;
 use origin_shared::landing::Pending;
@@ -152,15 +152,51 @@ impl std::fmt::Debug for Client {
 }
 
 impl Client {
-    /// Creates a client for the server at `url`, such as
-    /// `http://127.0.0.1:7878`.
-    #[must_use]
-    pub fn new(url: &str) -> Self {
-        Self {
-            http: reqwest::Client::new(),
+    /// Creates a client for an HTTPS or HTTP server, such as
+    /// `https://origin.example.com`. Requests never follow redirects.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server URL is invalid or the client cannot initialize.
+    pub fn new(url: &str) -> Result<Self, Error> {
+        let server = Self::server_url(url)?;
+        let mut http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        if server.scheme() == "http" {
+            http = http.tls_certs_only([]);
+        }
+        Ok(Self {
+            http: http
+                .build()
+                .map_err(|error| Error::Init(TransportError(error)))?,
             api: format!("{}/api/v1/", url.trim_end_matches('/')),
             token: None,
+        })
+    }
+
+    /// Parses an HTTP or HTTPS base URL without credentials, query or fragment.
+    fn server_url(url: &str) -> Result<url::Url, Error> {
+        let parsed = url::Url::parse(url)?;
+        if !matches!(parsed.scheme(), "https" | "http") {
+            return Err(Error::InvalidUrl("expected HTTP or HTTPS"));
         }
+        let authority = url
+            .split_once("://")
+            .and_then(|(_, server)| server.split('/').next())
+            .unwrap_or_default();
+        if authority.is_empty()
+            || authority.ends_with(':')
+            || url.contains('\\')
+            || url.chars().any(char::is_control)
+        {
+            return Err(Error::InvalidUrl("expected scheme://host[:port]"));
+        }
+        if authority.contains('@') {
+            return Err(Error::InvalidUrl("keep credentials out of the remote URL"));
+        }
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return Err(Error::InvalidUrl("remove the query or fragment"));
+        }
+        Ok(parsed)
     }
 
     /// Returns the client with every request authenticated by `token`: a static
@@ -201,6 +237,23 @@ pub struct Repo {
 }
 
 impl Repo {
+    /// Splits a repository URL into its server URL and repository name.
+    /// The server URL keeps any explicit port and path prefix and omits trailing slashes.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server URL or repository name is invalid.
+    pub fn split_url(url: &str) -> Result<(&str, RepoName), Error> {
+        let server = Client::server_url(url)?;
+        let (base, name) = url
+            .trim_end_matches('/')
+            .rsplit_once('/')
+            .filter(|_| !server.path().trim_matches('/').is_empty())
+            .ok_or(Error::InvalidUrl("missing repository name"))?;
+        let repo = RepoName::new(name)?;
+        Ok((base.trim_end_matches('/'), repo))
+    }
+
     /// The repository's name.
     #[must_use]
     pub fn name(&self) -> &RepoName {
@@ -224,6 +277,9 @@ impl Response {
         let status = response.status();
         if status.is_success() {
             return Ok(Self(response));
+        }
+        if status.is_redirection() && response.headers().contains_key(reqwest::header::LOCATION) {
+            return Err(Error::Redirect(status.as_u16()));
         }
         Err(match response.json().await {
             Ok(error) => Error::Api(error),
@@ -249,9 +305,24 @@ impl Response {
 /// A failed request.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The URL could not be parsed.
+    #[error("invalid remote URL")]
+    Parse(#[from] url::ParseError),
+    /// The URL cannot be used as a remote.
+    #[error("invalid remote URL: {0}")]
+    InvalidUrl(&'static str),
+    /// The URL names an invalid repository.
+    #[error("invalid remote URL")]
+    RepoName(#[from] InvalidRepoName),
+    /// The HTTP client or TLS verifier could not be initialized.
+    #[error("cannot initialize the HTTP client")]
+    Init(#[source] TransportError),
     /// The server refused the request, and said why.
     #[error("the server refused")]
     Api(#[source] ApiError),
+    /// The server redirected the request to another URL.
+    #[error("the server returned a redirect ({0}). Use the final remote URL directly")]
+    Redirect(u16),
     /// The server answered with an error status, without saying why.
     #[error("the server answered with status {0}")]
     Status(u16),
@@ -269,7 +340,7 @@ impl From<reqwest::Error> for Error {
     }
 }
 
-/// Why the server could not be reached, or its response could not be read.
+/// Why the client could not start, reach the server or read its response.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
 pub struct TransportError(reqwest::Error);

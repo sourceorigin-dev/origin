@@ -1,10 +1,7 @@
 //! Remotes: the repositories a node shares its work with.
 //!
-//! A remote is a server over HTTP, `http://host[:port]/<repository>`, or a
-//! repository on a local path (a server's repository or a working copy's). This
-//! node serves a local one with an in-process [`OriginService`], so both kinds
-//! answer the same calls and [`sync`](crate::sync) treats them the same. Calls
-//! block: an HTTP remote runs the SDK on its own runtime.
+//! A remote is an HTTPS or HTTP repository URL or a local path to a server
+//! repository or working copy. Both support the same blocking calls.
 
 use std::fmt;
 use std::path::{self, Path, PathBuf};
@@ -12,9 +9,9 @@ use std::path::{self, Path, PathBuf};
 use origin_client::Client;
 use origin_shared::access::Rights;
 use origin_shared::api::{
-    Annotation, BrowseQuery, ErrorCode, EventsQuery, FetchRecords, FetchSnapshot, InvalidRepoName,
-    Inventory, InventoryRequest, IssuedToken, LandRequest, Landings, Listing, LogEntry, LogQuery,
-    NewTarget, PromoteRequest, PutQuery, RepoName, Revisions, StatementsQuery, Stored, TargetInfo,
+    Annotation, BrowseQuery, ErrorCode, EventsQuery, FetchRecords, FetchSnapshot, Inventory,
+    InventoryRequest, IssuedToken, LandRequest, Landings, Listing, LogEntry, LogQuery, NewTarget,
+    PromoteRequest, PutQuery, RepoName, Revisions, StatementsQuery, Stored, TargetInfo,
     TokenRequest,
 };
 use origin_shared::event::Page;
@@ -124,17 +121,18 @@ impl Remote {
         Self::open(url, Node::of(config), url.token(config))
     }
 
-    /// Opens the remote at `url`: an `http://` URL whose last path segment names
+    /// Opens the remote at `url`: an HTTPS or HTTP URL whose last segment names
     /// the repository, called with `token` if there is one, or the path of a
     /// repository, which `node` serves in-process, to its owner.
     ///
     /// # Errors
     ///
-    /// Fails if the URL names no repository, or the path holds none.
+    /// Fails if the SDK or its runtime cannot start, or the local repository
+    /// cannot be opened.
     pub fn open(url: &RemoteUrl, node: Node, token: Option<String>) -> Result<Self, RemoteError> {
         match url {
             RemoteUrl::Http { base, repo } => {
-                let client = Client::new(base);
+                let client = Client::new(base)?;
                 let client = match token {
                     Some(token) => client.with_token(token),
                     None => client,
@@ -163,7 +161,7 @@ impl Remote {
 pub enum RemoteUrl {
     /// A repository on a server.
     Http {
-        /// The server, such as `http://127.0.0.1:7878`.
+        /// The server URL, including any path prefix before the repository.
         base: String,
         /// The repository.
         repo: RepoName,
@@ -183,36 +181,26 @@ impl RemoteUrl {
         }
     }
 
-    /// Parses a remote URL: `http://host[:port]/<repository>`, or a path, which it
-    /// makes absolute so the URL works from any directory.
+    /// Parses an HTTPS or HTTP repository URL or makes a local path absolute.
     ///
     /// # Errors
     ///
-    /// Fails if an HTTP URL names no repository, or is HTTPS.
+    /// Fails if the repository URL is invalid or the path cannot be made absolute.
     pub fn parse(url: &str) -> Result<Self, RemoteError> {
-        if url.starts_with("https://") {
-            return Err(RemoteError::HttpsUnsupported);
+        if let Some((scheme, _)) = url.split_once("://")
+            && !scheme.contains('/')
+        {
+            let (base, repo) = origin_client::Repo::split_url(url)?;
+            return Ok(Self::Http {
+                base: base.to_owned(),
+                repo,
+            });
         }
-        let Some(rest) = url.strip_prefix("http://") else {
-            let path =
-                path::absolute(Path::new(url)).map_err(|source| RemoteError::Unresolvable {
-                    path: url.to_owned(),
-                    source,
-                })?;
-            return Ok(Self::Path(path));
-        };
-        let invalid = || RemoteError::InvalidUrl(url.to_owned());
-        let (host, name) = rest
-            .trim_end_matches('/')
-            .rsplit_once('/')
-            .ok_or_else(invalid)?;
-        Ok(Self::Http {
-            base: format!("http://{host}"),
-            repo: RepoName::new(name).map_err(|source| RemoteError::RepoName {
-                url: url.to_owned(),
-                source,
-            })?,
-        })
+        let path = path::absolute(Path::new(url)).map_err(|source| RemoteError::Unresolvable {
+            path: url.to_owned(),
+            source,
+        })?;
+        Ok(Self::Path(path))
     }
 
     /// The name a clone's directory takes by default: the repository's, or
@@ -238,17 +226,6 @@ impl fmt::Display for RemoteUrl {
 /// A failure to talk to a remote.
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteError {
-    /// The remote URL cannot be used.
-    #[error("invalid remote `{0}`: expected http://host[:port]/<repository> or a path")]
-    InvalidUrl(String),
-    /// The remote URL names a repository that can't exist.
-    #[error("invalid remote `{url}`")]
-    RepoName {
-        /// The URL.
-        url: String,
-        /// Why the repository's name is invalid.
-        source: InvalidRepoName,
-    },
     /// The remote path can't be made absolute.
     #[error("cannot resolve the remote path `{path}`")]
     Unresolvable {
@@ -257,9 +234,6 @@ pub enum RemoteError {
         /// Why it can't.
         source: std::io::Error,
     },
-    /// The client has no TLS support yet.
-    #[error("HTTPS remotes are not supported yet")]
-    HttpsUnsupported,
     /// The runtime for HTTP requests cannot be started.
     #[error("cannot start the runtime for HTTP requests")]
     Runtime(#[source] std::io::Error),
@@ -313,9 +287,19 @@ mod tests {
         );
         assert_eq!(url.to_string(), "http://localhost:7878/demo");
         assert_eq!(url.name().as_deref(), Some("demo"));
-        assert!(RemoteUrl::parse("http://localhost").is_err());
-        assert!(RemoteUrl::parse("http://localhost/.hidden").is_err());
-        assert!(RemoteUrl::parse("https://localhost/demo").is_err());
+        for invalid in [
+            "http://localhost",
+            "https://localhost//",
+            "http://localhost/.hidden",
+            "https:///demo",
+            "https://:443/demo",
+            "https://user@localhost/demo",
+            "https://localhost#fragment/demo",
+            "https://localhost?query/demo",
+            "ssh://localhost/demo",
+        ] {
+            assert!(RemoteUrl::parse(invalid).is_err(), "{invalid}");
+        }
         let RemoteUrl::Path(path) = RemoteUrl::parse("server/demo").expect("the text parses")
         else {
             panic!("expected a path");
@@ -324,21 +308,21 @@ mod tests {
     }
 
     #[test]
-    fn a_url_is_a_path_without_http_and_a_server_path_with_it() {
+    fn a_server_prefix_is_part_of_the_base_url_only_with_a_scheme() {
         let url = "sourceorigin.dev/sourceorigin-dev/sourceorigin";
         assert!(matches!(
             RemoteUrl::parse(url),
             Ok(RemoteUrl::Path(path)) if path.is_absolute() && path.ends_with(url)
         ));
-        let http = RemoteUrl::parse(&format!("http://{url}"));
+        let http = RemoteUrl::parse(&format!("https://{url}"));
         assert!(matches!(
             &http,
             Ok(RemoteUrl::Http { base, repo })
-                if base == "http://sourceorigin.dev/sourceorigin-dev" && repo.as_str() == "sourceorigin"
+                if base == "https://sourceorigin.dev/sourceorigin-dev" && repo.as_str() == "sourceorigin"
         ));
         assert_eq!(
             http.map(|http| http.to_string()).ok(),
-            Some(format!("http://{url}"))
+            Some(format!("https://{url}"))
         );
     }
 }

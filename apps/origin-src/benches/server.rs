@@ -129,6 +129,7 @@ impl Hosted {
             format!("http://{address}")
         });
         let repo = origin_client::Client::new(&url)
+            .expect("the client initializes")
             .with_token("bench")
             .repo("demo".parse().expect("the text parses"));
         (runtime, repo)

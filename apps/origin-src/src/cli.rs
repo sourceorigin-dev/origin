@@ -43,7 +43,7 @@ enum Command {
     /// target, and the target's tip, then starts a new change on that tip.
     /// Other snapshots are fetched when something reads them.
     Clone {
-        /// The repository: `http://host[:port]/<repository>`, or a path.
+        /// An HTTPS or HTTP repository URL, or a local path.
         url: String,
         /// Where to create the clone: by default, a directory named after the
         /// repository.
@@ -236,7 +236,7 @@ enum WorkspaceCommand {
     Undo,
     /// Show the remote, or set it.
     Remote {
-        /// The new remote: `http://host[:port]/<repository>`, or a path.
+        /// An HTTPS or HTTP repository URL, or a local path.
         url: Option<String>,
     },
     /// Fetch the remote's new acceptances on the followed targets, and the
