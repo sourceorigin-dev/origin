@@ -150,7 +150,10 @@ impl Index {
     }
 
     /// Rebuilds the index, keeping the arrival order of `old`. The caller must
-    /// hold the index lock exclusively.
+    /// hold the index lock exclusively. It finds the settled entries before
+    /// scanning the store, so it misses no record, and the unsettled ones
+    /// after, since every record the scan finds was logged before it was
+    /// published, so it logs no record of an unsettled entry.
     fn rebuild_locked<P: Platform>(store: &Store<P>, old: &Self) -> Result<Rebuilt, StoreError> {
         let applied = store.oplog().settled()?;
         let order: HashMap<RecordId, usize> = old
@@ -176,9 +179,7 @@ impl Index {
             ..Self::default()
         };
         let mut later = HashSet::new();
-        // INVARIANT: settled is read again after the scan: every record it found was logged before being published, and retention may have deleted the entries after `applied` meanwhile.
-        let settled = store.oplog().settled()?;
-        for logged in store.oplog().after(settled)?.entries {
+        for logged in store.oplog().unsettled()? {
             if let Effect::Wrote(written) = logged.effect {
                 later.extend(written.iter().map(Entry::record));
             }
