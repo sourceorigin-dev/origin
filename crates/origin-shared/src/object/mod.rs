@@ -29,19 +29,8 @@ mod revision;
 mod statement;
 mod tree;
 
-/// Milliseconds since the Unix epoch, in UTC.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    serde::Serialize,
-    serde::Deserialize,
-    utoipa::ToSchema,
-)]
+/// Milliseconds since the Unix epoch, in UTC. Written as a decimal string in JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Timestamp(pub u64);
 
 impl Timestamp {

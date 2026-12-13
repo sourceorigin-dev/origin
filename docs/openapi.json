@@ -5150,10 +5150,11 @@
         ]
       },
       "Timestamp": {
-        "type": "integer",
-        "format": "int64",
-        "description": "Milliseconds since the Unix epoch, in UTC.",
-        "minimum": 0
+        "type": "string",
+        "description": "Milliseconds since the Unix epoch in UTC, as a decimal string.",
+        "examples": [
+          "1735689600000"
+        ]
       },
       "TokenRequest": {
         "type": "object",

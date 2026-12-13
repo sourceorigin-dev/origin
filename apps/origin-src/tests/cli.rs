@@ -1917,6 +1917,28 @@ fn undo_moves_only_its_own_workspace() {
 }
 
 #[test]
+fn undo_keeps_the_recovered_description_and_later_edits() {
+    let repo = Repo::new();
+    let before = repo.read(".origin/workspace");
+    repo.ok(&["describe", "Recovered"]);
+    let saved = revision_of(&repo);
+    let store = Store::new(repo.path(".origin"), Native::default());
+    let revision: Revision = store.get(saved).expect("the revision was published");
+    let tree = revision.snapshot;
+    repo.write(".origin/workspace", &before);
+    repo.write(
+        ".origin/moving",
+        &format!("{tree} {tree} {saved} command\n"),
+    );
+    repo.write("notes", "after the crash\n");
+
+    repo.ok(&["new", "Next"]);
+    repo.ok(&["undo"]);
+    assert_eq!(repo.read("notes"), "after the crash\n");
+    assert!(repo.ok(&["status"]).contains(" Recovered\n"));
+}
+
+#[test]
 fn a_move_cut_short_is_finished_without_losing_edits() {
     let repo = Repo::new();
     repo.write("a", "a\n");

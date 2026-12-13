@@ -223,7 +223,12 @@ fn only_the_issuer_supersedes_its_results() {
 
 #[test]
 fn flags_each_divergence_once() {
-    let (_dir, store) = store();
+    let (_dir, mut store) = store();
+    store.clock = || {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TIME: AtomicU64 = AtomicU64::new(0);
+        origin_shared::Timestamp(TIME.fetch_add(1, Ordering::Relaxed))
+    };
     let node = principal("node:laptop");
     let first = revision(&store, 1, &[], FILES);
     assert_eq!(
@@ -235,9 +240,9 @@ fn flags_each_divergence_once() {
     );
     let left = revision(&store, 1, &[first], &[("a", "left")]);
     let right = revision(&store, 1, &[first], &[("a", "right")]);
-    let flag = || {
-        Annotations::open(&store)
-            .expect("`Annotations::open(&store)` succeeds")
+    let mut annotations = Annotations::open(&store).expect("the index opens");
+    let mut flag = || {
+        annotations
             .flag_divergence(ChangeId::from_bytes([1; 16]), node.clone())
             .expect("`flag_divergence` succeeds")
             .expect("the divergence is flagged")

@@ -71,9 +71,6 @@ pub struct Workspace {
     config: UserConfig,
     /// The revision the working copy was last recorded as.
     revision: RevisionId,
-    /// The move that recording the draft made, saved with the command's own
-    /// records. It is logged together with the command's own move.
-    unlogged: Option<Move>,
     /// The path of a `moving` file, left by a crash, that couldn't be read. The
     /// working copy doesn't move while it's there.
     unreadable_move: Option<PathBuf>,
@@ -88,9 +85,6 @@ pub struct Workspace {
 struct WorkingCopy {
     id: RevisionId,
     revision: Revision,
-    /// The encoded new revision, if recording the draft made one and it is
-    /// not written yet.
-    unsaved: Option<EncodedObject>,
     /// The revision's unresolved conflicts. The files still have them, unless the
     /// working copy is behind its change.
     conflicts: Conflicts,
@@ -195,8 +189,7 @@ impl Workspace {
     /// working copy's, which holds the store.
     const REPOSITORY: &str = "repository";
 
-    /// The file in [`Workspace::META_DIR`] that records a checkout in progress: see
-    /// [`Moving`].
+    /// The [`Moving`] file in [`Workspace::META_DIR`] for a pending checkout or save.
     const MOVING: &str = "moving";
 
     /// The file in [`Workspace::META_DIR`] that the command working in the working
@@ -294,12 +287,13 @@ impl Workspace {
         .map_err(StoreError::from)?;
         let revision =
             Self::read_pointer(root)?.ok_or_else(|| WorkspaceError::Incomplete(root.to_owned()))?;
-        let store = Self::withholding(store.with_actor(actor.in_workspace(root)), &config)?;
+        let store = Self::withholding(store, &config)?;
         let mut workspace = Self {
             lock: Some(lock),
             ..Self::at(root.to_owned(), store, config, revision)
         };
         workspace.finish_move()?;
+        workspace.store = workspace.store.with_actor(actor.in_workspace(root));
         Ok(workspace)
     }
 
@@ -311,7 +305,6 @@ impl Workspace {
             store,
             config,
             revision,
-            unlogged: None,
             unreadable_move: None,
             remote: OnceLock::new(),
             lock: None,
@@ -371,6 +364,8 @@ impl Workspace {
             return Ok(());
         }
         if self.revision != moving.revision {
+            let recovery = Actor::new("(recover interrupted move)").in_workspace(&self.root);
+            self.store = self.store.clone().with_actor(recovery);
             self.point_at(moving.revision, moving.why)?;
         }
         self.moved()?;
@@ -465,7 +460,6 @@ impl Workspace {
         Ok(WorkingCopy {
             id: self.revision,
             revision,
-            unsaved: None,
             conflicts,
             index,
             files,
@@ -475,32 +469,23 @@ impl Workspace {
         })
     }
 
-    /// Snapshots the working copy and records its draft: a new revision if the
-    /// files changed, which the caller still has to save. If the working copy is
-    /// behind its change, the edits stay unrecorded.
+    /// Returns a snapshot holding a shared collection lock. Saves changed
+    /// files as a draft unless the working copy is behind its change.
+    /// Propagates snapshot and save errors.
     fn record(&mut self) -> Result<WorkingCopy, WorkspaceError> {
-        let working_copy = self.snapshot()?;
-        if working_copy.files == working_copy.revision.snapshot || working_copy.behind.is_some() {
-            return Ok(working_copy);
+        let mut working_copy = self.snapshot()?;
+        if working_copy.files != working_copy.revision.snapshot && working_copy.behind.is_none() {
+            let revision = Revision {
+                timestamp: self.store.now(),
+                predecessors: vec![working_copy.id],
+                snapshot: working_copy.files,
+                author: self.config.user(),
+                ..working_copy.revision.clone()
+            };
+            working_copy.id = self.save(&mut working_copy, &revision, Vec::new(), Why::Draft)?;
+            working_copy.revision = revision;
         }
-        self.may_move()?;
-        let revision = Revision {
-            timestamp: self.store.now(),
-            predecessors: vec![working_copy.id],
-            snapshot: working_copy.files,
-            author: self.config.user(),
-            ..working_copy.revision
-        };
-        let encoded = revision.encode();
-        if !working_copy.conflicts.is_empty() {
-            self.write(&self.revision_layers(Vec::new(), &encoded, &working_copy.conflicts))?;
-        }
-        Ok(WorkingCopy {
-            id: encoded.id().into(),
-            revision,
-            unsaved: Some(encoded),
-            ..working_copy
-        })
+        Ok(working_copy)
     }
 
     /// Returns where the working copy's change went without the working copy, whose
@@ -620,19 +605,14 @@ impl Workspace {
         vec![first, statements, vec![revision.clone()]]
     }
 
-    /// Snapshots the working copy and saves its draft as a new revision, if the
-    /// files changed and the working copy isn't behind its change. For the commands
-    /// that build on the working copy even when it's behind, such as those that
-    /// follow the change.
+    /// Returns the snapshot and shared collection lock from [`Self::record`].
+    /// If a draft was saved and its change is divergent, flags it under the
+    /// supersession lock. Propagates recording and flagging errors.
     fn save_draft(&mut self) -> Result<WorkingCopy, WorkspaceError> {
-        let mut working_copy = self.record()?;
-        if let Some(unsaved) = working_copy.unsaved.take() {
-            self.save(
-                &[vec![unsaved]],
-                working_copy.id,
-                Why::Draft,
-                &mut working_copy.index,
-            )?;
+        let before = self.revision;
+        let working_copy = self.record()?;
+        if working_copy.id != before {
+            self.flag_divergence(&working_copy.index, working_copy.id)?;
         }
         Ok(working_copy)
     }
@@ -654,37 +634,26 @@ impl Workspace {
         }
     }
 
-    /// Notes the draft a command saves with its own records as a move of its own,
-    /// so `undo` takes the command back to the edits it recorded. The draft's move
-    /// is logged together with the command's move, which starts from the draft.
-    fn log_draft(&mut self, working_copy: &WorkingCopy) {
-        if working_copy.unsaved.is_some() {
-            self.unlogged = Some(Move {
-                from: Some(self.revision),
-                to: working_copy.id,
-                why: Why::Draft,
-            });
-            self.revision = working_copy.id;
-        }
-    }
-
-    /// Writes `layers` of objects and adds them to `index`, then makes `revision`,
-    /// which must have the working copy's files, the working copy. Flags the change
-    /// as divergent if that made it diverge.
+    /// Saves `revision` and its attachments and conflicts under the push lock.
+    /// Moves to the revision and returns its ID. Commands flag divergence
+    /// under the supersession lock. The move can fail, and indexing or
+    /// flagging divergence can fail after the move.
     fn save(
         &mut self,
-        layers: &[Vec<EncodedObject>],
-        revision: RevisionId,
+        working_copy: &mut WorkingCopy,
+        revision: &Revision,
+        attachments: Vec<EncodedObject>,
         why: Why,
-        index: &mut Index,
-    ) -> Result<(), WorkspaceError> {
-        // INVARIANT: Before the revision exists, or it would be a head of its change
-        // the working copy isn't.
-        self.may_move()?;
-        self.write(layers)?;
-        index.add(layers.iter().flatten())?;
-        self.point_at(revision, why)?;
-        self.flag_divergence(index, revision)
+    ) -> Result<RevisionId, WorkspaceError> {
+        let encoded = revision.encode();
+        let id = encoded.id().into();
+        let layers = self.revision_layers(attachments, &encoded, &working_copy.conflicts);
+        self.switch_to(working_copy, id, revision, &layers, why)?;
+        working_copy.index.add(layers.iter().flatten())?;
+        if why == Why::Command {
+            self.flag_divergence(&working_copy.index, id)?;
+        }
+        Ok(id)
     }
 
     /// Writes `layers` of objects in order, each durable before the next, so
@@ -760,9 +729,9 @@ impl Workspace {
     }
 
     /// Durably records that the working copy moved from `from`, or was created, to
-    /// `to`, and logs the move in the op log. If the command saved a draft, its
-    /// move is logged first. The log entries become durable together with
-    /// `workspace`.
+    /// `to`. Takes the op log's append lock and holds the entry until the log
+    /// and pointer are durable. Fails if the move marker is unreadable or
+    /// either write fails.
     fn publish_pointer(
         &mut self,
         from: Option<RevisionId>,
@@ -770,16 +739,12 @@ impl Workspace {
         why: Why,
     ) -> Result<(), WorkspaceError> {
         self.may_move()?;
-        // INVARIANT: The draft's move stays to log until this commit logs it.
-        let mut moves: Vec<_> = self.unlogged.into_iter().collect();
-        moves.push(Move { from, to, why });
         let write = self.store.durable_write();
         write
             .stage(self.meta(Self::POINTER), format!("{to}\n").as_bytes())
             .map_err(StoreError::from)?;
-        let moves: Vec<_> = moves.into_iter().map(Effect::Moved).collect();
-        self.store.commit_logged(write, &moves)?;
-        self.unlogged = None;
+        self.store
+            .commit_logged(write, &[Effect::Moved(Move { from, to, why })])?;
         self.revision = to;
         Ok(())
     }
@@ -808,8 +773,7 @@ impl Workspace {
         } else {
             self.store.diff(working_copy.files, revision.snapshot)?
         };
-        if changes.is_empty() {
-            self.write(unwritten)?;
+        if changes.is_empty() && unwritten.is_empty() {
             return self.point_at(to, why);
         }
         working_copy.cache.check_additions(&self.root, &changes)?;
@@ -837,7 +801,8 @@ impl Workspace {
         self.moved()
     }
 
-    /// Writes `moving`, durably, before its move changes any file.
+    /// Persists `moving` before checkout or revision publication. Propagates
+    /// write and sync errors.
     fn publish_moving(&self, moving: &Moving) -> Result<(), WorkspaceError> {
         self.write_durably(self.meta(Self::MOVING), moving.to_string().as_bytes())
     }
@@ -1056,9 +1021,7 @@ impl Workspace {
     /// Fails if the working copy cannot be snapshotted or the new change
     /// cannot be written.
     pub fn new_change(&mut self, description: &str) -> Result<(), WorkspaceError> {
-        let working_copy = self.record()?;
-        let mut working_copy = self.following(working_copy)?;
-        self.log_draft(&working_copy);
+        let mut working_copy = self.refresh()?;
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
             timestamp: self.store.now(),
@@ -1070,15 +1033,12 @@ impl Workspace {
             description: description.id().into(),
             author: self.config.user(),
         };
-        let encoded = revision.encode();
-        let id = encoded.id().into();
-        let recorded = working_copy.unsaved.is_some();
-        let first = working_copy.unsaved.take().into_iter().chain([description]);
-        let layers = self.revision_layers(first.collect(), &encoded, &working_copy.conflicts);
-        self.save(&layers, id, Why::Command, &mut working_copy.index)?;
-        if recorded {
-            self.flag_divergence(&working_copy.index, working_copy.id)?;
-        }
+        self.save(
+            &mut working_copy,
+            &revision,
+            vec![description],
+            Why::Command,
+        )?;
         println!("Working copy: {}", self.headline(&revision)?);
         println!("On top of: {}", self.headline(&working_copy.revision)?);
         Ok(())
@@ -1092,9 +1052,8 @@ impl Workspace {
     /// Fails if the working copy cannot be snapshotted or the revision
     /// cannot be written.
     pub fn describe(&mut self, description: &str) -> Result<(), WorkspaceError> {
-        let working_copy = self.record()?;
-        let mut working_copy = self.following(working_copy)?;
-        self.log_draft(&working_copy);
+        let draft = self.record()?;
+        let mut working_copy = self.following(draft)?;
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
             timestamp: self.store.now(),
@@ -1103,11 +1062,12 @@ impl Workspace {
             author: self.config.user(),
             ..working_copy.revision.clone()
         };
-        let encoded = revision.encode();
-        let id = encoded.id().into();
-        let first = working_copy.unsaved.take().into_iter().chain([description]);
-        let layers = self.revision_layers(first.collect(), &encoded, &working_copy.conflicts);
-        self.save(&layers, id, Why::Command, &mut working_copy.index)?;
+        self.save(
+            &mut working_copy,
+            &revision,
+            vec![description],
+            Why::Command,
+        )?;
         println!("Working copy: {}", self.headline(&revision)?);
         Ok(())
     }
@@ -1131,12 +1091,9 @@ impl Workspace {
             timestamp: self.store.now(),
             predecessors: vec![working_copy.id],
             author: self.config.user(),
-            ..working_copy.revision
+            ..working_copy.revision.clone()
         };
-        let encoded = revision.encode();
-        let id = encoded.id().into();
-        let layers = self.revision_layers(Vec::new(), &encoded, &working_copy.conflicts);
-        self.save(&layers, id, Why::Command, &mut working_copy.index)?;
+        self.save(&mut working_copy, &revision, Vec::new(), Why::Command)?;
         println!("Resolved {}", Self::list_paths(&resolved));
         if !working_copy.conflicts.is_empty() {
             Self::print_conflicts(&working_copy.conflicts);
@@ -1857,7 +1814,7 @@ mod tests {
         );
         let mut workspace = Workspace::init(root.path(), config, &Actor::new("test"))
             .expect("the repository initializes");
-        let working_copy = workspace.record().expect("the record is stored");
+        let working_copy = workspace.snapshot().expect("the files are snapshotted");
         let blob = EncodedObject::blob(b"a\n");
         let entry = origin_shared::TreeEntry {
             kind: origin_shared::EntryKind::File,

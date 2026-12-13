@@ -150,7 +150,7 @@ fn append(bencher: Bencher<'_, '_>) {
     bencher.bench_local(|| {
         let head = store.head(&main).expect("`head(&main)` succeeds");
         let acceptance = AcceptanceBody {
-            timestamp: origin_shared::Timestamp::now(),
+            timestamp: origin_shared::Timestamp(0),
             target: main.id(),
             seq: head.map_or(0, |head| head.seq + 1),
             prev: head.map(|head| head.acceptance),

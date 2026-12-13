@@ -71,7 +71,8 @@ Encodings in detail:
   and enums are a tag byte then the value.
 
 Each record ends its body with a UTC timestamp in milliseconds since the
-Unix epoch, encoded as a little-endian `u64`. A revision or statement
+Unix epoch, encoded as a little-endian `u64`. JSON carries this value as a
+decimal string to preserve all 64 bits. A revision or statement
 reports its author's clock. Push and fetch accept old offline work and refuse
 times more than five minutes ahead of the receiver. A promotion records
 the time of promotion, which can differ from its original. Retention
@@ -1360,11 +1361,12 @@ the snapshot, the checkout fails and puts back the files it changed. The working
 copy and its change stay where they were, so the command can run again.
 
 Every move of the working copy is logged in the op log, in an entry made durable
-together with the `workspace` file that names the new revision. A move that
-changes files first writes `moving`, which names the files it starts from, the
-files it goes to, and their revision. If a crash cuts the move short, the next
+together with the `workspace` file that names the new revision. Before a move
+changes files or publishes a revision, Origin writes `moving` with the old
+and new trees and the new revision ID. If a crash cuts the move short, the next
 command to open the workspace finishes it, or takes it back if the revision
-wasn't written.
+wasn't written. Recovery logs a completed move as a separate operation so
+undoing the next command preserves the recovered revision and later edits.
 
 `origin workspace new [--change X] [path]` creates a workspace that shares
 the repository's store:
@@ -1399,9 +1401,11 @@ anything refers to them: the snapshot's objects, then the statements a new
 revision needs, then the revision, then `workspace`.
 
 Checkouts are crash-safe:
-- Before any working-copy move that changes files, Origin durably writes a
-  `moving` marker. It records the trees the move goes from and to, and the
-  target revision.
+- Before changing files or publishing a working-copy revision, Origin
+  durably writes a `moving` marker. It records the old and new trees and
+  the target revision. Saving a draft or changing a description leaves
+  the files in place, so both trees are the same. Recovery follows the
+  published revision with its original timestamp.
 - The checked-out files are made durable before the workspace pointer moves.
 - A checkout never overwrites a file edited after the command's snapshot. It
   checks each file again just before replacing it, and if one changed, the
@@ -1455,8 +1459,8 @@ its store and op log:
   the change went, and commands that build on it fail.
 - Every move of the working copy is logged in the op log, in an entry made
   durable together with the `workspace` file that names the new revision. A
-  move that changes files first writes `moving`, which names the files it
-  starts from, the files it goes to, and their revision. If a crash cuts the
+  move that changes files or publishes a revision first writes `moving`,
+  which names the old and new trees and the target revision. If a crash cuts the
   move short, the next command to open the workspace finishes it, or takes it
   back if the revision wasn't written (`Workspace::finish_move`).
 
@@ -1678,8 +1682,9 @@ it came from. An entry records one of:
 - a working copy moving, by recording a draft or by a command.
 
 Each entry has a sequence number, one more than the entry before it, which
-never changes. It is the cursor of the event stream. The entries one command
-run appends form an operation, numbered by the sequence number of its first
+never changes. It is the cursor of the event stream. A command's entries
+form one operation. Finishing an interrupted move before the command starts
+is a separate operation. Each operation takes the sequence number of its first
 entry. `origin op log` shows operations, and `origin undo` takes them back.
 
 A segment is a file of frames, one entry per frame. Entries are appended to the

@@ -1126,7 +1126,7 @@ impl<'a> Sync<'a> {
             self.write(records)?;
         }
         if !revised.is_empty() {
-            let annotations = Annotations::open(self.store)?;
+            let mut annotations = Annotations::open(self.store)?;
             for change in revised {
                 annotations.flag_divergence(change, self.node.clone())?;
             }
