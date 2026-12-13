@@ -178,19 +178,21 @@ enum Access {
 }
 
 impl Repository {
-    fn visible(&self, caller: &Caller) -> Result<bool, HttpError> {
-        if self.state == RepoState::Suspended || !self.service.sees_repository(caller)? {
+    fn visible(&self, caller: &Caller) -> Result<bool, HostError> {
+        if self.state == RepoState::Suspended
+            || !self
+                .service
+                .sees_repository(caller)
+                .map_err(HostError::new)?
+        {
             return Ok(false);
         }
-        let actual = self
-            .service
-            .genesis()
-            .map_err(|error| HttpError::Unavailable(HostError::new(error)))?;
+        let actual = self.service.genesis().map_err(HostError::new)?;
         if actual != self.genesis {
-            return Err(HttpError::Unavailable(HostError::new(format!(
+            return Err(HostError::new(format!(
                 "repository {} expected genesis {}, found {actual}",
                 self.id, self.genesis
-            ))));
+            )));
         }
         Ok(true)
     }
@@ -251,7 +253,7 @@ impl RepoRequest {
             return Err(ServiceError::UnknownRepository(repo).into());
         };
         tokio::task::spawn_blocking(move || {
-            if !entry.visible(&caller)? {
+            if !entry.visible(&caller).map_err(HttpError::Unavailable)? {
                 return Err(ServiceError::UnknownRepository(repo).into());
             }
             if !matches!(access, Access::Read) && entry.state == RepoState::ReadOnly {
@@ -375,10 +377,9 @@ async fn list_repos(
             match entry.visible(&caller) {
                 Ok(true) => seen.push(RepoSummary { name }),
                 Ok(false) => {}
-                Err(HttpError::Unavailable(error)) => tracing::error!(
+                Err(error) => tracing::error!(
                     %name, error = %origin_core::ErrorChain(&error), "skipping unavailable repository"
                 ),
-                Err(error) => return Err(error),
             }
         }
         Ok(Json(seen))

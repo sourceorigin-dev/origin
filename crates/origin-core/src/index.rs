@@ -71,7 +71,7 @@ struct Change {
 pub struct Rebuilt {
     /// The index.
     pub index: Index,
-    /// The objects skipped, which the rebuild also reports on stderr.
+    /// The objects skipped, which the rebuild also logs as warnings.
     pub skipped: Vec<Skipped>,
 }
 
@@ -137,7 +137,7 @@ impl Index {
 
     /// Rebuilds the index of `store` from its records and replaces the one on
     /// disk. Records the old index knew keep their arrival order. Objects that
-    /// are corrupt or don't decode are skipped and reported on stderr.
+    /// are corrupt or don't decode are skipped and logged as warnings.
     ///
     /// # Errors
     ///
@@ -162,7 +162,7 @@ impl Index {
             .collect();
         let (mut entries, skipped) = store.entries()?;
         for skipped in &skipped {
-            eprintln!("warning: {}", crate::ErrorChain(skipped));
+            tracing::warn!("{}", crate::ErrorChain(skipped));
         }
         entries.sort_unstable_by_key(|entry| {
             let record = entry.record();

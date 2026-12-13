@@ -549,7 +549,7 @@ from a directory swap.
 - Suspended repositories disappear from listings and return HTTP 404.
 - A failed lookup returns HTTP 503. Clients can retry. A pin mismatch
   returns 503 to readers. Other callers still get 404. Listings log and
-  skip readable entries whose pin cannot be verified. The router keeps
+  skip entries whose policy or pin cannot be verified. The router keeps
   no previous catalog answer.
 
 An async `Authenticator` returns a `Caller::Principal`. Supply a `Scope`
@@ -704,8 +704,8 @@ and issuer.
 
 An entry whose write is in progress holds back the events after it until the
 write is published. An entry whose writer crashed delivers what that write
-published. Entries lost to damage deliver nothing, and the damage is reported
-on stderr.
+published. Entries lost to damage deliver nothing. The core library logs
+damage through `tracing`. The stock CLI sends warnings to stderr.
 
 ## Plugins
 

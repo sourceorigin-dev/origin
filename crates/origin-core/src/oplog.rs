@@ -596,7 +596,7 @@ impl<'a, P: Platform> OpLog<'a, P> {
     }
 
     /// Returns the entries after the sequence number `after`, oldest first,
-    /// and any damage it read past, which is also reported on stderr.
+    /// and any damage it read past, which is also logged as a warning.
     ///
     /// # Errors
     ///
@@ -626,7 +626,7 @@ impl<'a, P: Platform> OpLog<'a, P> {
                     .filter(|entry| entry.seq > after),
             );
             if let Some(damage) = segment.damage.filter(|damage| damage.after >= after) {
-                eprintln!("warning: {damage}");
+                tracing::warn!("{damage}");
                 read.damage = Some(damage);
             }
         }
