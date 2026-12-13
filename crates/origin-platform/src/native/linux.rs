@@ -176,31 +176,42 @@ mod tests {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let path = dir.path().join("held");
-        fs::write(&path, "").unwrap();
+        fs::write(&path, "").expect("the file is written");
         let mut holder = Command::new("sleep")
             .arg("60")
             .process_group(0)
-            .stdin(File::open(&path).unwrap())
+            .stdin(File::open(&path).expect("the file opens"))
             .spawn()
-            .unwrap();
+            .expect("the holder starts");
         let mut other = Command::new("sleep")
             .arg("60")
             .process_group(0)
             .stdin(Stdio::null())
             .spawn()
-            .unwrap();
-        assert!(Linux.group_holds(holder.id(), &path).unwrap());
+            .expect("the other process starts");
         assert!(
-            !Linux.group_holds(other.id(), &path).unwrap(),
+            Linux
+                .group_holds(holder.id(), &path)
+                .expect("the holder's group is inspected")
+        );
+        assert!(
+            !Linux
+                .group_holds(other.id(), &path)
+                .expect("the other group is inspected"),
             "another group"
         );
         for child in [&mut holder, &mut other] {
-            child.kill().unwrap();
-            child.wait().unwrap();
+            child.kill().expect("the child is killed");
+            child.wait().expect("the child is reaped");
         }
-        assert!(!Linux.group_holds(holder.id(), &path).unwrap(), "it ended");
+        assert!(
+            !Linux
+                .group_holds(holder.id(), &path)
+                .expect("the ended group is inspected"),
+            "it ended"
+        );
     }
 
     #[test]
