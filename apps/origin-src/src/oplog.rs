@@ -474,7 +474,7 @@ impl<'a, P: Platform> OpLog<'a, P> {
 
     /// The numbers `parse` reads from the names of the files in `dir`, in no
     /// particular order, skipping the names it returns `None` for. A missing
-    /// `dir` has none.
+    /// `dir` has none. Fails if `dir` cannot be read.
     fn numbered(dir: &Path, parse: impl Fn(&str) -> Option<u64>) -> Result<Vec<u64>, StoreError> {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -643,16 +643,15 @@ impl<'a, P: Platform> OpLog<'a, P> {
     pub fn settled(&self) -> Result<u64, StoreError> {
         // INVARIANT: the last sequence is read first: a writer's lock file exists, locked, before its first entry does.
         let last = self.last_seq()?;
-        Ok(self.oldest_writing(last)?.map_or(last, |first| first - 1))
+        Ok(self.settle_writers(last)?.map_or(last, |first| first - 1))
     }
 
-    /// Returns the entries after the settled ones, oldest first: those whose
-    /// writers may still be writing. Reads them again, from a later settled
-    /// entry, if retention deleted them meanwhile.
+    /// Returns the entries after [`OpLog::settled`], oldest first.
     ///
     /// # Errors
     ///
-    /// Fails like [`OpLog::settled`], or if the log cannot be read.
+    /// Fails like [`OpLog::settled`], or if the log cannot be read. Never fails
+    /// with [`StoreError::Expired`].
     pub fn unsettled(&self) -> Result<Vec<Entry>, StoreError> {
         loop {
             match self.after(self.settled()?) {
@@ -662,11 +661,12 @@ impl<'a, P: Platform> OpLog<'a, P> {
         }
     }
 
-    /// Returns the sequence number of the first entry of the oldest writer
-    /// still writing, among those whose first entry is at most `last`. Syncs
-    /// the entries of the writers that crashed and removes their lock files,
-    /// as [`OpLog::settled`] describes.
-    fn oldest_writing(&self, last: u64) -> Result<Option<u64>, StoreError> {
+    /// Syncs the entries of the crashed writers whose first entry is at most
+    /// `last` and removes their lock files, then returns the first entry of the
+    /// oldest writer still writing among them, or `None` if none is. Fails if a
+    /// writer's lock file cannot be read or a crashed writer's entries cannot be
+    /// synced.
+    fn settle_writers(&self, last: u64) -> Result<Option<u64>, StoreError> {
         let writers = Self::numbered(&self.dir().join(Self::WRITERS), |name| name.parse().ok())?;
         let mut oldest = None;
         for first in writers.into_iter().filter(|&first| first <= last) {
@@ -703,7 +703,7 @@ impl<'a, P: Platform> OpLog<'a, P> {
 
     /// Syncs the segments that may hold entries of the crashed writer whose
     /// first entry is `first`, then removes its lock file. Skips the segments
-    /// already deleted, which another reader synced before.
+    /// already deleted.
     fn sync_crashed(&self, first: u64) -> Result<(), StoreError> {
         let segments = self.segments()?;
         let holding = segments
@@ -883,13 +883,12 @@ impl<'a, P: Platform> OpLog<'a, P> {
     }
 
     /// Creates the segment starting at `first`, holding only its header,
-    /// durably, and deletes the oldest of `segments` beyond the cap, keeping
-    /// every segment from the one holding the first entry of the oldest writer
-    /// still writing. The segment is published whole, so readers never see one
-    /// shorter than its header; a crash leaves only a temporary file, which is
-    /// swept. Fails if the segment already exists: only appenders holding the
-    /// appending lock create segments, and `init` creates the first one before
-    /// anyone appends.
+    /// durably and whole; a crash leaves only a temporary file, which is swept.
+    /// Past the cap, syncs the entries of crashed writers and removes their lock
+    /// files, then deletes the oldest of `segments`, keeping every segment from
+    /// the one holding the first entry of the oldest writer still writing. Fails
+    /// if the segment already exists or cannot be written, or if a writer's lock
+    /// file cannot be read or a crashed writer's entries cannot be synced.
     fn start_segment(&self, first: u64, segments: &[u64]) -> Result<Segment, StoreError> {
         let path = self.segment(first);
         let io_error = |source| StoreError::io(&path, source);
@@ -908,7 +907,7 @@ impl<'a, P: Platform> OpLog<'a, P> {
             .map_err(io_error)?;
         let mut excess = (segments.len() + 1).saturating_sub(Self::SEGMENTS);
         if excess > 0
-            && let Some(oldest) = self.oldest_writing(first - 1)?
+            && let Some(oldest) = self.settle_writers(first - 1)?
         {
             let holding = segments.partition_point(|&start| start <= oldest);
             excess = excess.min(holding.saturating_sub(1));

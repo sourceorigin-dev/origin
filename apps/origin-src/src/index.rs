@@ -150,9 +150,9 @@ impl Index {
     }
 
     /// Rebuilds the index, keeping the arrival order of `old`. The caller must
-    /// hold the index lock exclusively. Uses the last entry settled before the
-    /// scan of the store as the index's cursor, and keeps in memory only the
-    /// records of the entries still unsettled after it.
+    /// hold the index lock exclusively. Writes every record to disk except those
+    /// the unsettled entries wrote, which it keeps only in memory, with the last
+    /// settled entry as the index's cursor.
     fn rebuild_locked<P: Platform>(store: &Store<P>, old: &Self) -> Result<Rebuilt, StoreError> {
         let applied = store.oplog().settled()?;
         let order: HashMap<RecordId, usize> = old
