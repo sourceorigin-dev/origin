@@ -74,7 +74,9 @@ pub(super) fn revision_on_state(
         author: principal("user:alice"),
     }
     .encode();
-    store.write_all(&[acceptance, encoded.clone()]).unwrap();
+    store
+        .write_all(&[acceptance, encoded.clone()])
+        .expect("the objects are stored");
     encoded.id().into()
 }
 
@@ -119,9 +121,9 @@ pub(super) fn issue(store: &Store, statement: &Statement) -> StatementId {
 pub(super) fn promote(store: &Store, revision: RevisionId) -> Vec<(String, Option<StatementId>)> {
     let promoter = principal("node:queue");
     Annotations::open(store)
-        .unwrap()
+        .expect("the store opens")
         .promote(RecordId::Revision(revision), &promoter, |_| Ok(true))
-        .unwrap()
+        .expect("the promotion is checked")
         .into_iter()
         .map(|(_, statement)| {
             assert_eq!(statement.subject, RecordId::Revision(revision));
@@ -248,9 +250,9 @@ fn flags_each_divergence_once() {
     assert_eq!(about.len(), 1);
     assert_eq!(about[0].statement.kind, Kind::DIVERGENT);
     let heads = store
-        .try_attachment(about[0].statement.payload.unwrap())
-        .unwrap()
-        .unwrap();
+        .try_attachment(about[0].statement.payload.expect("the payload exists"))
+        .expect("the attachment parses")
+        .expect("the attachment is stored");
     let mut expected = [left, right];
     expected.sort();
     assert_eq!(

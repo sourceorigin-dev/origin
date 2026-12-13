@@ -58,7 +58,10 @@ impl Fixture {
             ],
         );
         repo.land(1);
-        let node = Node::new("queue".parse().unwrap(), NodeKey::from_bytes(&[7; 32]));
+        let node = Node::new(
+            "queue".parse().expect("the text parses"),
+            NodeKey::from_bytes(&[7; 32]),
+        );
         let service = OriginService::new(repo.store.clone(), node);
         Self { repo, service }
     }
@@ -68,22 +71,30 @@ impl Fixture {
     }
 
     fn state(&self, target: &TargetName) -> TreeId {
-        self.repo.store.base_snapshot(self.tip(target)).unwrap()
+        self.repo
+            .store
+            .base_snapshot(self.tip(target))
+            .expect("the base snapshot is stored")
     }
 
     /// Returns the objects of a snapshot of `files`, and its id, without
     /// writing them.
     fn objects(files: &[(&str, &str)]) -> (TreeId, Vec<EncodedObject>) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
         let scratch = Store::new(dir.path().join(".origin"), Native::default());
-        scratch.init().unwrap();
+        scratch.init().expect("the repository initializes");
         let blobs: Vec<_> = files
             .iter()
             .map(|(_, content)| EncodedObject::blob(content.as_bytes()))
             .collect();
-        scratch.write_all(&blobs).unwrap();
+        scratch.write_all(&blobs).expect("the objects are stored");
         let tree = build(&scratch, files);
-        (tree, scratch.read_all(&scratch.ids().unwrap()).unwrap())
+        (
+            tree,
+            scratch
+                .read_all(&scratch.ids().expect("the ids are listed"))
+                .expect("the records are read"),
+        )
     }
 
     /// A revision of `change` by `author`, with `snapshot` on `base`, and its
@@ -103,7 +114,7 @@ impl Fixture {
             deps: Vec::new(),
             snapshot,
             description: description.id().into(),
-            author: author.parse().unwrap(),
+            author: author.parse().expect("the text parses"),
         }
         .encode();
         (revision.id().into(), vec![description, revision])
@@ -126,14 +137,17 @@ impl Fixture {
     /// What `main` holds at `path`.
     fn at_main(&self, path: &str) -> Option<TreeEntry> {
         Snapshots::new(&self.repo.store)
-            .entry_at(self.state(&TargetName::MAIN), &RepoPath::new(path).unwrap())
-            .unwrap()
+            .entry_at(
+                self.state(&TargetName::MAIN),
+                &RepoPath::new(path).expect("the path is valid"),
+            )
+            .expect("the snapshot reads")
     }
 }
 
 fn caller(principal: &str) -> Caller {
     Caller::Principal {
-        principal: principal.parse().unwrap(),
+        principal: principal.parse().expect("the text parses"),
         scope: None,
     }
 }
@@ -149,14 +163,17 @@ fn forbidden(result: Result<impl std::fmt::Debug, ServiceError>) -> Forbidden {
 }
 
 fn path(path: &str) -> RepoPath {
-    RepoPath::new(path).unwrap()
+    RepoPath::new(path).expect("the path is valid")
 }
 
 #[test]
 fn records_never_carry_a_file_as_their_attachment() {
     let fixture = Fixture::new();
     let eve = caller("user:eve");
-    let secret = fixture.at_main("secrets/key").unwrap().id;
+    let secret = fixture
+        .at_main("secrets/key")
+        .expect("main has a revision")
+        .id;
 
     let base = fixture.tip(&TargetName::MAIN);
     let crafted = Revision {
@@ -166,10 +183,12 @@ fn records_never_carry_a_file_as_their_attachment() {
         deps: Vec::new(),
         snapshot: fixture.state(&TargetName::MAIN),
         description: AttachmentId::from(secret),
-        author: "user:eve".parse().unwrap(),
+        author: "user:eve".parse().expect("the text parses"),
     }
     .encode();
-    let error = fixture.put(&eve, vec![crafted.clone()]).unwrap_err();
+    let error = fixture
+        .put(&eve, vec![crafted.clone()])
+        .expect_err("the object is refused");
     assert!(
         matches!(
             error,
@@ -182,16 +201,18 @@ fn records_never_carry_a_file_as_their_attachment() {
     );
     let statement = Statement {
         subject: RecordId::Revision(fixture.repo.change_on_main(3, &[])),
-        kind: Kind::new("review").unwrap(),
+        kind: Kind::new("review").expect("the kind is valid"),
         verdict: None,
-        issuer: "user:eve".parse().unwrap(),
+        issuer: "user:eve".parse().expect("the text parses"),
         inputs: None,
         payload: Some(AttachmentId::from(secret)),
         supersedes: None,
         promoted_from: None,
     }
     .encode();
-    let error = fixture.put(&eve, vec![statement]).unwrap_err();
+    let error = fixture
+        .put(&eve, vec![statement])
+        .expect_err("the object is refused");
     assert!(
         matches!(
             error,
@@ -207,8 +228,11 @@ fn records_never_carry_a_file_as_their_attachment() {
         .repo
         .store
         .write_all(std::slice::from_ref(&crafted))
-        .unwrap();
-    let fetched = fixture.service.records(&eve, &[crafted.id()]).unwrap();
+        .expect("the objects are stored");
+    let fetched = fixture
+        .service
+        .records(&eve, &[crafted.id()])
+        .expect("the records are read");
     assert_eq!(fetched.pack.objects, [crafted]);
 }
 
@@ -218,20 +242,26 @@ fn pushes_cannot_place_unreadable_objects_where_they_read() {
     let eve = caller("user:eve");
     let base = fixture.tip(&TargetName::MAIN);
     let state = fixture.state(&TargetName::MAIN);
-    let secret = fixture.at_main("secrets/key").unwrap();
+    let secret = fixture.at_main("secrets/key").expect("main has a revision");
     let store = &fixture.repo.store;
 
     let mut src: Tree = store
-        .get(fixture.at_main("src").unwrap().subtree().unwrap())
-        .unwrap();
-    src.insert(EntryName::new("stolen").unwrap(), secret);
+        .get(
+            fixture
+                .at_main("src")
+                .expect("main has a revision")
+                .subtree()
+                .expect("the subtree is read"),
+        )
+        .expect("the record is stored");
+    src.insert(EntryName::new("stolen").expect("the name is valid"), secret);
     let src = src.encode();
-    let mut root: Tree = store.get(state).unwrap();
+    let mut root: Tree = store.get(state).expect("the record is stored");
     let entry = TreeEntry {
         kind: EntryKind::Tree,
         id: src.id(),
     };
-    root.insert(EntryName::new("src").unwrap(), entry);
+    root.insert(EntryName::new("src").expect("the name is valid"), entry);
     let root = root.encode();
     let (id, records) = Fixture::revision(2, "user:eve", base, Vec::new(), root.id().into());
     let mut objects = vec![src, root];
@@ -244,10 +274,16 @@ fn pushes_cannot_place_unreadable_objects_where_they_read() {
             path: path("src/stolen"),
         }
     );
-    assert!(!store.contains(id.into()).unwrap());
+    assert!(!store.contains(id.into()).expect("the store answers"));
 
     let request = FetchSnapshot {
-        of: RecordId::Snapshot(fixture.at_main("secrets").unwrap().subtree().unwrap()),
+        of: RecordId::Snapshot(
+            fixture
+                .at_main("secrets")
+                .expect("main has a revision")
+                .subtree()
+                .expect("the subtree is read"),
+        ),
         have: Vec::new(),
         paths: Vec::new(),
         skip: 0,
@@ -264,13 +300,13 @@ fn pushes_cannot_place_unreadable_objects_where_they_read() {
         let mut root: Tree = objects
             .iter()
             .find(|object| object.id() == tree.into())
-            .unwrap()
+            .expect("the entry is found")
             .decode_as()
-            .unwrap();
+            .expect("the bytes decode");
         for kept in ["secrets", "protected"] {
             root.insert(
-                EntryName::new(kept).unwrap(),
-                fixture.at_main(kept).unwrap(),
+                EntryName::new(kept).expect("the name is valid"),
+                fixture.at_main(kept).expect("main has a revision"),
             );
         }
         let root = root.encode();
@@ -279,7 +315,7 @@ fn pushes_cannot_place_unreadable_objects_where_they_read() {
     objects.extend(trees);
     let (_, records) = Fixture::revision(3, "user:eve", base, Vec::new(), tree);
     objects.extend(records);
-    fixture.put(&eve, objects).unwrap();
+    fixture.put(&eve, objects).expect("the object is stored");
 }
 
 #[test]
@@ -302,13 +338,19 @@ fn landings_never_change_what_the_submitter_cannot_write() {
     let (old_base, _) = (repo.revision(3, &[], first, &files), old_state);
     let landed = fixture
         .land(&eve, Proposal::Change(ChangeId::from_bytes([3; 16])))
-        .unwrap();
+        .expect("the landing runs");
     assert!(
         matches!(landed[..], [Landing::Landed { .. }]),
         "{old_base} {landed:?}"
     );
     let v2 = EncodedObject::blob(b"v2").id();
-    assert_eq!(fixture.at_main("protected/file").unwrap().id, v2);
+    assert_eq!(
+        fixture
+            .at_main("protected/file")
+            .expect("main has a revision")
+            .id,
+        v2
+    );
 
     files.retain(|(path, _)| *path != "protected/file");
     repo.revision(4, &[], fixture.tip(&TargetName::MAIN), &files);
@@ -319,23 +361,23 @@ fn landings_never_change_what_the_submitter_cannot_write() {
     );
     assert!(fixture.at_main("protected/file").is_some());
 
-    let side = TargetName::new("side").unwrap();
+    let side = TargetName::new("side").expect("the name is valid");
     repo.queue()
         .create_target(&side, &TargetName::MAIN)
-        .unwrap();
+        .expect("the target is created");
     repo.queue()
         .land_change(
             &mut repo.annotations(),
             ChangeId::from_bytes([4; 16]),
             &side,
         )
-        .unwrap();
+        .expect("the landing runs");
     let from_side = Proposal::Target(side);
     assert_eq!(
         forbidden(fixture.land(&eve, from_side.clone())),
         Forbidden::Write(path("protected/file"))
     );
-    let landed = fixture.land(&ada, from_side).unwrap();
+    let landed = fixture.land(&ada, from_side).expect("the landing runs");
     assert!(matches!(landed[..], [Landing::Landed { .. }]), "{landed:?}");
     assert!(fixture.at_main("protected/file").is_none());
 }
@@ -371,11 +413,22 @@ fn converging_cannot_smuggle_others_changes() {
     let merged = repo
         .store
         .merge(
-            Some(repo.store.get(first).unwrap().snapshot),
-            repo.store.get(eve_head).unwrap().snapshot,
-            repo.store.get(ada_head).unwrap().snapshot,
+            Some(
+                repo.store
+                    .get(first)
+                    .expect("the record is stored")
+                    .snapshot,
+            ),
+            repo.store
+                .get(eve_head)
+                .expect("the record is stored")
+                .snapshot,
+            repo.store
+                .get(ada_head)
+                .expect("the record is stored")
+                .snapshot,
         )
-        .unwrap();
+        .expect("the trees merge");
     let (id, records) =
         Fixture::revision(5, "user:eve", base, vec![ada_head, eve_head], merged.tree);
     let mut objects = merged.trees.clone();
@@ -385,8 +438,12 @@ fn converging_cannot_smuggle_others_changes() {
         Forbidden::Write(path("protected/file"))
     );
 
-    repo.store.write_all(&merged.trees).unwrap();
-    repo.store.write_all(&records).unwrap();
+    repo.store
+        .write_all(&merged.trees)
+        .expect("the objects are stored");
+    repo.store
+        .write_all(&records)
+        .expect("the objects are stored");
     assert_eq!(
         repo.annotations()
             .index()
@@ -436,27 +493,30 @@ fn successors_have_their_predecessors_effect_where_their_writer_cannot_write() {
     );
 
     let edits = [("README.md", "ada"), ("src/lib.rs", "fn eve() {}")];
-    let taken = succeed(vec![adas], base, &main_with(&edits)).unwrap();
+    let taken = succeed(vec![adas], base, &main_with(&edits)).expect("the rebase runs");
 
     repo.change_on_main(31, &[("protected/file", "newer")]);
     repo.land(31);
     let tip = fixture.tip(&TargetName::MAIN);
     let rebased = [&edits[..], &[("protected/file", "newer")]].concat();
-    let rebased = succeed(vec![taken], tip, &main_with(&rebased)).unwrap();
+    let rebased = succeed(vec![taken], tip, &main_with(&rebased)).expect("the rebase runs");
 
     let edits = [("README.md", "ada"), ("src/lib.rs", "fn other() {}")];
-    let other = succeed(vec![taken], base, &main_with(&edits)).unwrap();
+    let other = succeed(vec![taken], base, &main_with(&edits)).expect("the rebase runs");
     let edits = [("README.md", "ada"), ("src/lib.rs", "fn both() {}")];
-    succeed(vec![rebased, other], base, &main_with(&edits)).unwrap();
+    succeed(vec![rebased, other], base, &main_with(&edits)).expect("the rebase runs");
     let landed = fixture
         .land(
             &caller("user:ada"),
             Proposal::Change(ChangeId::from_bytes([30; 16])),
         )
-        .unwrap();
+        .expect("the landing runs");
     assert!(matches!(landed[..], [Landing::Landed { .. }]), "{landed:?}");
     assert_eq!(
-        fixture.at_main("README.md").unwrap().id,
+        fixture
+            .at_main("README.md")
+            .expect("main has a revision")
+            .id,
         EncodedObject::blob(b"ada").id()
     );
 }
@@ -472,7 +532,7 @@ fn no_base_makes_a_successor_drop_its_predecessors_effect() {
     let state = fixture.state(&TargetName::MAIN);
     let edits = [("README.md", "ada"), ("src/lib.rs", "fn ada() {}")];
     let adas = repo.revision(40, &[], base, &main_with(&edits));
-    let snapshot = repo.store.get(adas).unwrap().snapshot;
+    let snapshot = repo.store.get(adas).expect("the record is stored").snapshot;
     let succeed = |base, predecessors| {
         let (id, records) = Fixture::revision(40, "user:eve", base, predecessors, snapshot);
         fixture.put(&reader, records).map(|()| id)
@@ -484,7 +544,7 @@ fn no_base_makes_a_successor_drop_its_predecessors_effect() {
     );
     let (on_adas, records) =
         Fixture::revision(41, "user:eve", Base::Revision(adas), Vec::new(), snapshot);
-    fixture.put(&reader, records).unwrap();
+    fixture.put(&reader, records).expect("the object is stored");
     assert_eq!(
         forbidden(succeed(Base::Revision(on_adas), vec![adas])),
         Forbidden::Below(ChangeId::from_bytes([41; 16]))
@@ -497,7 +557,7 @@ fn no_base_makes_a_successor_drop_its_predecessors_effect() {
         Forbidden::Write(path("README.md"))
     );
 
-    let taken = succeed(base, vec![adas]).unwrap();
+    let taken = succeed(base, vec![adas]).expect("the rebase runs");
     let (_, records) = Fixture::revision(40, "user:eve", base, vec![taken], state);
     assert_eq!(
         forbidden(fixture.put(&reader, records)),
@@ -514,7 +574,7 @@ fn changes_keep_their_history() {
     let state = fixture.state(&TargetName::MAIN);
     let change = ChangeId::from_bytes([43; 16]);
     let adas = repo.revision(43, &[], base, &main_with(&[("README.md", "ada")]));
-    let snapshot = repo.store.get(adas).unwrap().snapshot;
+    let snapshot = repo.store.get(adas).expect("the record is stored").snapshot;
 
     let (_, records) = Fixture::revision(43, "user:eve", base, Vec::new(), state);
     assert_eq!(
@@ -522,7 +582,7 @@ fn changes_keep_their_history() {
         Forbidden::History(change)
     );
     let (eves, records) = Fixture::revision(44, "user:eve", base, Vec::new(), state);
-    fixture.put(&reader, records).unwrap();
+    fixture.put(&reader, records).expect("the object is stored");
     let (_, records) = Fixture::revision(43, "user:eve", base, vec![adas, eves], snapshot);
     assert_eq!(
         forbidden(fixture.put(&reader, records)),
@@ -536,7 +596,9 @@ fn changes_keep_their_history() {
     );
 
     let abandon = statement(RecordId::Revision(adas), "core.abandon", "user:ada").encode();
-    fixture.put(&caller("user:ada"), vec![abandon]).unwrap();
+    fixture
+        .put(&caller("user:ada"), vec![abandon])
+        .expect("the object is stored");
     let landed = fixture.land(&caller("user:ada"), Proposal::Change(change));
     assert!(
         matches!(
@@ -554,10 +616,10 @@ fn successors_resolve_no_conflict_their_writer_cannot_write() {
     let base = fixture.tip(&TargetName::MAIN);
     let marked = main_with(&[("README.md", "<<<<<<< ours")]);
     let adas = repo.revision(46, &[], base, &marked);
-    let snapshot = repo.store.get(adas).unwrap().snapshot;
+    let snapshot = repo.store.get(adas).expect("the record is stored").snapshot;
     let readme = Snapshots::new(&repo.store)
         .entry_at(snapshot, &path("README.md"))
-        .unwrap();
+        .expect("the snapshot reads");
     let conflicts = Conflicts::new(vec![crate::conflict::Conflicted {
         path: path("README.md"),
         written: readme.map(|entry| entry.id),
@@ -565,13 +627,15 @@ fn successors_resolve_no_conflict_their_writer_cannot_write() {
     let listing = |subject, issuer: &str, supersedes| {
         let (payload, statement) = conflicts.statement(
             RecordId::Revision(subject),
-            issuer.parse().unwrap(),
+            issuer.parse().expect("the text parses"),
             supersedes,
         );
         (payload, statement.encode())
     };
     let (payload, adas_listing) = listing(adas, "user:ada", None);
-    repo.store.write_all(&[payload, adas_listing]).unwrap();
+    repo.store
+        .write_all(&[payload, adas_listing])
+        .expect("the objects are stored");
 
     let (taken, records) = Fixture::revision(46, "user:eve", base, vec![adas], snapshot);
     assert_eq!(
@@ -582,11 +646,11 @@ fn successors_resolve_no_conflict_their_writer_cannot_write() {
     let kept_id = StatementId::from(kept.id());
     fixture
         .put(&eve, [vec![payload, kept], records].concat())
-        .unwrap();
+        .expect("the object is stored");
 
     let (payload, empty) = Conflicts::default().statement(
         RecordId::Revision(taken),
-        "user:eve".parse().unwrap(),
+        "user:eve".parse().expect("the text parses"),
         Some(kept_id),
     );
     assert_eq!(
@@ -625,15 +689,18 @@ fn revisions_add_no_conflict_their_writer_cannot_write() {
     let (tree, mut objects) = Fixture::objects(&main_with(&[("src/lib.rs", "fn eve() {}")]));
     let (eves, records) = Fixture::revision(47, "user:eve", base, Vec::new(), tree);
     objects.extend(records);
-    fixture.put(&eve, objects).unwrap();
+    fixture.put(&eve, objects).expect("the object is stored");
     let listing = |subject, issuer: &str| {
         let readme = fixture.at_main("README.md").map(|entry| entry.id);
         let conflicts = Conflicts::new(vec![crate::conflict::Conflicted {
             path: path("README.md"),
             written: readme,
         }]);
-        let (payload, statement) =
-            conflicts.statement(RecordId::Revision(subject), issuer.parse().unwrap(), None);
+        let (payload, statement) = conflicts.statement(
+            RecordId::Revision(subject),
+            issuer.parse().expect("the text parses"),
+            None,
+        );
         vec![payload, statement.encode()]
     };
     let (mallorys, mut records) = Fixture::revision(47, "user:mallory", base, vec![eves], tree);
@@ -648,29 +715,39 @@ fn revisions_add_no_conflict_their_writer_cannot_write() {
         forbidden(fixture.put(&eve, records)),
         Forbidden::Conflict(path("README.md"))
     );
-    let landed = fixture.land(&eve, Proposal::Change(change)).unwrap();
+    let landed = fixture
+        .land(&eve, Proposal::Change(change))
+        .expect("the landing runs");
     assert!(matches!(landed[..], [Landing::Landed { .. }]), "{landed:?}");
 
     let marked = main_with(&[("README.md", "<<<<<<< ours")]);
     let adas = fixture.repo.revision(49, &[], base, &marked);
-    let snapshot = fixture.repo.store.get(adas).unwrap().snapshot;
+    let snapshot = fixture
+        .repo
+        .store
+        .get(adas)
+        .expect("the record is stored")
+        .snapshot;
     let readme = Snapshots::new(&fixture.repo.store)
         .entry_at(snapshot, &path("README.md"))
-        .unwrap();
+        .expect("the snapshot reads");
     let conflicts = Conflicts::new(vec![crate::conflict::Conflicted {
         path: path("README.md"),
         written: readme.map(|entry| entry.id),
     }]);
     let carry = |subject, issuer: &str| {
-        let (payload, statement) =
-            conflicts.statement(RecordId::Revision(subject), issuer.parse().unwrap(), None);
+        let (payload, statement) = conflicts.statement(
+            RecordId::Revision(subject),
+            issuer.parse().expect("the text parses"),
+            None,
+        );
         vec![payload, statement.encode()]
     };
     fixture
         .repo
         .store
         .write_all(&carry(adas, "user:ada"))
-        .unwrap();
+        .expect("the objects are stored");
     let on_adas = Base::Revision(adas);
     let (root, records) = Fixture::revision(50, "user:eve", on_adas, Vec::new(), snapshot);
     assert_eq!(
@@ -679,7 +756,7 @@ fn revisions_add_no_conflict_their_writer_cannot_write() {
     );
     fixture
         .put(&eve, [records, carry(root, "user:eve")].concat())
-        .unwrap();
+        .expect("the object is stored");
 }
 
 /// A `core.conflict` by `issuer` about `subject`, superseding
@@ -698,12 +775,12 @@ fn listing(
         path: path(at),
         written: snapshots
             .entry_at(snapshot, &path(at))
-            .unwrap()
+            .expect("the snapshot reads")
             .map(|entry| entry.id),
     });
     let (payload, statement) = Conflicts::new(conflicted.collect()).statement(
         RecordId::Revision(subject),
-        issuer.parse().unwrap(),
+        issuer.parse().expect("the text parses"),
         supersedes,
     );
     let statement = statement.encode();
@@ -718,11 +795,17 @@ fn superseding_another_issuers_listing_reads_nothing_of_it() {
     let marked = main_with(&[("secrets/key", "<<<<<<< ours")]);
     let first = repo.revision(52, &[], base, &marked);
     let second = repo.revision(52, &[first], base, &marked);
-    let snapshot = repo.store.get(first).unwrap().snapshot;
+    let snapshot = repo
+        .store
+        .get(first)
+        .expect("the record is stored")
+        .snapshot;
     let at = ["secrets/key"];
     let (_, firsts) = listing(&repo.store, snapshot, &at, (first, "user:ada"), None);
     let (seconds, records) = listing(&repo.store, snapshot, &at, (second, "user:ada"), None);
-    repo.store.write_all(&[firsts, records].concat()).unwrap();
+    repo.store
+        .write_all(&[firsts, records].concat())
+        .expect("the objects are stored");
 
     let visible = repo.change_on_main(53, &[("src/lib.rs", "fn b() {}")]);
     let review = Statement {
@@ -731,7 +814,7 @@ fn superseding_another_issuers_listing_reads_nothing_of_it() {
     };
     fixture
         .put(&caller("user:eve"), vec![review.encode()])
-        .unwrap();
+        .expect("the object is stored");
 }
 
 #[test]
@@ -740,10 +823,12 @@ fn narrowed_tokens_keep_their_bearers_listings() {
     let repo = &fixture.repo;
     let base = fixture.tip(&TargetName::MAIN);
     let adas = repo.revision(54, &[], base, &main_with(&[("README.md", "<<<<<<< ours")]));
-    let snapshot = repo.store.get(adas).unwrap().snapshot;
+    let snapshot = repo.store.get(adas).expect("the record is stored").snapshot;
     let readme = ["README.md"];
     let (listed, records) = listing(&repo.store, snapshot, &readme, (adas, "user:ada"), None);
-    repo.store.write_all(&records).unwrap();
+    repo.store
+        .write_all(&records)
+        .expect("the objects are stored");
 
     let narrowed = scoped("user:ada", &["read /", "write src"], in_a_week());
     let (_, empty) = listing(&repo.store, snapshot, &[], (adas, "user:ada"), Some(listed));
@@ -759,13 +844,13 @@ fn listings_put_again_change_nothing() {
     let repo = &fixture.repo;
     let base = fixture.tip(&TargetName::MAIN);
     let adas = repo.revision(55, &[], base, &main_with(&[("README.md", "<<<<<<< ours")]));
-    let snapshot = repo.store.get(adas).unwrap().snapshot;
+    let snapshot = repo.store.get(adas).expect("the record is stored").snapshot;
     let readme = ["README.md"];
     let (listed, old) = listing(&repo.store, snapshot, &readme, (adas, "user:ada"), None);
     let (_, resolved) = listing(&repo.store, snapshot, &[], (adas, "user:ada"), Some(listed));
     repo.store
         .write_all(&[old.clone(), resolved].concat())
-        .unwrap();
+        .expect("the objects are stored");
 
     let eve = caller("user:eve");
     let (taken, records) = Fixture::revision(55, "user:eve", base, vec![adas], snapshot);
@@ -775,7 +860,9 @@ fn listings_put_again_change_nothing() {
         forbidden(fixture.put(&eve, carrying)),
         Forbidden::Conflict(path("README.md"))
     );
-    fixture.put(&eve, [old, records].concat()).unwrap();
+    fixture
+        .put(&eve, [old, records].concat())
+        .expect("the object is stored");
 }
 
 #[test]
@@ -784,7 +871,7 @@ fn rebases_keep_the_conflicts_they_carry() {
     let repo = &fixture.repo;
     let base = fixture.tip(&TargetName::MAIN);
     let adas = repo.revision(56, &[], base, &main_with(&[("src/lib.rs", "fn ada() {}")]));
-    let snapshot = repo.store.get(adas).unwrap().snapshot;
+    let snapshot = repo.store.get(adas).expect("the record is stored").snapshot;
     let (_, records) = listing(
         &repo.store,
         snapshot,
@@ -792,7 +879,9 @@ fn rebases_keep_the_conflicts_they_carry() {
         (adas, "user:ada"),
         None,
     );
-    repo.store.write_all(&records).unwrap();
+    repo.store
+        .write_all(&records)
+        .expect("the objects are stored");
 
     repo.change_on_main(57, &[("README.md", "newer")]);
     repo.land(57);
@@ -816,14 +905,20 @@ fn concurrent_roots_never_make_a_change_diverge() {
     let (tree, mut second) = Fixture::objects(&main_with(&[("README.md", "ada")]));
     second.extend(Fixture::revision(58, "user:ada", base, Vec::new(), tree).1);
 
-    let publishing = fixture.repo.store.lock_pushes().unwrap();
+    let publishing = fixture
+        .repo
+        .store
+        .lock_pushes()
+        .expect("the push lock is taken");
     let fixture = &fixture;
     let pushed: Vec<_> = std::thread::scope(|scope| {
         let push = |objects| scope.spawn(move || fixture.put(ada, objects));
         let pushes = [first, second].map(push);
         std::thread::sleep(std::time::Duration::from_millis(100));
         drop(publishing);
-        pushes.map(|push| push.join().unwrap()).into()
+        pushes
+            .map(|push| push.join().expect("the task finishes"))
+            .into()
     });
     let refused: Vec<_> = pushed.into_iter().filter_map(Result::err).collect();
     let [refused] = &refused[..] else {
@@ -853,7 +948,9 @@ fn only_those_who_see_a_revision_succeed_it() {
         "{put:?}"
     );
     let change = Proposal::Change(ChangeId::from_bytes([30; 16]));
-    let landed = fixture.land(&caller("user:ada"), change).unwrap();
+    let landed = fixture
+        .land(&caller("user:ada"), change)
+        .expect("the landing runs");
     assert!(matches!(landed[..], [Landing::Landed { .. }]), "{landed:?}");
 }
 
@@ -863,22 +960,28 @@ fn tokens_narrowed_out_of_admin_abandon_nothing() {
     let base = fixture.tip(&TargetName::MAIN);
     let state = fixture.state(&TargetName::MAIN);
     let (eves, records) = Fixture::revision(31, "user:eve", base, Vec::new(), state);
-    fixture.put(&caller("user:eve"), records).unwrap();
+    fixture
+        .put(&caller("user:eve"), records)
+        .expect("the object is stored");
     let abandon = statement(RecordId::Revision(eves), "core.abandon", "user:ada").encode();
     let reader = scoped("user:ada", &["read /"], in_a_week());
-    let refused = fixture.put(&reader, vec![abandon.clone()]).unwrap_err();
+    let refused = fixture
+        .put(&reader, vec![abandon.clone()])
+        .expect_err("the object is refused");
     assert_eq!(refused.code(), origin_shared::api::ErrorCode::Forbidden);
     let admin = scoped("user:ada", &["admin", "read /"], in_a_week());
-    fixture.put(&admin, vec![abandon]).unwrap();
+    fixture
+        .put(&admin, vec![abandon])
+        .expect("the object is stored");
 }
 
 /// A statement of `kind` by `issuer` about `subject`.
 fn statement(subject: RecordId, kind: &str, issuer: &str) -> Statement {
     Statement {
         subject,
-        kind: Kind::new(kind).unwrap(),
+        kind: Kind::new(kind).expect("the kind is valid"),
         verdict: None,
-        issuer: issuer.parse().unwrap(),
+        issuer: issuer.parse().expect("the text parses"),
         inputs: None,
         payload: None,
         supersedes: None,
@@ -906,9 +1009,12 @@ fn readme_result(subject: RecordId, kind: &str) -> Statement {
 /// expires at `expires`.
 fn scoped(principal: &str, scope: &[&str], expires: u64) -> Caller {
     Caller::Principal {
-        principal: principal.parse().unwrap(),
+        principal: principal.parse().expect("the text parses"),
         scope: Some(Scope {
-            capabilities: scope.iter().map(|c| c.parse().unwrap()).collect(),
+            capabilities: scope
+                .iter()
+                .map(|c| c.parse().expect("the text parses"))
+                .collect(),
             expires,
         }),
     }
@@ -917,7 +1023,7 @@ fn scoped(principal: &str, scope: &[&str], expires: u64) -> Caller {
 /// A week from now, in seconds since the Unix epoch.
 fn in_a_week() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    (now.unwrap() + OriginService::MAX_TOKEN_TTL).as_secs()
+    (now.expect("the clock is past the epoch") + OriginService::MAX_TOKEN_TTL).as_secs()
 }
 
 #[test]
@@ -932,11 +1038,11 @@ fn statements_are_attributed_to_their_issuer() {
     ));
     fixture
         .put(&eve, vec![statement("user:eve", "review")])
-        .unwrap();
+        .expect("the object is stored");
     let scoped = scoped("user:eve", &["annotate ci.*"], in_a_week());
     assert_eq!(
         forbidden(fixture.put(&scoped, vec![statement("user:eve", "lint")])),
-        Forbidden::Annotate(Kind::new("lint").unwrap())
+        Forbidden::Annotate(Kind::new("lint").expect("the kind is valid"))
     );
     assert_eq!(
         forbidden(fixture.put(&Caller::Anonymous, vec![statement("user:eve", "x")])),
@@ -964,14 +1070,14 @@ fn statements_are_about_what_their_issuer_sees_and_annotates() {
     let (of_hidden, of_visible) = (result(hidden), result(visible));
     repo.store
         .write_all(&[of_hidden.clone(), of_visible.clone()])
-        .unwrap();
+        .expect("the objects are stored");
     let mine = RecordId::Revision(repo.change_on_main(4, &[("src/lib.rs", "fn c() {}")]));
     let promotion = |original: &EncodedObject| {
         Statement {
             subject: mine,
-            issuer: "user:eve".parse().unwrap(),
+            issuer: "user:eve".parse().expect("the text parses"),
             promoted_from: Some(original.id().into()),
-            ..original.decode_as().unwrap()
+            ..original.decode_as().expect("the bytes decode")
         }
         .encode()
     };
@@ -979,13 +1085,15 @@ fn statements_are_about_what_their_issuer_sees_and_annotates() {
     let reviewer = scoped("user:eve", &["annotate review"], in_a_week());
     assert_eq!(
         forbidden(fixture.put(&reviewer, vec![promotion(&of_visible)])),
-        Forbidden::Annotate(Kind::new("ci.test").unwrap())
+        Forbidden::Annotate(Kind::new("ci.test").expect("the kind is valid"))
     );
     assert_eq!(
         unseen(fixture.put(&eve, vec![promotion(&of_hidden)])),
         RecordId::Statement(of_hidden.id().into())
     );
-    fixture.put(&eve, vec![promotion(&of_visible)]).unwrap();
+    fixture
+        .put(&eve, vec![promotion(&of_visible)])
+        .expect("the object is stored");
 
     let review = |result: &EncodedObject| {
         let subject = RecordId::Statement(result.id().into());
@@ -995,7 +1103,9 @@ fn statements_are_about_what_their_issuer_sees_and_annotates() {
         unseen(fixture.put(&eve, vec![review(&of_hidden)])),
         RecordId::Statement(of_hidden.id().into())
     );
-    fixture.put(&eve, vec![review(&of_visible)]).unwrap();
+    fixture
+        .put(&eve, vec![review(&of_visible)])
+        .expect("the object is stored");
 }
 
 #[test]
@@ -1009,8 +1119,15 @@ fn promoting_copies_nothing_the_caller_cannot_see() {
         payload: Some(payload.id().into()),
         ..readme_result(hidden, "review")
     };
-    repo.store.write_all(&[payload, review.encode()]).unwrap();
-    let promote = |who: &str| fixture.service.promote(&caller(who), visible).unwrap();
+    repo.store
+        .write_all(&[payload, review.encode()])
+        .expect("the objects are stored");
+    let promote = |who: &str| {
+        fixture
+            .service
+            .promote(&caller(who), visible)
+            .expect("the promotion is checked")
+    };
     assert_eq!(promote("user:eve").len(), 0);
     let [promoted] = &promote("user:ada")[..] else {
         panic!("ada sees the review")
@@ -1034,15 +1151,15 @@ fn promoting_copies_nothing_the_caller_cannot_see() {
         Vec::new(),
         fixture.state(&main),
     );
-    let mut revision: Revision = records[1].decode_as().unwrap();
-    revision.description = review.payload.unwrap();
+    let mut revision: Revision = records[1].decode_as().expect("the bytes decode");
+    revision.description = review.payload.expect("the payload exists");
     assert!(matches!(
         forbidden(fixture.put(&eve, vec![revision.encode()])),
         Forbidden::UnsuppliedAttachment { .. }
     ));
     let promotion = Statement {
         subject: visible,
-        issuer: "user:eve".parse().unwrap(),
+        issuer: "user:eve".parse().expect("the text parses"),
         promoted_from: Some(review.encode().id().into()),
         ..review.clone()
     };
@@ -1068,7 +1185,9 @@ fn reserved_kinds_come_from_their_authors_whatever_the_caller_annotates() {
     );
     let abandon = |subject| statement(subject, "core.abandon", "user:eve").encode();
     let eve = caller("user:eve");
-    let error = fixture.put(&eve, vec![abandon(theirs)]).unwrap_err();
+    let error = fixture
+        .put(&eve, vec![abandon(theirs)])
+        .expect_err("the object is refused");
     assert!(
         matches!(&error, ServiceError::Statement { source, .. }
             if matches!(**source, crate::annotations::AnnotateError::Reserved { .. })),
@@ -1077,7 +1196,7 @@ fn reserved_kinds_come_from_their_authors_whatever_the_caller_annotates() {
     assert_eq!(error.code(), origin_shared::api::ErrorCode::Forbidden);
     let mut batch = records;
     batch.push(abandon(RecordId::Revision(mine)));
-    fixture.put(&eve, batch).unwrap();
+    fixture.put(&eve, batch).expect("the object is stored");
 }
 
 #[test]
@@ -1100,7 +1219,9 @@ fn batches_hold_stacks_and_statements_about_them() {
         Fixture::revision(3, "user:eve", Base::Revision(lower), Vec::new(), upper_tree);
     objects.extend(records);
     objects.push(statement(RecordId::Revision(upper), "review", "user:eve").encode());
-    fixture.put(&caller("user:eve"), objects).unwrap();
+    fixture
+        .put(&caller("user:eve"), objects)
+        .expect("the object is stored");
 }
 
 #[test]
@@ -1109,13 +1230,19 @@ fn callers_who_read_nothing_see_nothing() {
     let revision = fixture.repo.change_on_main(2, &[]);
     let blind = scoped("user:eve", &["annotate review"], in_a_week());
     let service = &fixture.service;
-    assert!(!service.sees_repository(&blind).unwrap());
-    let records = service.records(&blind, &[revision.into()]).unwrap();
+    assert!(
+        !service
+            .sees_repository(&blind)
+            .expect("the caller is checked")
+    );
+    let records = service
+        .records(&blind, &[revision.into()])
+        .expect("the records are read");
     assert!(
         records.pack.objects.is_empty(),
         "not even a revision changing nothing"
     );
-    assert_eq!(service.targets(&blind).unwrap(), []);
+    assert_eq!(service.targets(&blind).expect("the targets are listed"), []);
     let log = origin_shared::api::LogQuery {
         target: TargetName::MAIN,
         since: 0,
@@ -1125,7 +1252,13 @@ fn callers_who_read_nothing_see_nothing() {
         service.log(&blind, &log),
         Err(ServiceError::UnknownTarget(_))
     ));
-    assert_eq!(service.log(&caller("user:eve"), &log).unwrap().len(), 2);
+    assert_eq!(
+        service
+            .log(&caller("user:eve"), &log)
+            .expect("the log is read")
+            .len(),
+        2
+    );
 }
 
 #[test]
@@ -1134,14 +1267,17 @@ fn tokens_issued_from_a_token_expire_with_it() {
     let expires = in_a_week() - 6 * 24 * 3600;
     let parent = scoped("user:eve", &["annotate review", "land *"], expires);
     let request = origin_shared::api::TokenRequest {
-        scope: vec!["annotate review".parse().unwrap()],
+        scope: vec!["annotate review".parse().expect("the text parses")],
         ttl: origin_shared::Period::from_secs(OriginService::MAX_TOKEN_TTL.as_secs()),
     };
-    let issued = fixture.service.issue_token(&parent, &request).unwrap();
+    let issued = fixture
+        .service
+        .issue_token(&parent, &request)
+        .expect("the token is issued");
     assert_eq!(issued.expires, expires);
     let issued = fixture
         .service
         .issue_token(&caller("user:eve"), &request)
-        .unwrap();
+        .expect("the token is issued");
     assert!(issued.expires > expires, "a static token's last a week");
 }

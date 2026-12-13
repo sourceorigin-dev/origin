@@ -56,9 +56,21 @@ fn appending_several_acceptances_creates_the_target() {
             acceptance: first.encode().id().into(),
         }),
     );
-    store.append_all(&main, &[first, second], &[]).unwrap();
-    assert_eq!(store.targets().unwrap(), [TargetName::MAIN]);
-    assert_eq!(store.head(&main).unwrap().unwrap().seq, 1);
+    store
+        .append_all(&main, &[first, second], &[])
+        .expect("the records are appended");
+    assert_eq!(
+        store.targets().expect("the targets are listed"),
+        [TargetName::MAIN]
+    );
+    assert_eq!(
+        store
+            .head(&main)
+            .expect("the head is read")
+            .expect("the target has a head")
+            .seq,
+        1
+    );
 }
 
 #[test]
@@ -88,13 +100,33 @@ fn appends_form_a_chain() {
             Some(id)
         );
     }
-    assert_eq!(store.acceptance_at(main.id(), 3).unwrap(), None);
-    assert_eq!(store.log_since(&main, 1, None).unwrap(), ids[1..]);
-    assert_eq!(store.log_since(&main, 0, Some(2)).unwrap(), ids[..2]);
-    assert_eq!(store.log_since(&main, 1, Some(9)).unwrap(), ids[1..]);
-    assert_eq!(store.log_since(&main, 0, Some(0)).unwrap(), []);
-    assert_eq!(store.log_since(&main, 3, None).unwrap(), []);
-    let last = store.get(ids[2]).unwrap();
+    assert_eq!(
+        store
+            .acceptance_at(main.id(), 3)
+            .expect("the acceptance is read"),
+        None
+    );
+    assert_eq!(
+        store.log_since(&main, 1, None).expect("the log is read"),
+        ids[1..]
+    );
+    assert_eq!(
+        store.log_since(&main, 0, Some(2)).expect("the log is read"),
+        ids[..2]
+    );
+    assert_eq!(
+        store.log_since(&main, 1, Some(9)).expect("the log is read"),
+        ids[1..]
+    );
+    assert_eq!(
+        store.log_since(&main, 0, Some(0)).expect("the log is read"),
+        []
+    );
+    assert_eq!(
+        store.log_since(&main, 3, None).expect("the log is read"),
+        []
+    );
+    let last = store.get(ids[2]).expect("the record is stored");
     assert_eq!(last.body().prev, Some(ids[1]));
     last.verify(&key().public())
         .expect("`verify(&key().public())` succeeds");
@@ -106,18 +138,36 @@ fn fetched_chains_start_at_the_first_acceptance_fetched() {
     let (_remote_dir, remote) = store();
     let main = TargetName::MAIN;
     let ids = land(&remote, &main, 4);
-    let fetched = |seq: usize| remote.get(ids[seq]).unwrap();
+    let fetched = |seq: usize| remote.get(ids[seq]).expect("the acceptance is stored");
     let (_dir, store) = store();
-    let error = store.append_all(&main, &[fetched(2)], &[]).unwrap_err();
+    let error = store
+        .append_all(&main, &[fetched(2)], &[])
+        .expect_err("a chain appended to starts at seq 0");
     assert!(matches!(error, StoreError::Conflict { .. }), "{error}");
 
-    store.append_fetched(&main, &[fetched(2)]).unwrap();
-    store.append_all(&main, &[fetched(3)], &[]).unwrap();
-    assert_eq!(store.held(main.id()).unwrap(), Some(2..=3));
-    assert_eq!(store.log(&main).unwrap(), ids[2..]);
-    assert_eq!(store.log_since(&main, 0, Some(1)).unwrap(), ids[2..3]);
-    assert_eq!(store.acceptance_at(main.id(), 1).unwrap(), None);
-    assert_eq!(store.acceptance_at(main.id(), 2).unwrap(), Some(ids[2]));
+    store
+        .append_fetched(&main, &[fetched(2)])
+        .expect("a fetched chain starts anywhere");
+    store
+        .append_all(&main, &[fetched(3)], &[])
+        .expect("the next acceptance follows");
+    assert_eq!(
+        store.held(main.id()).expect("the held range is read"),
+        Some(2..=3)
+    );
+    assert_eq!(store.log(&main).expect("the log is read"), ids[2..]);
+    assert_eq!(
+        store.log_since(&main, 0, Some(1)).expect("the log is read"),
+        ids[2..3]
+    );
+    assert_eq!(
+        store.acceptance_at(main.id(), 1).expect("the log is read"),
+        None
+    );
+    assert_eq!(
+        store.acceptance_at(main.id(), 2).expect("the log is read"),
+        Some(ids[2])
+    );
 }
 
 #[test]
@@ -266,32 +316,34 @@ fn repairs_advance_the_target_to_every_acceptance_left_unpublished() {
     let (_dir, store) = store();
     let main = TargetName::MAIN;
     let ids = land(&store, &main, 1);
-    let before = store.oplog().last_seq().unwrap();
+    let before = store.oplog().last_seq().expect("the sequence is read");
     let files = store.target_files(main.id());
     let mut log = fs::OpenOptions::new()
         .append(true)
         .open(files.log())
-        .unwrap();
+        .expect("the store opens");
     let mut head = Head {
         seq: 0,
         acceptance: ids[0],
     };
     for _ in 0..3 {
         let next = acceptance(&main, Some(head)).encode();
-        store.write_all(slice::from_ref(&next)).unwrap();
+        store
+            .write_all(slice::from_ref(&next))
+            .expect("the objects are stored");
         head = Head {
             seq: head.seq + 1,
             acceptance: next.id().into(),
         };
-        writeln!(log, "{}", head.acceptance).unwrap();
+        writeln!(log, "{}", head.acceptance).expect("the log is written");
     }
 
-    let stale = acceptance(&main, store.head(&main).unwrap());
+    let stale = acceptance(&main, store.head(&main).expect("the head is read"));
     assert!(store.append(&main, &stale).is_err(), "repaired first");
     let advanced: Vec<_> = store
         .oplog()
         .after(before)
-        .unwrap()
+        .expect("the events are read")
         .entries
         .into_iter()
         .filter_map(|entry| match entry.effect {
@@ -300,7 +352,7 @@ fn repairs_advance_the_target_to_every_acceptance_left_unpublished() {
         })
         .collect();
     assert_eq!(advanced, [1, 2, 3], "one event per acceptance");
-    assert_eq!(store.head(&main).unwrap(), Some(head));
+    assert_eq!(store.head(&main).expect("the head is read"), Some(head));
 }
 
 #[test]
@@ -348,20 +400,25 @@ fn repairs_sync_the_log_before_publishing_it() {
 
 #[test]
 fn targets_are_named_before_their_first_head() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
     let store = Store::new(dir.path().join(".origin"), Recorder::default());
-    store.init().unwrap();
+    store.init().expect("the repository initializes");
     let main = TargetName::MAIN;
     store.platform.0.lock().clear();
 
-    store.append(&main, &acceptance(&main, None)).unwrap();
+    store
+        .append(&main, &acceptance(&main, None))
+        .expect("the record is appended");
     let targets = Synced::Dir(store.targets_dir());
     let synced = store.platform.0.into_inner();
     let named = synced.iter().position(|synced| *synced == targets);
     let published = synced
         .iter()
         .rposition(|synced| *synced == Synced::Batch(2));
-    assert!(named.unwrap() < published.unwrap(), "{synced:?}");
+    assert!(
+        named.expect("the name is synced") < published.expect("the batch is synced"),
+        "{synced:?}"
+    );
 }
 
 #[test]

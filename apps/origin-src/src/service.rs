@@ -1807,7 +1807,10 @@ mod tests {
     #[test]
     fn a_call_holding_the_push_lock_never_waits_for_an_index() {
         let repo = crate::queue::tests::Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
-        let node = Node::new("queue".parse().unwrap(), NodeKey::from_bytes(&[7; 32]));
+        let node = Node::new(
+            "queue".parse().expect("the text parses"),
+            NodeKey::from_bytes(&[7; 32]),
+        );
         let service = OriginService::new(repo.store.clone(), node);
         let held = Barrier::new(OriginService::MAX_INDEXES + 1);
         let released = Barrier::new(OriginService::MAX_INDEXES + 1);
@@ -1822,7 +1825,9 @@ mod tests {
                 });
             }
             held.wait();
-            service.annotations_pushing(|_| Ok(())).unwrap();
+            service
+                .annotations_pushing(|_| Ok(()))
+                .expect("the pushing hook is set");
             released.wait();
         });
         assert!(service.indexes.state().kept.len() <= OriginService::MAX_INDEXES);
@@ -1837,7 +1842,9 @@ mod tests {
                 });
             }
             held.wait();
-            service.annotations_pushing(|_| Ok(())).unwrap();
+            service
+                .annotations_pushing(|_| Ok(()))
+                .expect("the pushing hook is set");
             released.wait();
         });
     }
@@ -1846,7 +1853,10 @@ mod tests {
     /// conflict: its description, the conflict's payload, the revision and the
     /// conflict.
     fn conflicted(repo: &crate::queue::tests::Repo) -> (OriginService, [EncodedObject; 4]) {
-        let node = Node::new("queue".parse().unwrap(), NodeKey::from_bytes(&[7; 32]));
+        let node = Node::new(
+            "queue".parse().expect("the text parses"),
+            NodeKey::from_bytes(&[7; 32]),
+        );
         let service = OriginService::new(repo.store.clone(), node);
         let description = EncodedObject::attachment(b"");
         let revision = origin_shared::Revision {
@@ -1864,7 +1874,8 @@ mod tests {
             written: None,
         }]);
         let subject = RecordId::Revision(revision.id().into());
-        let (payload, conflict) = conflicts.statement(subject, "user:ada".parse().unwrap(), None);
+        let (payload, conflict) =
+            conflicts.statement(subject, "user:ada".parse().expect("the text parses"), None);
         (service, [description, payload, revision, conflict.encode()])
     }
 
@@ -1875,7 +1886,7 @@ mod tests {
         let [_, _, revision, conflict] = objects.clone();
         let subject = RecordId::Revision(revision.id().into());
         let oplog = repo.store.oplog();
-        let before = oplog.last_seq().unwrap();
+        let before = oplog.last_seq().expect("the sequence is read");
         let objects = objects.to_vec();
         service
             .put_records(&Caller::Owner, Pack { objects })
@@ -1917,12 +1928,23 @@ mod tests {
                 if id == conflict.id() && needed == payload.id()),
             "{refused:?}"
         );
-        assert!(!repo.store.contains(conflict.id()).unwrap());
-        repo.store.write_all(&[payload]).unwrap();
+        assert!(
+            !repo
+                .store
+                .contains(conflict.id())
+                .expect("the store answers")
+        );
+        repo.store
+            .write_all(&[payload])
+            .expect("the objects are stored");
         service
             .put_records(&Caller::Owner, Pack { objects: without })
-            .unwrap();
-        assert!(repo.store.contains(conflict.id()).unwrap());
+            .expect("the records are stored");
+        assert!(
+            repo.store
+                .contains(conflict.id())
+                .expect("the store answers")
+        );
     }
 
     #[test]
@@ -1930,7 +1952,10 @@ mod tests {
         let tree = |entries: &[(&str, EntryKind, ObjectId)]| {
             let mut tree = Tree::default();
             for &(name, kind, id) in entries {
-                tree.insert(name.parse().unwrap(), TreeEntry { kind, id });
+                tree.insert(
+                    name.parse().expect("the text parses"),
+                    TreeEntry { kind, id },
+                );
             }
             tree.encode()
         };
@@ -1946,7 +1971,7 @@ mod tests {
 
         let mut snapshots = SnapshotLayers::default();
         for object in [&root, &blob, &middle, &leaf] {
-            snapshots.add(object.clone(), &object.decode().unwrap());
+            snapshots.add(object.clone(), &object.decode().expect("the bytes decode"));
         }
         assert_eq!(
             snapshots.layers(),
@@ -1987,19 +2012,31 @@ mod tests {
             "{refused:?}"
         );
         let stored = repo.store.present(objects.iter().map(EncodedObject::id));
-        assert_eq!(stored.unwrap(), [objects[3].id()], "only the original");
+        assert_eq!(
+            stored.expect("the store answers"),
+            [objects[3].id()],
+            "only the original"
+        );
     }
 
     #[test]
     fn calls_using_the_index_do_not_wait_for_each_other() {
-        let dir = tempfile::tempdir().unwrap();
-        let node = Node::new("hosted".parse().unwrap(), NodeKey::from_bytes(&[7; 32]));
-        let policy = Policy::initial(&node.name, &node.key().unwrap().public(), None);
-        let service = OriginService::create(dir.path().join("repo"), node, &policy).unwrap();
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
+        let node = Node::new(
+            "hosted".parse().expect("the text parses"),
+            NodeKey::from_bytes(&[7; 32]),
+        );
+        let policy = Policy::initial(
+            &node.name,
+            &node.key().expect("the key is read").public(),
+            None,
+        );
+        let service = OriginService::create(dir.path().join("repo"), node, &policy)
+            .expect("the service is created");
         let read = service.annotations(|_| {
             service.annotations(|annotations| Ok(annotations.index().changes().count()))
         });
-        assert_eq!(read.unwrap(), 0);
+        assert_eq!(read.expect("the index reads"), 0);
         assert_eq!(
             service.indexes.state().kept.len(),
             2,
@@ -2033,7 +2070,10 @@ mod tests {
             "[targets.main]\nauthority = \"node:queue\"\n\
              require = [{ kind = \"ci.test\", verdict = \"pass\", issuer = \"user:ci\" }]\n",
         );
-        let node = Node::new("queue".parse().unwrap(), NodeKey::from_bytes(&[7; 32]));
+        let node = Node::new(
+            "queue".parse().expect("the text parses"),
+            NodeKey::from_bytes(&[7; 32]),
+        );
         let service = OriginService::new(repo.store.clone(), node);
         (repo, service)
     }
@@ -2043,7 +2083,10 @@ mod tests {
             proposal: Proposal::Change(ChangeId::from_bytes([change; 16])),
             onto: Some(TargetName::MAIN),
         };
-        service.land(caller, &request).unwrap().landings
+        service
+            .land(caller, &request)
+            .expect("the landing runs")
+            .landings
     }
 
     #[test]
@@ -2052,10 +2095,10 @@ mod tests {
         let revision = repo.change_on_main(1, &[("src/a", "a")]);
         let expires = Token::now() + 2;
         let eve = Caller::Principal {
-            principal: "user:eve".parse().unwrap(),
+            principal: "user:eve".parse().expect("the text parses"),
             scope: Some(Scope {
                 capabilities: ["land *", "read /", "write /"]
-                    .map(|capability| capability.parse().unwrap())
+                    .map(|capability| capability.parse().expect("the text parses"))
                     .to_vec(),
                 expires,
             }),
@@ -2076,9 +2119,11 @@ mod tests {
                     objects: vec![pass],
                 },
             )
-            .unwrap();
+            .expect("the records are put");
         assert_eq!(repo.tip(&TargetName::MAIN), tip, "not for eve's token");
-        let waiting = service.landings(&Caller::Owner).unwrap();
+        let waiting = service
+            .landings(&Caller::Owner)
+            .expect("the landings are read");
         assert!(
             matches!(&waiting[..], [pending] if pending.expired()),
             "{waiting:?}"
@@ -2101,12 +2146,27 @@ mod tests {
             revision
         });
         let results = revisions.map(|revision| ci_test(revision, "user:ci").encode());
-        repo.store.write_all(&results).unwrap();
+        repo.store
+            .write_all(&results)
+            .expect("the objects are stored");
         service
             .promote(&Caller::Owner, RecordId::Revision(revisions[0]))
-            .unwrap();
-        assert_eq!(service.landings(&Caller::Owner).unwrap().len(), 1);
-        service.resume_waiting().unwrap();
-        assert_eq!(service.landings(&Caller::Owner).unwrap(), []);
+            .expect("the promotion is checked");
+        assert_eq!(
+            service
+                .landings(&Caller::Owner)
+                .expect("the landings are read")
+                .len(),
+            1
+        );
+        service
+            .resume_waiting()
+            .expect("the waiting changes resume");
+        assert_eq!(
+            service
+                .landings(&Caller::Owner)
+                .expect("the landings are read"),
+            []
+        );
     }
 }

@@ -108,7 +108,7 @@ impl Repo {
             deps: Vec::new(),
             snapshot: self.files(files),
             description: AttachmentId::from(EncodedObject::attachment(b"").id()),
-            author: "user:ada".parse().unwrap(),
+            author: "user:ada".parse().expect("the text parses"),
         }
         .encode();
         self.store
@@ -191,7 +191,7 @@ pub(crate) fn ci_test(subject: RevisionId, issuer: &str) -> Statement {
         verdict: Some(Verdict::Pass),
         issuer: issuer.parse().expect("`parse()` succeeds"),
         inputs: Some(Inputs {
-            paths: vec![RepoPath::new("src").unwrap()],
+            paths: vec![RepoPath::new("src").expect("the path is valid")],
             target_paths: Vec::new(),
             definition: Digest::of(b"cargo test"),
             toolchain: Digest::of(b"rustc"),

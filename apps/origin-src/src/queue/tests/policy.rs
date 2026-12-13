@@ -120,7 +120,7 @@ fn policy_landings_keep_a_valid_policy() {
         deps: Vec::new(),
         snapshot: repo.files(&[("policy.toml", &requiring)]),
         description: AttachmentId::from(EncodedObject::attachment(b"").id()),
-        author: "user:ada".parse().unwrap(),
+        author: "user:ada".parse().expect("the text parses"),
     }
     .encode();
     repo.store
