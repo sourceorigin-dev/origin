@@ -372,7 +372,8 @@ impl<'a, P: Platform> OpLog<'a, P> {
     /// The size at which a segment is full: the next entry starts a new one.
     const SEGMENT_BYTES: u64 = if cfg!(test) { 1024 } else { 256 << 10 };
 
-    /// The most segments kept: 16 MiB of entries, about 100,000.
+    /// The most segments kept while no writer still writing needs older ones:
+    /// 16 MiB of entries, about 100,000.
     const SEGMENTS: usize = if cfg!(test) { 4 } else { 64 };
 
     /// The size of the smallest frame an entry makes: sequence number,
