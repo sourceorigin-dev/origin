@@ -26,7 +26,11 @@ use crate::service::{Node, OriginService};
 
 /// A store directory, optionally pinned to its signed first policy acceptance.
 #[derive(Debug, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "expected a store path or a table with `path` and a full `genesis` acceptance ID"
+)]
 pub enum RepoLocation {
     /// A directory trusted by the operator.
     Path(PathBuf),
