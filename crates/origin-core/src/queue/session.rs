@@ -337,7 +337,8 @@ impl<P: Platform> Session<'_, '_, P> {
         let current = self
             .annotations
             .current(subject, &Kind::CONFLICT, &issuer)?;
-        let (payload, conflict) = conflicts.statement(self.store().now(), subject, issuer, current);
+        let (payload, conflict) =
+            conflicts.landing_statement(self.store().now(), subject, issuer, current);
         let unchanged = match current {
             Some(id) => self.store().get(id)?.payload == conflict.payload,
             None => false,

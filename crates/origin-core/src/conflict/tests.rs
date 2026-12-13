@@ -67,7 +67,7 @@ fn a_path_resolves_once_its_entry_changes() {
 }
 
 #[test]
-fn only_a_user_author_leaves_a_revision_unresolved() {
+fn workspace_conflicts_block_users_and_workers_but_landing_attempts_do_not() {
     let dir = tempfile::tempdir().expect("`tempfile::tempdir()` succeeds");
     let store = Store::new(dir.path().join(".origin"), Native::default());
     store.init().expect("`init()` succeeds");
@@ -90,8 +90,14 @@ fn only_a_user_author_leaves_a_revision_unresolved() {
         path: path("file"),
         written: None,
     }]);
-    let claims = |issuer: &str| {
-        let (payload, statement) = conflicts.statement(
+    let claims = |issuer: &str, landing: bool| {
+        let make = if landing {
+            Conflicts::landing_statement
+        } else {
+            Conflicts::statement
+        };
+        let (payload, statement) = make(
+            &conflicts,
             origin_shared::Timestamp(0),
             subject,
             issuer.parse().expect("`parse()` succeeds"),
@@ -108,17 +114,23 @@ fn only_a_user_author_leaves_a_revision_unresolved() {
     };
     let ada = revision("user:ada");
     assert_eq!(
-        Conflicts::of(&store, &claims("user:ada"), &ada).expect("`Conflicts::of()` succeeds"),
+        Conflicts::of(&store, &claims("user:ada", false), &ada)
+            .expect("`Conflicts::of()` succeeds"),
         conflicts
     );
     assert!(
-        Conflicts::of(&store, &claims("user:eve"), &ada)
+        Conflicts::of(&store, &claims("user:eve", false), &ada)
             .expect("`Conflicts::of()` succeeds")
             .is_empty()
     );
-    let queue = revision("node:queue");
+    let worker = revision("node:worker");
+    assert_eq!(
+        Conflicts::of(&store, &claims("node:worker", false), &worker)
+            .expect("the worker's unresolved paths are read"),
+        conflicts
+    );
     assert!(
-        Conflicts::of(&store, &claims("node:queue"), &queue)
+        Conflicts::of(&store, &claims("node:worker", true), &worker)
             .expect("`Conflicts::of()` succeeds")
             .is_empty()
     );
