@@ -50,7 +50,7 @@ origin undo                         # move this workspace's working copy back on
 origin watch [--kind <kind>] [--subject <id>] [--since <cursor>] [--local]  # events, as they happen
 
 origin clone <url> [<path>] [--target <target>]  # follow a remote's target, starting a change on its tip
-origin remote [<url>]               # show or set the remote: http://host:port/<repo>, or a path
+origin remote [<url>]               # show or set an HTTPS or HTTP URL or a local path
 origin push [<change>...]           # share changes and the ones below them; lands nothing
 origin fetch [--target <t>] [--change <id>]  # new acceptances, and the records of known changes
 origin pull                         # fetch, then move the working copy onto its target's tip
@@ -119,8 +119,12 @@ copy's. A revision is `@`, a change (for its head), or a unique prefix of
 the revision's id. Your name and node key live in `$ORIGIN_CONFIG_DIR`, or
 else `origin` in `$XDG_CONFIG_HOME` or `~/.config`: set `user = "<name>"`
 in its `config.toml` if `$USER` isn't the name you want, and the token to
-send each server under `[tokens]`, by its URL
-(`"http://127.0.0.1:7878" = "<token>"`), or in `$ORIGIN_TOKEN`. See
+send each server under `[tokens]`, by its URL. For example, for
+`origin clone https://origin.example.com/demo`, use
+`"https://origin.example.com" = "<token>"`. Include the scheme, port if
+specified, and any path prefix before the repository name. Leave credentials,
+queries and fragments out of the URL. `$ORIGIN_TOKEN` overrides the
+configured token for every server. See
 [the design](docs/design.md) for the model.
 
 ## Plugins and CI
@@ -279,6 +283,13 @@ demo = "repos/demo"
 [tokens]                 # static tokens, by principal
 "user:alice" = "a long random secret"
 ```
+
+For HTTPS, keep `origin serve` on loopback and put a reverse proxy in
+front of it. Configure the proxy to terminate TLS with a certificate your
+clients trust and forward `/api/v1/` to `http://127.0.0.1:7878`, preserving
+the path, query, request body and `Authorization` header. Allow large
+uploads and long polls. Use the final HTTPS URL directly. The SDK and CLI
+do not follow redirects. Plain HTTP sends tokens and content in the clear.
 
 The HTTP API, under `/api/v1`, puts records in batches, if the changes
 they revise are where the client saw them, and fetches them by id, walks

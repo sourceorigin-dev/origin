@@ -893,6 +893,25 @@ published in the policy's `[nodes]`.
 Signed statements from outside issuers, and identities separate from their
 keys, come later.
 
+## Remote transport
+
+`origin clone https://origin.example.com/team/demo` uses the SDK at
+`https://origin.example.com/team`. The last segment names the repository,
+so requests go to `/team/api/v1/repos/demo/...`. A proxy serving that prefix
+strips `/team` before forwarding to Origin. The token lookup uses the full
+server URL, including the scheme and prefix. Local paths use the service
+in-process without a token.
+
+The SDK uses rustls and the platform's trust store for HTTPS. It prefers
+the hybrid X25519MLKEM768 key exchange when the peer supports it. A TLS
+failure ends the request. The SDK follows no redirects, so an upload
+cannot be redirected to another server or to plain HTTP.
+
+TLS terminates at the reverse proxy. SourceOrigin uses piqueld at the edge.
+For standalone Origin, run a proxy on the same host and bind `origin serve`
+to loopback. The proxy manages certificates and renewal. The HTTP hop
+carries tokens and repository contents in the clear, so keep it private.
+
 ## Sync
 
 A repository has at most one remote, named in `.origin/remote` and shared by

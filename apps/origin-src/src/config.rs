@@ -5,7 +5,7 @@
 //! - `config.toml`: `user = "alice"`, who authors revisions (by default
 //!   `$USER`); `node = "laptop"`, this node's name (by default the
 //!   user's); and `[tokens]`, the token to send each server, by its URL:
-//!   `"http://127.0.0.1:7878" = "a long random secret"`. `$ORIGIN_TOKEN`
+//!   `"https://origin.example.com" = "a long random secret"`. `$ORIGIN_TOKEN`
 //!   overrides them.
 //! - `node.key`: this node's secret ed25519 key, created by the first
 //!   `origin init`, readable only by its owner.
@@ -125,7 +125,7 @@ impl UserConfig {
     }
 
     /// Returns the token to send the server at `base`, such as
-    /// `http://127.0.0.1:7878`: `$ORIGIN_TOKEN` if set, or else the configured one.
+    /// `https://origin.example.com`: `$ORIGIN_TOKEN` if set, or else the configured one.
     #[must_use]
     pub fn token(&self, base: &str) -> Option<String> {
         env::var("ORIGIN_TOKEN")
