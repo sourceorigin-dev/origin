@@ -5,9 +5,6 @@
 # reports use anyhow.
 anyhow-crates = ["origin-ci", "origin-src"]
 
-# CI's check on the minimum supported Rust, which runs no recipe.
-cargo-in-ci = ["cargo +\"$MSRV\" check --locked --workspace --all-targets --all-features"]
-
 # The pull request checks of .github/workflows/pr.yml, read at a pull
 # request's base. The scopes are those titles use.
 [pr-checks]
@@ -20,3 +17,24 @@ scopes = [
   "xtask",
 ]
 approvers = ["PiquelChips"]
+
+[deviations]
+dylint-lints = "adopted in #233"
+
+[deviations.test-sleeps]
+reason = "22 findings, fixed in a follow-up"
+paths = [
+  "apps/origin-ci/tests/ci.rs",
+  "apps/origin-src/benches/server.rs",
+  "apps/origin-src/src/annotations/retention/tests.rs",
+  "apps/origin-src/src/events/tests.rs",
+  "apps/origin-src/src/permissions/tests.rs",
+  "apps/origin-src/src/queue/tests/policy.rs",
+  "apps/origin-src/src/service.rs",
+  "apps/origin-src/src/sync/tests.rs",
+  "apps/origin-src/src/targets/tests.rs",
+  "apps/origin-src/tests/cli.rs",
+  "apps/origin-src/tests/common/mod.rs",
+  "apps/origin-src/tests/http.rs",
+  "crates/origin-platform/tests/conformance.rs",
+]

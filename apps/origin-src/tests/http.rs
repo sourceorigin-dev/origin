@@ -1221,10 +1221,6 @@ async fn browses_snapshots_without_their_history() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "The scenario reads every route as three callers."
-)]
 async fn reads_only_what_the_caller_may() {
     let server = Server::start().await;
     let public = land_on_strict(
