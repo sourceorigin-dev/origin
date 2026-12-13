@@ -146,6 +146,16 @@ fn clones_make_the_directories_they_go_in() {
 }
 
 #[test]
+fn single_name_remotes_can_be_replaced() {
+    let repo = Repo::new();
+    repo.write(".origin/remote", "http://localhost:7878/demo\n");
+    repo.ok(&["status"]);
+    let url = "http://localhost:7878/team/demo";
+    repo.ok(&["remote", url]);
+    assert_eq!(repo.ok(&["remote"]).trim(), url);
+}
+
+#[test]
 fn local_paths_are_remotes_served_in_process() {
     let ada = User::new("ada");
     let origin = Repo::init(&ada);

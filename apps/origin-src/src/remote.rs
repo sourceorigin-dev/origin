@@ -181,6 +181,22 @@ impl RemoteUrl {
         }
     }
 
+    /// Returns the server for a saved address, including single-name remotes
+    /// whose cached access still applies until migration.
+    pub(crate) fn saved_base(url: &str) -> Option<&str> {
+        if Path::new(url).is_absolute() {
+            return None;
+        }
+        let (_, rest) = url.split_once("://")?;
+        let (_, path) = rest.split_once('/')?;
+        if path.contains('/') {
+            return origin_client::Repo::split_url(url)
+                .ok()
+                .map(|(base, _)| base);
+        }
+        url.rsplit_once('/').map(|(base, _)| base)
+    }
+
     /// Parses an HTTPS or HTTP repository URL or makes a local path absolute.
     ///
     /// # Errors
