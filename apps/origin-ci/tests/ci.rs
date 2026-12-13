@@ -38,7 +38,7 @@ fn runs(log: &Path) -> usize {
 #[test]
 fn tool_mode_runs_checks_and_promotes_unchanged_results() {
     let repo = Repo::new();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("the directory is created");
     let log = dir.path().join("log");
     repo.write("src/lib.rs", "fn a() {}\n");
     repo.write(
@@ -48,7 +48,7 @@ fn tool_mode_runs_checks_and_promotes_unchanged_results() {
     );
 
     let output = repo.run(repo.root(), &["ci", "run"]);
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stdout = String::from_utf8(output.stdout).expect("the output is UTF-8");
     assert!(!output.status.success(), "lint fails: {stdout}");
     assert!(stdout.contains("ci.lint fail in "), "{stdout}");
     assert!(
@@ -65,46 +65,64 @@ fn tool_mode_runs_checks_and_promotes_unchanged_results() {
     assert!(statements.contains("    payload: tested\n"), "{statements}");
 
     let again = repo.run(repo.root(), &["ci", "run"]);
-    let stdout = String::from_utf8(again.stdout).unwrap();
+    let stdout = String::from_utf8(again.stdout).expect("the output is UTF-8");
     assert!(stdout.contains("ci.test pass, already ran"), "{stdout}");
     assert_eq!(runs(&log), 1);
 
     repo.write("docs/guide.md", "# Guide\n");
-    let stdout = String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout).unwrap();
+    let stdout = String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout)
+        .expect("the output is UTF-8");
     assert!(stdout.contains("ci.test pass, promoted"), "{stdout}");
     assert!(stdout.contains("ci.lint fail, promoted"), "{stdout}");
     assert_eq!(runs(&log), 1);
 
     repo.write("src/lib.rs", "fn b() {}\n");
-    let stdout = String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout).unwrap();
+    let stdout = String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout)
+        .expect("the output is UTF-8");
     assert!(stdout.contains("ci.test pass in "), "{stdout}");
     assert_eq!(runs(&log), 2);
 
     repo.ok(&["annotate", "@", "ci.test", "--withdraw"]);
-    let stdout = String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout).unwrap();
+    let stdout = String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout)
+        .expect("the output is UTF-8");
     assert!(stdout.contains("ci.test pass in "), "{stdout}");
     assert_eq!(runs(&log), 3);
 
     let state = repo.config().join("state/origin-ci");
-    let [key] = &fs::read_dir(&state).unwrap().collect::<Vec<_>>()[..] else {
+    let [key] = &fs::read_dir(&state)
+        .expect("the state is readable")
+        .collect::<Vec<_>>()[..]
+    else {
         panic!("one repository's state");
     };
-    let runs = key.as_ref().unwrap().path().join("runs");
-    assert_eq!(fs::read_dir(runs).unwrap().count(), 0);
+    let runs = key
+        .as_ref()
+        .expect("the entry is readable")
+        .path()
+        .join("runs");
+    assert_eq!(
+        fs::read_dir(runs)
+            .expect("the runs directory exists")
+            .count(),
+        0
+    );
 }
 
 /// Returns the inputs of the `kind` statement about `revision`, from the
 /// repository's records.
 fn inputs_of(repo: &Repo, revision: &str, kind: &str) -> Inputs {
     let store = Store::new(repo.path(".origin"), Native::default());
-    let revision = RecordId::Revision(revision.parse().unwrap());
-    let about = Annotations::open(&store).unwrap().about(revision).unwrap();
+    let revision = RecordId::Revision(revision.parse().expect("the text parses"));
+    let about = Annotations::open(&store)
+        .expect("the annotations open")
+        .about(revision)
+        .expect("the revision has annotations");
     let current = about
         .into_iter()
         .rev()
         .find(|annotation| annotation.statement.kind.as_str() == kind)
-        .unwrap();
-    current.statement.inputs.unwrap()
+        .expect("the annotation exists");
+    current.statement.inputs.expect("the annotation has inputs")
 }
 
 #[test]
@@ -123,7 +141,7 @@ fn exec_runs_a_command_as_a_check() {
             command,
         ];
         let output = repo.run(repo.root(), &args.concat());
-        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stdout = String::from_utf8(output.stdout).expect("the output is UTF-8");
         (output.status.success(), stdout)
     };
 
@@ -193,11 +211,14 @@ fn a_failed_exec_wins_over_a_promoted_pass() {
 #[test]
 fn runs_replace_promotions_a_result_there_replaces() {
     let repo = Repo::new();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("the directory is created");
     let log = dir.path().join("log");
     repo.write("src/lib.rs", "fn a() {}\n");
     repo.write("checks.toml", &checks(&log));
-    let run = || String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout).unwrap();
+    let run = || {
+        String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout)
+            .expect("the output is UTF-8")
+    };
     assert!(run().contains("ci.test pass in "));
     let promoted = |file: &str| {
         repo.ok(&["new"]);
@@ -222,11 +243,14 @@ fn runs_replace_promotions_a_result_there_replaces() {
 #[test]
 fn a_promotion_of_a_result_taken_back_covers_nothing() {
     let repo = Repo::new();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("the directory is created");
     let log = dir.path().join("log");
     repo.write("src/lib.rs", "fn a() {}\n");
     repo.write("checks.toml", &checks(&log));
-    let run = || String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout).unwrap();
+    let run = || {
+        String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout)
+            .expect("the output is UTF-8")
+    };
     assert!(run().contains("ci.test pass in "));
     let first = repo.revision();
     repo.ok(&["new"]);
@@ -280,11 +304,13 @@ fn land(repo: &Repo, description: &str) -> String {
 /// in `worker`'s configuration directory.
 fn worker(server: &Server, worker: &User) -> (Child, Receiver<String>) {
     let token = server.issue_token("user:ci", &["read /", "annotate ci.*"]);
-    let outside = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().expect("the directory is created");
     let (child, lines) = worker
         .with_token(&token)
         .spawn(outside.path(), &["ci", "worker", "--remote", &server.url()]);
-    let started = lines.recv_timeout(Duration::from_secs(10)).unwrap();
+    let started = lines
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the line arrives");
     assert!(
         started.starts_with("Answering the check requests of "),
         "{started}"
@@ -294,12 +320,14 @@ fn worker(server: &Server, worker: &User) -> (Child, Receiver<String>) {
 
 /// Waits for the worker's next outcome and returns it.
 fn outcome(lines: &Receiver<String>) -> String {
-    lines.recv_timeout(Duration::from_secs(20)).unwrap()
+    lines
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the line arrives")
 }
 
 #[test]
 fn workers_run_requested_checks_and_landings_continue() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("the directory is created");
     let log = dir.path().join("log");
     let (server, alice) = server(&log);
     alice.write("src/lib.rs", "fn b() {}\n");
@@ -338,8 +366,8 @@ fn workers_run_requested_checks_and_landings_continue() {
     assert!(ran.starts_with("ci.test pass in "), "{ran}");
     assert_eq!(runs(&log), 2);
 
-    child.kill().unwrap();
-    child.wait().unwrap();
+    child.kill().expect("the process is killed");
+    child.wait().expect("the process is reaped");
     alice.ok(&["pull"]);
     alice.write("src/lib.rs", "fn c() {}\n");
     let waiting = land(&alice, "Change it again");
@@ -363,13 +391,13 @@ fn workers_run_requested_checks_and_landings_continue() {
         "{ran}"
     );
     assert_eq!(alice.ok(&["land", "--status"]), "No landing waits.\n");
-    child.kill().unwrap();
-    child.wait().unwrap();
+    child.kill().expect("the process is killed");
+    child.wait().expect("the process is reaped");
 }
 
 #[test]
 fn results_stand_for_the_checks_in_force_on_the_target() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("the directory is created");
     let log = dir.path().join("log");
     let (server, alice) = server(&log);
     let runner = User::anonymous("ci");
@@ -396,19 +424,19 @@ fn results_stand_for_the_checks_in_force_on_the_target() {
     let ran = outcome(&lines);
     assert!(ran.starts_with("ci.test fail in "), "{ran}");
     assert_eq!(runs(&log), 1);
-    child.kill().unwrap();
-    child.wait().unwrap();
+    child.kill().expect("the process is killed");
+    child.wait().expect("the process is reaped");
 }
 
 #[test]
 fn workers_run_the_checks_of_the_target_not_the_candidate() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("the directory is created");
     let log = dir.path().join("log");
     let (server, alice) = server(&log);
     let runner = User::anonymous("ci");
     let (mut child, lines) = worker(&server, &runner);
 
-    fs::remove_file(alice.path("src/lib.rs")).unwrap();
+    fs::remove_file(alice.path("src/lib.rs")).expect("the file is removed");
     alice.write("src/main.rs", "fn main() {}\n");
     alice.write("checks.toml", "[checks.test]\ncommand = \"true\"\n");
     let waiting = land(&alice, "Pass trivially");
@@ -419,10 +447,11 @@ fn workers_run_the_checks_of_the_target_not_the_candidate() {
     let status = alice.ok(&["land", "--status"]);
     assert!(status.contains("waits for ci.test"), "{status}");
 
-    let stdout = String::from_utf8(alice.run(alice.root(), &["ci", "run"]).stdout).unwrap();
+    let stdout = String::from_utf8(alice.run(alice.root(), &["ci", "run"]).stdout)
+        .expect("the output is UTF-8");
     assert!(stdout.contains("ci.test pass in "), "{stdout}");
-    child.kill().unwrap();
-    child.wait().unwrap();
+    child.kill().expect("the process is killed");
+    child.wait().expect("the process is reaped");
 }
 
 #[test]
@@ -435,7 +464,7 @@ fn checks_run_in_checkouts_of_their_own() {
          [checks.verify]\ncommand = \"grep -q fixed input\"\n",
     );
     let output = repo.run(repo.root(), &["ci", "run"]);
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stdout = String::from_utf8(output.stdout).expect("the output is UTF-8");
     assert!(!output.status.success(), "{stdout}");
     assert!(stdout.contains("ci.fix pass in "), "{stdout}");
     assert!(
@@ -448,10 +477,11 @@ fn checks_run_in_checkouts_of_their_own() {
 #[test]
 fn toolchains_are_told_apart_by_all_their_output() {
     let repo = Repo::new();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("the directory is created");
     let tools = dir.path().join("tools");
     let version = |version: &str| {
-        fs::write(&tools, format!("tool {version}\n{}", "x".repeat(100_000))).unwrap();
+        fs::write(&tools, format!("tool {version}\n{}", "x".repeat(100_000)))
+            .expect("the file is written");
     };
     version("1");
     repo.write(
@@ -461,7 +491,10 @@ fn toolchains_are_told_apart_by_all_their_output() {
             tools.display()
         ),
     );
-    let run = || String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout).unwrap();
+    let run = || {
+        String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout)
+            .expect("the output is UTF-8")
+    };
     assert!(run().contains("ci.test pass in "));
     version("2");
     let again = run();
@@ -476,13 +509,13 @@ fn checks_never_see_the_runners_token() {
         "[checks.token]\ncommand = 'test -z \"$ORIGIN_TOKEN\"'\n",
     );
     let output = repo.run(repo.root(), &["ci", "run"]);
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stdout = String::from_utf8(output.stdout).expect("the output is UTF-8");
     assert!(stdout.contains("ci.token pass in "), "{stdout}");
 }
 
 #[test]
 fn workers_outlive_the_server_and_lose_no_check() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("the directory is created");
     let log = dir.path().join("log");
     let (mut server, alice) = server(&log);
     let runner = User::anonymous("ci");
@@ -522,8 +555,8 @@ fn workers_outlive_the_server_and_lose_no_check() {
     assert!(ran.starts_with("ci.test pass in "), "{ran}");
     assert_eq!(runs(&log), 3);
     assert_eq!(alice.ok(&["land", "--status"]), "No landing waits.\n");
-    child.kill().unwrap();
-    child.wait().unwrap();
+    child.kill().expect("the process is killed");
+    child.wait().expect("the process is reaped");
 }
 
 /// Whether the process `pid` is running, as `kill -0` finds it.
@@ -532,7 +565,7 @@ fn alive(pid: &str) -> bool {
         .args(["-0", pid])
         .stderr(std::process::Stdio::null())
         .status();
-    probe.unwrap().success()
+    probe.expect("the command runs").success()
 }
 
 /// Waits for `path` to be written, once, and returns its content. Fails
@@ -576,7 +609,7 @@ fn ended(pid: &str) {
 #[test]
 fn checks_leave_nothing_running_once_they_end_or_their_run_is_killed() {
     let repo = Repo::new();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("the directory is created");
     let started = dir.path().join("started");
     let check = |command: &str| {
         let command = command.replace("{started}", &started.display().to_string());
@@ -600,8 +633,8 @@ fn checks_leave_nothing_running_once_they_end_or_their_run_is_killed() {
     check("sleep 60 & echo $! > {started}; wait");
     let (mut run, _) = repo.spawn(&["ci", "run"]);
     let sleep = written(&started);
-    run.kill().unwrap();
-    run.wait().unwrap();
+    run.kill().expect("the process is killed");
+    run.wait().expect("the process is reaped");
     assert!(alive(&sleep), "nothing kills it yet");
     check("true");
     assert!(repo.run(repo.root(), &["ci", "run"]).status.success());

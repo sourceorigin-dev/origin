@@ -6,6 +6,8 @@
 //! own runtime is measured on its own, and the overhead is the difference.
 //! Run on a real disk: syncs are much of the cost of a put and a landing.
 
+#![expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
@@ -49,41 +51,49 @@ struct Hosted {
 
 impl Hosted {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let node = Node::new("hosted".parse().unwrap(), NodeKey::from_bytes(&[7; 32]));
+        let dir = tempfile::tempdir().expect("the directory is created");
+        let node = Node::new(
+            "hosted".parse().expect("the text parses"),
+            NodeKey::from_bytes(&[7; 32]),
+        );
         let policy = format!(
             "[nodes]\nhosted = \"{}\"\n[targets.policy]\nauthority = \"node:hosted\"\n\
              [targets.main]\nauthority = \"node:hosted\"\n\
              require = [{{ kind = \"ci.test\", verdict = \"pass\", issuer = \"user:ci\" }}]\n",
-            node.key().unwrap().public()
+            node.key().expect("the key is read").public()
         );
         let root = dir.path().join("demo");
-        let service = OriginService::create(root.clone(), node.clone(), &policy).unwrap();
+        let service = OriginService::create(root.clone(), node.clone(), &policy)
+            .expect("the repository is created");
 
-        let runtime = Runtime::new().unwrap();
-        let tokens: StaticTokens = toml::from_str("\"user:ci\" = \"ci\"").unwrap();
+        let runtime = Runtime::new().expect("the runtime starts");
+        let tokens: StaticTokens =
+            toml::from_str("\"user:ci\" = \"ci\"").expect("the tokens parse");
         let mut repositories = Repositories::new(Credentials::new(
-            node.key().unwrap().public(),
+            node.key().expect("the key is read").public(),
             Box::new(tokens),
         ));
         repositories.insert(
-            "demo".parse().unwrap(),
-            OriginService::open(root, node.clone()).unwrap(),
+            "demo".parse().expect("the text parses"),
+            OriginService::open(root, node.clone()).expect("the repository opens"),
         );
         let url = runtime.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("the port is bound");
+            let address = listener.local_addr().expect("the listener has an address");
             tokio::spawn(async move { axum::serve(listener, Api::router(repositories)).await });
             format!("http://{address}/demo")
         });
-        let url = RemoteUrl::parse(&url).unwrap();
-        let state = || State::new(&dir.path().join("state"), &url).unwrap();
-        let ci: Principal = "user:ci".parse().unwrap();
+        let url = RemoteUrl::parse(&url).expect("the url parses");
+        let state = || State::new(&dir.path().join("state"), &url).expect("the state opens");
+        let ci: Principal = "user:ci".parse().expect("the text parses");
         let runner = || {
-            let remote = Remote::open(&url, node.clone(), Some("ci".to_owned())).unwrap();
-            Runner::new(remote, ci.clone(), state()).unwrap()
+            let remote =
+                Remote::open(&url, node.clone(), Some("ci".to_owned())).expect("the remote opens");
+            Runner::new(remote, ci.clone(), state()).expect("the runner is created")
         };
-        let worker = Worker::new(runner(), &state()).unwrap();
+        let worker = Worker::new(runner(), &state()).expect("the worker is created");
         let runner = runner();
         let mut hosted = Self {
             _dir: dir,
@@ -95,8 +105,14 @@ impl Hosted {
         };
         let first = RecordId::Revision(hosted.submit());
         let outcomes = hosted.runner.check(first, &At::Record(first), None);
-        assert!(matches!(outcomes.unwrap()[..], [Outcome::Ran { .. }]));
-        hosted.worker.poll(Period::from_secs(0)).unwrap();
+        assert!(matches!(
+            outcomes.expect("the check runs")[..],
+            [Outcome::Ran { .. }]
+        ));
+        hosted
+            .worker
+            .poll(Period::from_secs(0))
+            .expect("the worker polls");
         hosted
     }
 
@@ -113,7 +129,7 @@ impl Hosted {
                     onto: None,
                 },
             )
-            .unwrap();
+            .expect("the change is put");
         assert!(matches!(landed.landings[..], [Landing::Pending(_)]));
         revision
     }
@@ -123,7 +139,11 @@ impl Hosted {
         self.changes += 1;
         let n = self.changes;
         let store = self.service.store();
-        let tip = store.head(&TargetName::MAIN).unwrap().unwrap().acceptance;
+        let tip = store
+            .head(&TargetName::MAIN)
+            .expect("main exists")
+            .expect("main has a tip")
+            .acceptance;
         let checks =
             EncodedObject::blob(b"[checks.test]\ncommand = \"true\"\ninputs = [\"src\"]\n");
         let lib = EncodedObject::blob(format!("fn f{n}() {{}}\n").as_bytes());
@@ -131,14 +151,20 @@ impl Hosted {
             kind: EntryKind::File,
             id: blob.id(),
         };
-        let src: Tree = [(EntryName::new("lib.rs").unwrap(), file(&lib))]
-            .into_iter()
-            .collect();
+        let src: Tree = [(
+            EntryName::new("lib.rs").expect("the name is valid"),
+            file(&lib),
+        )]
+        .into_iter()
+        .collect();
         let src = src.encode();
         let root: Tree = [
-            (EntryName::new("checks.toml").unwrap(), file(&checks)),
             (
-                EntryName::new("src").unwrap(),
+                EntryName::new("checks.toml").expect("the name is valid"),
+                file(&checks),
+            ),
+            (
+                EntryName::new("src").expect("the name is valid"),
                 TreeEntry {
                     kind: EntryKind::Tree,
                     id: src.id(),
@@ -159,14 +185,14 @@ impl Hosted {
             deps: Vec::new(),
             snapshot: root.id().into(),
             description: AttachmentId::from(description.id()),
-            author: "user:bench".parse().unwrap(),
+            author: "user:bench".parse().expect("the text parses"),
         }
         .encode();
         let id = revision.id().into();
         let objects = vec![checks, lib, src, root, description, revision];
         self.service
             .put_records(&Caller::Owner, Pack { objects })
-            .unwrap();
+            .expect("the records are put");
         (change, id)
     }
 }
@@ -186,7 +212,7 @@ fn check_requested_to_statement(bencher: Bencher) {
                 .borrow_mut()
                 .worker
                 .poll(Period::from_secs(0))
-                .unwrap();
+                .expect("the worker polls");
             assert!(matches!(&answers[..], [answer] if answer.result.is_ok()));
         });
 }
@@ -196,7 +222,7 @@ fn check_requested_to_statement(bencher: Bencher) {
 #[divan::bench(sample_size = 1, sample_count = 200)]
 fn check_to_statement(bencher: Bencher) {
     let hosted = RefCell::new(Hosted::new());
-    let test = Kind::new("ci.test").unwrap();
+    let test = Kind::new("ci.test").expect("the kind is valid");
     bencher
         .with_inputs(|| hosted.borrow_mut().put().1)
         .bench_local_values(|revision| {
@@ -205,7 +231,10 @@ fn check_to_statement(bencher: Bencher) {
             let outcomes = hosted
                 .runner
                 .check(revision, &At::Record(revision), Some(&test));
-            assert!(matches!(outcomes.unwrap()[..], [Outcome::Ran { .. }]));
+            assert!(matches!(
+                outcomes.expect("the check runs")[..],
+                [Outcome::Ran { .. }]
+            ));
         });
 }
 
@@ -214,14 +243,14 @@ fn check_to_statement(bencher: Bencher) {
 #[divan::bench(sample_size = 1, sample_count = 200)]
 fn covered_check(bencher: Bencher) {
     let hosted = RefCell::new(Hosted::new());
-    let test = Kind::new("ci.test").unwrap();
+    let test = Kind::new("ci.test").expect("the kind is valid");
     let check = |revision| {
         let revision = RecordId::Revision(revision);
         let hosted = hosted.borrow();
         hosted
             .runner
             .check(revision, &At::Record(revision), Some(&test))
-            .unwrap()
+            .expect("the check runs")
     };
     bencher
         .with_inputs(|| {
@@ -237,13 +266,15 @@ fn covered_check(bencher: Bencher) {
 /// Runs the command alone: `sh -c true`, in a directory.
 #[divan::bench(sample_size = 1, sample_count = 200)]
 fn command_alone(bencher: Bencher) {
-    let dir: PathBuf = tempfile::tempdir().unwrap().keep();
+    let dir: PathBuf = tempfile::tempdir()
+        .expect("the directory is created")
+        .keep();
     bencher.bench(|| {
         let status = Command::new("sh")
             .args(["-c", "true"])
             .current_dir(&dir)
             .status()
-            .unwrap();
+            .expect("the command runs");
         assert!(status.success());
     });
     let _ = std::fs::remove_dir_all(dir);
