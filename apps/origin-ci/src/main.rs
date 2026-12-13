@@ -82,6 +82,7 @@ enum Command {
 
 fn main() -> ExitCode {
     output::exit_quietly_on_broken_pipe();
+    let _warnings = output::log_core_warnings();
     match Cli::parse().run() {
         Ok(code) => code,
         Err(error) => {

@@ -567,15 +567,7 @@ impl Cli {
             | Command::Workspace(_)
             | Command::Plugin(_) => {}
         }
-        let _warnings = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_env_filter("origin_core=warn")
-                .without_time()
-                .with_target(false)
-                .with_ansi(false)
-                .with_writer(std::io::stderr)
-                .finish(),
-        );
+        let _warnings = crate::output::log_core_warnings();
         let config = UserConfig::load()?;
         let args: Vec<_> = env::args_os()
             .skip(1)

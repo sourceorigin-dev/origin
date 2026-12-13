@@ -17,6 +17,19 @@ use crate::tree::FileChange;
 /// closed it. It is 32 on every platform origin supports.
 const EPIPE: i32 = 32;
 
+/// Prints core warnings on this thread to stderr until the guard is dropped.
+pub fn log_core_warnings() -> tracing::subscriber::DefaultGuard {
+    tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_env_filter("origin_core=warn")
+            .without_time()
+            .with_target(false)
+            .with_ansi(false)
+            .with_writer(io::stderr)
+            .finish(),
+    )
+}
+
 /// Makes the process exit quietly, with success, when the reader of its
 /// standard output closes it, as in `origin log | head`. Without this,
 /// `println!` panics, because Rust ignores `SIGPIPE`. Records are written

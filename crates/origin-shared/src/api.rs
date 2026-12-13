@@ -98,7 +98,9 @@ impl fmt::Debug for RepoName {
 
 /// A repository name that [`RepoName::new`] rejected.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("invalid repository name {0:?}, expected <namespace>/<repo>")]
+#[error(
+    "invalid repository name {0:?}, expected <namespace>/<repo> with ASCII letters, digits, dots, underscores or hyphens and no leading dot in either part"
+)]
 pub struct InvalidRepoName(pub String);
 
 /// A repository, as the server lists it.
