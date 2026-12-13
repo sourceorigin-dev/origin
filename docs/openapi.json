@@ -3766,7 +3766,7 @@
             }
           }
         ],
-        "description": "One landing on a target, signed by the target's authority.\n\nEach acceptance names the one before it on the target, forming a hash\nchain, and its sequence number is its position in the target's log.\n\nIn JSON, it is the body's fields plus the signature in hex."
+        "description": "One landing on a target, signed by the target's authority.\n\nEach acceptance names the one before it on the target, forming a hash\nchain, and its sequence number is its position in the target's log.\n\nIn JSON, its signature is `ed25519:` followed by lowercase hex."
       },
       "AcceptanceBody": {
         "type": "object",
@@ -3776,7 +3776,8 @@
           "seq",
           "state",
           "landed",
-          "evidence"
+          "evidence",
+          "timestamp"
         ],
         "properties": {
           "evidence": {
@@ -3828,6 +3829,10 @@
           "target": {
             "$ref": "#/components/schemas/TargetId",
             "description": "The target landed on."
+          },
+          "timestamp": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "The authority’s time, at least the preceding acceptance’s."
           }
         }
       },
@@ -4800,7 +4805,8 @@
           "deps",
           "snapshot",
           "description",
-          "author"
+          "author",
+          "timestamp"
         ],
         "properties": {
           "author": {
@@ -4836,6 +4842,10 @@
           "snapshot": {
             "$ref": "#/components/schemas/TreeId",
             "description": "The root tree of the revision's files."
+          },
+          "timestamp": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the author says they made this record."
           }
         }
       },
@@ -4986,7 +4996,8 @@
         "required": [
           "subject",
           "kind",
-          "issuer"
+          "issuer",
+          "timestamp"
         ],
         "properties": {
           "inputs": {
@@ -5044,6 +5055,10 @@
                 "type": "null"
               }
             ]
+          },
+          "timestamp": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the author says they made this record."
           },
           "verdict": {
             "oneOf": [
@@ -5133,6 +5148,12 @@
         "examples": [
           "main"
         ]
+      },
+      "Timestamp": {
+        "type": "integer",
+        "format": "int64",
+        "description": "Milliseconds since the Unix epoch, in UTC.",
+        "minimum": 0
       },
       "TokenRequest": {
         "type": "object",

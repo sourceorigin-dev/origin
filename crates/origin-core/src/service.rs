@@ -172,10 +172,6 @@ impl OriginService {
     /// Fails if `root` isn't empty, if the policy doesn't make `node` the authority
     /// of both targets, or if the repository cannot be written.
     pub fn create(root: PathBuf, node: Node, policy: &str) -> Result<Self, ServiceError> {
-        let not_empty = std::fs::read_dir(&root).is_ok_and(|mut entries| entries.next().is_some());
-        if not_empty {
-            return Err(ServiceError::NotEmpty(root));
-        }
         let store = Store::new(root, Native::default());
         store.init()?;
         Queue::new(&store, node.key()?, node.name.clone()).init(policy)?;
@@ -691,11 +687,15 @@ impl OriginService {
         let mut decoded = Vec::new();
         let mut changes = HashSet::new();
         let mut subjects = HashSet::new();
+        let now = self.store.now();
         for object in pack.objects {
             let id = object.id();
             let record = object
                 .decode()
                 .map_err(|source| ServiceError::Malformed { id, source })?;
+            if !record.admissible_at(now) {
+                return Err(ServiceError::Future(id));
+            }
             for (needed, kind) in Dependencies::of(&record).all() {
                 match held.get(&needed) {
                     Some(&held) if held != Some(kind) => {
@@ -1199,9 +1199,30 @@ impl OriginService {
         if !self.sees_repository(caller)? || self.store.head(target)?.is_none() {
             return Err(ServiceError::UnknownTarget(target.clone()));
         }
-        self.store
-            .log_since(target, query.since, query.limit)?
-            .into_iter()
+        let mut ids = self.store.log_since(target, query.since, query.limit)?;
+        if *target == TargetName::POLICY
+            && let Some(&first) = ids.first()
+        {
+            let mut prefix = Vec::new();
+            let mut entry = self.store.get(first)?;
+            while entry.body().seq > query.since {
+                let previous = entry
+                    .body()
+                    .prev
+                    .ok_or(PolicyError::NotPredecessor(entry.body().seq))?;
+                prefix.push(previous);
+                entry = self.store.get(previous)?;
+            }
+            if !prefix.is_empty() {
+                prefix.reverse();
+                prefix.append(&mut ids);
+                if let Some(limit) = query.limit.and_then(|n| usize::try_from(n).ok()) {
+                    prefix.truncate(limit);
+                }
+                ids = prefix;
+            }
+        }
+        ids.into_iter()
             .map(|id| {
                 Ok(LogEntry {
                     id,
@@ -1643,9 +1664,6 @@ pub enum ServiceError {
     /// A directory holds no repository.
     #[error("{} is not an origin repository", .0.display())]
     NotARepository(PathBuf),
-    /// `create` was given a directory with files in it.
-    #[error("{} is not empty", .0.display())]
-    NotEmpty(PathBuf),
     /// No revision of the change is known.
     #[error("change {} has no revisions", .0.short())]
     UnknownChange(ChangeId),
@@ -1703,6 +1721,9 @@ pub enum ServiceError {
     /// A target's tip was proposed for landing without a target to land on.
     #[error("landing a target needs a target to land on")]
     NoTarget,
+    /// An author claimed a time outside the allowed clock skew.
+    #[error("record {0} is more than five minutes in the future")]
+    Future(ObjectId),
     /// A put object isn't well formed.
     #[error("object {id} is malformed")]
     Malformed {
@@ -1778,6 +1799,7 @@ impl ServiceError {
             | Self::NotADirectory(_)
             | Self::NotAFile(_)
             | Self::WrongKind { .. }
+            | Self::Future(_)
             | Self::Malformed { .. }
             | Self::Acceptance(_)
             | Self::Missing { .. } => ErrorCode::BadRequest,
@@ -1807,9 +1829,7 @@ impl ServiceError {
                 LandError::Policy(_) | LandError::Annotate(_) => ErrorCode::Internal,
             },
             Self::Store(error) => Self::store_code(error),
-            Self::NotARepository(_) | Self::NotEmpty(_) | Self::Policy(_) | Self::NodeKey(_) => {
-                ErrorCode::Internal
-            }
+            Self::NotARepository(_) | Self::Policy(_) | Self::NodeKey(_) => ErrorCode::Internal,
         }
     }
 
@@ -1894,6 +1914,7 @@ mod tests {
         let service = OriginService::new(repo.store.clone(), node);
         let description = EncodedObject::attachment(b"");
         let revision = origin_shared::Revision {
+            timestamp: origin_shared::Timestamp(0),
             change: origin_shared::ChangeId::from_bytes([1; 16]),
             predecessors: Vec::new(),
             base: origin_shared::Base::Acceptance(repo.tip(&TargetName::MAIN).acceptance),
@@ -1908,9 +1929,45 @@ mod tests {
             written: None,
         }]);
         let subject = RecordId::Revision(revision.id().into());
-        let (payload, conflict) =
-            conflicts.statement(subject, "user:ada".parse().expect("the text parses"), None);
+        let (payload, conflict) = conflicts.statement(
+            origin_shared::Timestamp(0),
+            subject,
+            "user:ada".parse().expect("the text parses"),
+            None,
+        );
         (service, [description, payload, revision, conflict.encode()])
+    }
+
+    #[test]
+    fn puts_bound_author_time_but_accept_offline_work() {
+        let repo = Repo::new("");
+        let (mut service, [description, payload, revision, statement]) = conflicted(&repo);
+        let mut revision = revision
+            .decode_as::<origin_shared::Revision>()
+            .expect("a revision");
+        let mut statement = statement.decode_as::<Statement>().expect("a statement");
+        service.store.clock = || origin_shared::Timestamp(10);
+        revision.timestamp = origin_shared::Timestamp(300_011);
+        statement.timestamp = revision.timestamp;
+        for object in [revision.encode(), statement.encode()] {
+            let result = service.put_records(
+                &Caller::Owner,
+                Pack {
+                    objects: vec![object],
+                },
+            );
+            assert!(matches!(result, Err(ServiceError::Future(_))));
+        }
+        revision.timestamp = origin_shared::Timestamp(0);
+        statement.timestamp = origin_shared::Timestamp(300_010);
+        service
+            .put_records(
+                &Caller::Owner,
+                Pack {
+                    objects: vec![description, payload, revision.encode(), statement.encode()],
+                },
+            )
+            .expect("the boundary is inclusive");
     }
 
     #[test]

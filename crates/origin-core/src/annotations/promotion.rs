@@ -201,6 +201,7 @@ impl<P: Platform> Annotations<'_, P> {
                     && sees(statement.subject)?
                 {
                     promotions.push(Statement {
+                        timestamp: self.store.now(),
                         subject,
                         issuer: issuer.clone(),
                         supersedes: None,

@@ -153,6 +153,7 @@ impl WriteRepo for Repo {
         files: &[(&str, &str)],
     ) -> RevisionId {
         let encoded = Revision {
+            timestamp: origin_shared::Timestamp(0),
             change: ChangeId::from_bytes([change; 16]),
             predecessors: predecessors.to_vec(),
             base,
@@ -196,6 +197,7 @@ impl WriteRepo for Repo {
 #[must_use]
 pub fn ci_test(subject: RevisionId, issuer: &str) -> Statement {
     Statement {
+        timestamp: origin_shared::Timestamp(0),
         subject: RecordId::Revision(subject),
         kind: Kind::new("ci.test").expect("`Kind::new()` succeeds"),
         verdict: Some(Verdict::Pass),

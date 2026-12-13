@@ -136,6 +136,7 @@ impl Conflicts {
     #[must_use]
     pub fn statement(
         &self,
+        timestamp: origin_shared::Timestamp,
         subject: RecordId,
         issuer: Principal,
         supersedes: Option<StatementId>,
@@ -152,6 +153,7 @@ impl Conflicts {
         }
         let payload = EncodedObject::attachment(list.as_bytes());
         let statement = Statement {
+            timestamp,
             subject,
             kind: Kind::CONFLICT,
             verdict: None,

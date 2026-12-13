@@ -145,6 +145,7 @@ impl Workspace {
         let mut annotations = Annotations::new(&self.store, working_copy.index);
         let payload = payload.map(Payload::attachment).transpose()?;
         let statement = Statement {
+            timestamp: self.store.now(),
             subject,
             supersedes: None,
             kind,

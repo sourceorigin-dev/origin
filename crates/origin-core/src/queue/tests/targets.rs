@@ -288,6 +288,7 @@ fn criss_crossed_targets_merge_what_their_bases_agree_on() {
     for (target, prev, other, shared) in [(&a, tips[0], tips[1], "a"), (&b, tips[1], tips[0], "b")]
     {
         let merged = AcceptanceBody {
+            timestamp: origin_shared::Timestamp::now(),
             target: target.id(),
             seq: prev.seq + 1,
             prev: Some(prev.acceptance),
@@ -356,6 +357,7 @@ fn bases_that_disagree_on_a_kind_conflict_on_any_change_under_it() {
     let policy = Some(repo.tip(&TargetName::POLICY).acceptance);
     for (target, prev, other) in [(&a, tips[0], tips[1]), (&b, tips[1], tips[0])] {
         let merged = AcceptanceBody {
+            timestamp: origin_shared::Timestamp::now(),
             target: target.id(),
             seq: prev.seq + 1,
             prev: Some(prev.acceptance),

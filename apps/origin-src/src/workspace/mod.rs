@@ -228,6 +228,7 @@ impl Workspace {
         let empty_description = EncodedObject::attachment(b"");
 
         let revision = Revision {
+            timestamp: store.now(),
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Acceptance(main),
@@ -274,6 +275,16 @@ impl Workspace {
     fn open(root: &Path, config: UserConfig, actor: &Actor) -> Result<Self, WorkspaceError> {
         let root = &Self::canonical(root)?;
         let meta = root.join(Self::META_DIR);
+        let repository = meta.join(Self::REPOSITORY);
+        let store = match Self::read_path(&repository) {
+            Ok(store) if store.is_dir() => store,
+            Ok(store) => return Err(WorkspaceError::MissingRepository(store)),
+            Err(WorkspaceError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                meta.clone()
+            }
+            Err(error) => return Err(error),
+        };
+        let store = Store::open_writable(store, Native::default())?;
         // INVARIANT: held until the command is done, so `moving` is only found once its move was cut short.
         let lock = LockedFile::open(
             &Native::default(),
@@ -281,18 +292,8 @@ impl Workspace {
             LockMode::Exclusive,
         )
         .map_err(StoreError::from)?;
-        let repository = meta.join(Self::REPOSITORY);
-        let store = match Self::read_path(&repository) {
-            Ok(store) if store.is_dir() => store,
-            Ok(store) => return Err(WorkspaceError::MissingRepository(store)),
-            Err(WorkspaceError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-                meta
-            }
-            Err(error) => return Err(error),
-        };
         let revision =
             Self::read_pointer(root)?.ok_or_else(|| WorkspaceError::Incomplete(root.to_owned()))?;
-        let store = Store::open_writable(store, Native::default())?;
         let store = Self::withholding(store.with_actor(actor.in_workspace(root)), &config)?;
         let mut workspace = Self {
             lock: Some(lock),
@@ -484,6 +485,7 @@ impl Workspace {
         }
         self.may_move()?;
         let revision = Revision {
+            timestamp: self.store.now(),
             predecessors: vec![working_copy.id],
             snapshot: working_copy.files,
             author: self.config.user(),
@@ -610,7 +612,8 @@ impl Workspace {
         let mut statements = Vec::new();
         if !conflicts.is_empty() {
             let subject = RecordId::Revision(revision.id().into());
-            let (payload, statement) = conflicts.statement(subject, self.config.user(), None);
+            let (payload, statement) =
+                conflicts.statement(self.store.now(), subject, self.config.user(), None);
             first.push(payload);
             statements.push(statement.encode());
         }
@@ -1058,6 +1061,7 @@ impl Workspace {
         self.log_draft(&working_copy);
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
+            timestamp: self.store.now(),
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Revision(working_copy.id),
@@ -1093,6 +1097,7 @@ impl Workspace {
         self.log_draft(&working_copy);
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
+            timestamp: self.store.now(),
             predecessors: vec![working_copy.id],
             description: description.id().into(),
             author: self.config.user(),
@@ -1123,6 +1128,7 @@ impl Workspace {
             return Ok(());
         }
         let revision = Revision {
+            timestamp: self.store.now(),
             predecessors: vec![working_copy.id],
             author: self.config.user(),
             ..working_copy.revision
@@ -1179,6 +1185,7 @@ impl Workspace {
         let head = Self::single_head(index, change)?;
         let reason = EncodedObject::attachment(reason.as_bytes());
         let statement = Statement {
+            timestamp: self.store.now(),
             subject: RecordId::Revision(head),
             kind: Kind::ABANDON,
             verdict: None,
@@ -1205,6 +1212,7 @@ impl Workspace {
         let abandoned: Revision = self.store.get(head)?;
         let empty = EncodedObject::attachment(b"");
         let revision = Revision {
+            timestamp: self.store.now(),
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: abandoned.base,
@@ -1279,6 +1287,7 @@ impl Workspace {
         }
         let conflicts = conflicts.with(merged);
         let revision = Revision {
+            timestamp: self.store.now(),
             predecessors: heads.clone(),
             snapshot,
             author: self.config.user(),
@@ -1368,10 +1377,12 @@ impl Workspace {
             Some(target) => target,
             None => self.target_name(on)?,
         };
-        let since = match (limit, self.store.head(&target)?) {
-            (Some(limit), Some(head)) => (head.seq + 1).saturating_sub(limit as u64),
-            _ => 0,
-        };
+        let since = self.store.held(target.id())?.map_or(0, |held| {
+            let start = *held.start();
+            limit.map_or(start, |n| {
+                (held.end() + 1).saturating_sub(n as u64).max(start)
+            })
+        });
         let query = LogQuery {
             target: target.clone(),
             since,

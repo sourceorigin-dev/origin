@@ -104,6 +104,7 @@ impl Repo {
         id[..8].copy_from_slice(&(n as u64).to_le_bytes());
         let change = ChangeId::from_bytes(id);
         let revision = Revision {
+            timestamp: origin_shared::Timestamp(0),
             change,
             predecessors: Vec::new(),
             base: Base::Acceptance(base),
@@ -183,6 +184,7 @@ fn land_with_requirement(bencher: Bencher<'_, '_>) {
                 Annotations::open(&repo.store).expect("`Annotations::open(&repo.store)` succeeds");
             let head = annotations.index().heads(change)[0];
             let result = Statement {
+                timestamp: origin_shared::Timestamp(0),
                 subject: RecordId::Revision(head),
                 kind: Kind::new("ci.test").expect("`Kind::new()` succeeds"),
                 verdict: Some(Verdict::Pass),

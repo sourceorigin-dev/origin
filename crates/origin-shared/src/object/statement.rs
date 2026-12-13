@@ -38,6 +38,8 @@ pub struct Statement {
     /// payload also hold here, because the input digests are equal. The issuer
     /// is whoever promoted it; the original keeps its own issuer.
     pub promoted_from: Option<StatementId>,
+    /// When the author says they made this record.
+    pub timestamp: super::Timestamp,
 }
 
 fields!(Statement {
@@ -49,6 +51,7 @@ fields!(Statement {
     payload,
     supersedes,
     promoted_from,
+    timestamp,
 });
 
 impl Record for Statement {

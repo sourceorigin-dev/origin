@@ -1191,6 +1191,7 @@ dependencies = [
  "thiserror",
  "toml",
  "tracing",
+ "url",
  "zstd",
 ]
 

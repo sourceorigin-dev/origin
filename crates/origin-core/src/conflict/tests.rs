@@ -40,6 +40,7 @@ fn a_path_resolves_once_its_entry_changes() {
         },
     ]);
     let (payload, statement) = conflicts.statement(
+        origin_shared::Timestamp(0),
         RecordId::Snapshot(snapshot(&marked)),
         "user:ada".parse().expect("`parse()` succeeds"),
         None,
@@ -75,6 +76,7 @@ fn only_a_user_author_leaves_a_revision_unresolved() {
         .write_all(std::slice::from_ref(&tree))
         .expect("`write_all(std::slice::from_ref(&tree))` succeeds");
     let revision = |author: &str| Revision {
+        timestamp: origin_shared::Timestamp(0),
         change: origin_shared::ChangeId::from_bytes([1; 16]),
         predecessors: Vec::new(),
         base: origin_shared::Base::Acceptance(EncodedObject::blob(b"base").id().into()),
@@ -89,8 +91,12 @@ fn only_a_user_author_leaves_a_revision_unresolved() {
         written: None,
     }]);
     let claims = |issuer: &str| {
-        let (payload, statement) =
-            conflicts.statement(subject, issuer.parse().expect("`parse()` succeeds"), None);
+        let (payload, statement) = conflicts.statement(
+            origin_shared::Timestamp(0),
+            subject,
+            issuer.parse().expect("`parse()` succeeds"),
+            None,
+        );
         store
             .write_all(&[payload])
             .expect("`write_all(&[payload])` succeeds");

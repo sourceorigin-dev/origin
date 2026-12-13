@@ -68,16 +68,20 @@ Encodings in detail:
 - A revision, statement and acceptance are their fields in declaration order.
   Integers are little endian, ids are their raw bytes, names and paths are a
   `u32` length then UTF-8, lists are a `u32` count then the items, and options
-  and enums are a tag byte then the value. An acceptance ends with a 64-byte
-  ed25519 signature of everything before it.
-Each kind's encoding is as follows:
-- A blob is its content, as is.
-- A tree is its entries, as `Tree` documents.
-- A revision, statement or acceptance is its fields in declaration order.
-  Integers are little endian, ids their raw bytes, names and paths a `u32`
-  length and UTF-8, lists a `u32` count and the items, and options and enums
-  a tag byte and the value. An acceptance ends with its 64-byte ed25519
-  signature of everything before it.
+  and enums are a tag byte then the value.
+
+Each record ends its body with a UTC timestamp in milliseconds since the
+Unix epoch, encoded as a little-endian `u64`. A revision or statement
+reports its author's clock. Push and fetch accept old offline work and refuse
+times more than five minutes ahead of the receiver. A promotion records
+the time of promotion, which can differ from its original. Retention
+still uses the time the node stored the statement. An authority signs
+the later of its clock and the previous acceptance's time on that target.
+Blob, tree and attachment encodings have no clock.
+
+The [canonical vectors](../crates/origin-shared/src/object/vectors.txt)
+give the full BLAKE3 ID and hexadecimal bytes of each
+[sample](../crates/origin-shared/src/object/tests.rs), in order.
 
 ```rust
 /// One immutable version of a change.
@@ -89,6 +93,7 @@ struct Revision {
     snapshot: TreeId,
     description: AttachmentId,      // the intent, written for humans and agents
     author: Principal,
+    timestamp: Timestamp,
 }
 
 /// An attributable claim about another record.
@@ -101,6 +106,7 @@ struct Statement {
     payload: Option<AttachmentId>,  // free-form, defined by whoever owns the kind
     supersedes: Option<StatementId>,// only a statement from the same issuer
     promoted_from: Option<StatementId>, // set on a promotion: the original result
+    timestamp: Timestamp,
 }
 
 /// One landing on a target. The authority's ed25519 signature over the
@@ -113,6 +119,7 @@ struct AcceptanceBody {
     landed: Vec<Source>,            // a revision, or another target's acceptance
     evidence: Vec<StatementId>,     // the statements the policy relied on
     policy: Option<AcceptanceId>,   // the policy in force; None only for policy's first
+    timestamp: Timestamp,
 }
 ```
 
@@ -446,9 +453,11 @@ permissions or land rules is a landing on `policy`:
 
 ```toml
 # policy.toml, in the snapshot of the `policy` target
+repository_seed = "<64 lowercase hex digits>"
+issuer = "https://accounts.example.org"
 
 [nodes]
-hosted = "<hex ed25519 public key>"
+hosted = "ed25519:<64 lowercase hex digits>"
 
 [groups]
 maintainers = ["user:alice"]
@@ -532,8 +541,9 @@ store makes another instance of the same repository.
 A clone trusts the first connection and saves the ID in `.origin/identity`
 beside `.origin/remote`. When the first policy acceptance is present,
 Origin checks its signature and compares its ID with the saved one.
-A shallow clone whose log begins later relies on the saved ID. This
-keeps older policy history out of a tip-only clone.
+A tip-only clone verifies the full policy chain before saving the ID.
+Earlier policy records stay outside the visible log. On reconnect the
+clone uses the saved ID even when its log begins after the first policy.
 
 `origin remote <url>` changes the address and keeps that ID. Local
 connections check the open store. Over HTTP, a clone reads the ID once
@@ -545,10 +555,9 @@ The server returns 409 before running the operation if the name now
 points elsewhere. Older servers reject `@` in names. SDK callers can
 use `Repo::identity` and `Repo::pinned` for the same check.
 
-Stores created before random seeds can share an identity if their first
-signed policies were identical. A shallow clone without a saved identity
-cannot reconnect safely. Keep any local work and clone again in a separate
-directory from a trusted source.
+The optional `[genesis]` table in the static server configuration maps
+repository names to the IDs printed by `origin repo create`. The server
+checks each configured ID before resuming work for that repository.
 
 ## Hosting repositories
 
@@ -919,6 +928,22 @@ twice.
 
 ## Permissions and credentials
 
+A repository either uses local IDs or names one identity provider in the
+founding policy. `origin repo create --issuer <url>` records its exact HTTP(S)
+URL without credentials, query or fragment. Adding, removing or changing
+the issuer later would reinterpret old records and is refused. An identity
+provider adapter must match that exact issuer and encode its verified
+subject (`sub`). Static and scoped credentials already name encoded IDs.
+Handles, task descriptions and other mutable labels stay out of records.
+
+A principal ID encodes a nonempty UTF-8 subject. ASCII letters, digits,
+hyphens and dots pass through, except a leading dot. Every other byte,
+including underscore and that leading dot, becomes `_` followed by two
+lowercase hex digits. For example, `.a|b_c` becomes `_2ea_7cb_5fc`.
+Reject noncanonical escapes, invalid UTF-8 and encoded IDs over 255 bytes.
+People and agents acting for them use `user:<id>`. A worker acting on its
+own behalf uses `node:<id>`.
+
 Path rules map a path to `none`, `read` or `write` for everyone, groups and
 users. The most specific rule wins. Paths no rule mentions are writable by
 signed-in callers and readable by anonymous ones.
@@ -1023,13 +1048,24 @@ nothing.
 
 ## Signing
 
+An algorithm byte precedes each binary public key and signature. Only
+`01` is assigned, for Ed25519 (32 key bytes, 64 signature bytes). Unknown
+tags fail decoding. Policy keys and JSON signatures use `ed25519:` and
+lowercase hex. The local secret file stays a raw Ed25519 seed.
+
+An acceptance is the kind byte `05`, body, signature algorithm byte and
+signature. The signature covers everything through the algorithm byte.
+A scoped token is `origin1.<claims hex>.<tag and signature hex>`. It signs
+the bytes `origin token 1`, a zero byte, the claims and the algorithm byte.
+A future algorithm needs its own tag, lengths and verification rules.
+Existing IDs, signed messages and verifiers stay unchanged.
+
 Each node has an ed25519 key, kept outside the repository in
 `~/.config/origin/node.key` (or `$ORIGIN_CONFIG_DIR`). Its public key is
 published in the policy's `[nodes]`.
 
 - Authorities sign the acceptances they write. A fetch verifies signatures
-  against the keys on the [policy chain](#fetching-chains). A clone that
-  starts partway through `policy` trusts the remote for that starting point.
+  against the keys on the [policy chain](#fetching-chains) back to genesis.
 - The node key also signs scoped tokens.
 - Other records are attributed by the node that receives them, which has
   already authenticated the sender.
@@ -1084,7 +1120,8 @@ of that cursor.
 
 - **`clone`** fetches the tips of `policy` and one target (`main` by
   default), with the changes that tip landed, then its snapshot. Older
-  acceptances, and what they landed, stay on the remote. Other snapshots are
+  code acceptances and their changes stay on the remote. The clone verifies
+  policy back to genesis and keeps earlier policy records outside its log. Other snapshots are
   fetched lazily, when a command needs them.
 - **`push`** shares revisions and statements. It never lands anything:
   sharing work and accepting it are separate steps.
@@ -1141,7 +1178,7 @@ A fetch brings the chain of each target this node follows (those it holds and
 those asked for), starting after the last acceptance it holds. Of a target it
 holds nothing of, it brings only the tip, and its chain starts there
 (`Store::append_fetched`), so a clone costs the same however long the history,
-plus any policy changes since that tip. When this node already holds another
+plus the history of the policy itself. When this node already holds another
 non-`policy` target, a newly followed target reads its remote log and keeps its
 chain from seq 0 if it lands an acceptance on a held chain (or another fetched
 chain), from the earliest acceptance a held chain landed, or else only its tip,
@@ -1161,20 +1198,15 @@ Each new policy snapshot must contain a valid `policy.toml` naming an
 authority for `policy`. The fetch reads an advance's snapshot only once
 its signature verifies. It checks signatures as follows.
 
-- At seq 0, `policy` verifies against its own key. When this node first
-  follows `policy` at a later seq, it trusts that one entry without fetching
-  its predecessor to check the signature. The entry must still name its
-  predecessor as its governing policy. Every advance, even in the same
-  fetch, must be signed by the authority its predecessor names.
+- At seq 0, `policy` verifies against its own key. Each advance must name
+  its predecessor as its governing policy and carry the signature of the
+  authority that predecessor names.
 - Any other acceptance is governed by the policy it names, which must be on
   this node's verified chain of `policy`.
-- A policy from before this node's chain of `policy` starts counts if the
-  chain's first acceptance leads back to it through `prev`, one policy
-  acceptance per seq, each naming the policy that governed it. This node fetches
-  the acceptances it walks as it needs them, and keeps them, so it can serve
-  them in turn. It takes the history before that first acceptance from the
-  remote on trust: the client isn't the gatekeeper, the authority checks
-  everything a push sends.
+- On first contact a clone follows the policy tip's predecessors to
+  genesis, verifies the signatures and issuer in forward order, and stores
+  the earlier policy acceptances and snapshots without following their
+  landed changes. An older policy can govern only if that chain contains it.
 - Any other acceptance this node only stores, such as a fetched revision's
   base, never governs anything.
 
@@ -1475,8 +1507,23 @@ new one, and once `commit` returns, a crash loses none of them.
 The main working copy keeps its store in `.origin/`. A server can keep the same
 store layout directly in the directory configured for the repository.
 
+The store's `layout` file contains exactly `1` and a newline. Initialization
+publishes it durably after creating the store. Local commands and servers
+refuse missing, malformed and unknown versions. Unversioned prototypes
+are disposable. Export their files with the old binary and initialize a
+new repository to keep working on those files.
+
+Version 1 is the first supported layout. There is no older migration to
+run. A future upgrade must lock the store, resume from the last durable
+version, perform each step idempotently and publish its new marker last.
+Layout versions describe where bytes live. Moving records preserves their
+bytes, IDs and signatures. A future record encoding must remain distinguishable
+from every existing encoding and keep the old decoders and verifiers.
+
 ```
 .origin/
+  layout                                 # storage layout version
+  identity                               # signed founding policy ID saved at clone
   objects/loose/<2 hex>/<62 hex>         # zstd objects, recently written
   objects/packs/<id>.{pack,idx}          # small objects, compacted
   objects/packs/manifest                 # the packs in use; replacing it publishes packs

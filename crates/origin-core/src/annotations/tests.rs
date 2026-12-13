@@ -54,6 +54,7 @@ pub(super) fn revision_on_state(
     files: &[(&str, &str)],
 ) -> RevisionId {
     let acceptance = AcceptanceBody {
+        timestamp: origin_shared::Timestamp::now(),
         target: target.id(),
         seq: 0,
         prev: None,
@@ -65,6 +66,7 @@ pub(super) fn revision_on_state(
     .sign(&NodeKey::from_bytes(&[1; 32]))
     .encode();
     let encoded = Revision {
+        timestamp: origin_shared::Timestamp(0),
         change: ChangeId::from_bytes([change; 16]),
         predecessors: predecessors.to_vec(),
         base: Base::Acceptance(acceptance.id().into()),
@@ -89,6 +91,7 @@ pub(super) fn check(
     inputs: Option<(&[&str], bool)>,
 ) -> Statement {
     Statement {
+        timestamp: origin_shared::Timestamp(0),
         subject: RecordId::Revision(revision),
         kind: Kind::new(kind).expect("`Kind::new(kind)` succeeds"),
         verdict: Some(verdict),
@@ -275,6 +278,7 @@ fn reserved_kinds_have_authors() {
         .write_all(std::slice::from_ref(&rebased))
         .expect("`write_all(std::slice::from_ref(&rebased))` succeeds");
     let reserved = |kind: Kind, issuer: &str| Statement {
+        timestamp: origin_shared::Timestamp(0),
         subject: RecordId::Revision(rebased.id().into()),
         kind,
         verdict: None,
@@ -363,6 +367,7 @@ fn only_the_creator_of_a_change_abandons_it() {
     let merged = write(vec![taken, root], "user:eve");
     let abandons = |subject, issuer: &str| {
         let statement = Statement {
+            timestamp: origin_shared::Timestamp(0),
             subject: RecordId::Revision(subject),
             kind: Kind::ABANDON,
             verdict: None,

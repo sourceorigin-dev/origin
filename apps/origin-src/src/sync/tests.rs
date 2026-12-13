@@ -49,6 +49,7 @@ impl Client {
             "laptop".parse().expect("the text parses"),
             "user:ada".parse().expect("the text parses"),
         )
+        .expect("the repositories match")
     }
 
     /// Writes a revision of `change` with `files` on `base`, with every object
@@ -66,6 +67,7 @@ impl Client {
             .collect();
         let description = EncodedObject::attachment(b"work");
         let revision = Revision {
+            timestamp: origin_shared::Timestamp(0),
             change: ChangeId::from_bytes([change; 16]),
             predecessors: predecessors.to_vec(),
             base,
@@ -120,6 +122,7 @@ fn append_policy(server: &Repo, state: TreeId) {
     let tip = server.tip(&TargetName::POLICY);
     let key = NodeKey::from_bytes(&[7; 32]);
     let policy = AcceptanceBody {
+        timestamp: origin_shared::Timestamp::now(),
         target: TargetName::POLICY.id(),
         seq: tip.seq + 1,
         prev: Some(tip.acceptance),
@@ -234,11 +237,11 @@ fn a_node_that_holds_nothing_of_a_chain_fetches_only_its_tip() {
         assert_eq!(client.store.log(&target).expect("the log is read"), [tip]);
     }
     assert!(
-        !client
+        client
             .store
             .contains(previous.into())
             .expect("the store answers"),
-        "neither tip needs the previous policy"
+        "the previous policy is verified and stored outside the tip log"
     );
     let peer = Client::answered_in_parts(&client.store, Pack::LIMIT);
     peer.sync()
@@ -569,6 +572,7 @@ fn acceptances_that_do_not_verify_are_refused() {
         .body()
         .state;
     let forged = AcceptanceBody {
+        timestamp: origin_shared::Timestamp::now(),
         target: TargetName::MAIN.id(),
         seq: 1,
         prev: Some(tip.acceptance),
@@ -623,6 +627,7 @@ fn only_the_chain_of_policy_governs() {
     let append_main = |policy: AcceptanceId, key: &NodeKey| {
         let tip = server.tip(&TargetName::MAIN);
         let acceptance = AcceptanceBody {
+            timestamp: origin_shared::Timestamp::now(),
             target: TargetName::MAIN.id(),
             seq: tip.seq + 1,
             prev: Some(tip.acceptance),
@@ -658,6 +663,7 @@ fn only_the_chain_of_policy_governs() {
     );
     let attacker = NodeKey::from_bytes(&[8; 32]);
     let fake = AcceptanceBody {
+        timestamp: origin_shared::Timestamp::now(),
         target: TargetName::POLICY.id(),
         seq: 0,
         prev: None,
@@ -748,6 +754,7 @@ fn each_acceptance_of_policy_is_governed_by_the_one_before() {
         let genesis = server.tip(&TargetName::POLICY).acceptance;
         let old = NodeKey::from_bytes(&[7; 32]);
         let rotation = AcceptanceBody {
+            timestamp: origin_shared::Timestamp::now(),
             target: TargetName::POLICY.id(),
             seq: 1,
             prev: Some(genesis),
@@ -767,6 +774,7 @@ fn each_acceptance_of_policy_is_governed_by_the_one_before() {
             .expect("the chains are fetched");
         let rotation: AcceptanceId = rotation.encode().id().into();
         let reverted = AcceptanceBody {
+            timestamp: origin_shared::Timestamp::now(),
             target: TargetName::POLICY.id(),
             seq: 2,
             prev: Some(rotation),
@@ -1372,6 +1380,7 @@ fn pushes_refuse_stale_changes_and_bases_the_remote_lacks() {
     let local = TargetName::new("local").expect("the name is valid");
     let key = NodeKey::from_bytes(&[9; 32]);
     let genesis = AcceptanceBody {
+        timestamp: origin_shared::Timestamp::now(),
         target: local.id(),
         seq: 0,
         prev: None,
@@ -1419,6 +1428,7 @@ fn each_part_of_a_push_expects_the_heads_the_parts_before_left() {
 fn revisions_go_with_their_reserved_statements() {
     let [first, second] = [1, 2].map(|n| RevisionId::from(ObjectId::from_bytes([n; 32])));
     let revision = |change| Revision {
+        timestamp: origin_shared::Timestamp(0),
         change: ChangeId::from_bytes([change; 16]),
         predecessors: Vec::new(),
         base: Base::Revision(first),
@@ -1568,6 +1578,7 @@ fn a_push_in_parts_never_lands_an_abandoned_revision() {
             .expect("the chains are fetched");
         let revision = if fill {
             let mut revision = Revision {
+                timestamp: origin_shared::Timestamp(0),
                 change: ChangeId::from_bytes([1; 16]),
                 predecessors: Vec::new(),
                 base: main_tip(&client.store),

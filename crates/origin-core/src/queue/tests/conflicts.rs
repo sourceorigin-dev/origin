@@ -56,11 +56,13 @@ fn unresolved_conflicts_never_land() {
         }])
     };
     let foreign = conflicts(marked).statement(
+        origin_shared::Timestamp(0),
         RecordId::Revision(revision),
         "user:eve".parse().expect("`parse()` succeeds"),
         None,
     );
     let (payload, statement) = conflicts(marked).statement(
+        origin_shared::Timestamp(0),
         RecordId::Revision(revision),
         "user:ada".parse().expect("`parse()` succeeds"),
         None,
@@ -104,6 +106,7 @@ fn unresolved_conflicts_never_land() {
 
     let edited = repo.change_on_main(2, &[("file", "Heading\n=======\n")]);
     let (payload, statement) = conflicts(marked).statement(
+        origin_shared::Timestamp(0),
         RecordId::Revision(edited),
         "user:ada".parse().expect("`parse()` succeeds"),
         None,

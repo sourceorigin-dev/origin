@@ -11,6 +11,7 @@ use std::io::{self, Read};
 
 use crate::ObjectId;
 
+pub(crate) use acceptance::ED25519;
 pub use acceptance::{
     Acceptance, AcceptanceBody, BadSignature, NodeKey, NodePublicKey, Signature, Source,
 };
@@ -27,6 +28,42 @@ mod errors;
 mod revision;
 mod statement;
 mod tree;
+
+/// Milliseconds since the Unix epoch, in UTC.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+    utoipa::ToSchema,
+)]
+pub struct Timestamp(pub u64);
+
+impl Timestamp {
+    /// Reads the record clock. Times before the epoch count as zero.
+    #[must_use]
+    pub fn now() -> Self {
+        let elapsed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        Self(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+    }
+}
+
+impl Field for Timestamp {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.0.write(out);
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        reader.u64().map(Self)
+    }
+}
 
 /// The kind of an object, stored as the first byte of its encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -145,6 +182,20 @@ macro_rules! object {
 }
 
 object!(Tree, Revision, Statement, Acceptance);
+
+impl Object {
+    /// Whether this object's author time is within the receiving node's
+    /// five-minute allowance at `now`. Only revisions and statements have one.
+    #[must_use]
+    pub fn admissible_at(&self, now: Timestamp) -> bool {
+        let authored = match self {
+            Self::Revision(revision) => revision.timestamp,
+            Self::Statement(statement) => statement.timestamp,
+            _ => return true,
+        };
+        authored.0 <= now.0.saturating_add(5 * 60 * 1000)
+    }
+}
 
 /// An object's encoding together with its id.
 ///

@@ -120,7 +120,7 @@ impl Workspace {
         let rights = remote.whoami()?;
         Self::save_access(&store, &url.to_string(), &config, &rights, true)?;
         let store = store.with_withheld(rights.paths);
-        let sync = Sync::new(&store, &remote, config.node().clone(), config.user());
+        let sync = Sync::new(&store, &remote, config.node().clone(), config.user())?;
         let cursor = sync.moved(None)?.cursor;
         sync.fetch_chains(slice::from_ref(target))?;
         let tip = store
@@ -132,6 +132,7 @@ impl Workspace {
         let empty_tree = Tree::default().encode();
         let empty_description = EncodedObject::attachment(b"");
         let revision = Revision {
+            timestamp: store.now(),
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Acceptance(tip.acceptance),
@@ -144,11 +145,8 @@ impl Workspace {
         let id: RevisionId = encoded.id().into();
         let mut workspace = Self::at(root, store, config, id);
         workspace.write(&[vec![empty_tree.clone(), empty_description], vec![encoded]])?;
-        workspace.write_durably(
-            workspace.store.root().join(Store::<Native>::IDENTITY),
-            format!("{identity}\n").as_bytes(),
-        )?;
-        workspace.store.repository_id().map_err(RemoteError::from)?;
+        let actual = workspace.store.repository_id().map_err(RemoteError::from)?;
+        crate::policy::Unverified::check_identity(identity, actual).map_err(RemoteError::from)?;
         workspace.write_durably(
             workspace.store.root().join(Self::REMOTE),
             format!("{url}\n").as_bytes(),
@@ -258,7 +256,7 @@ impl Workspace {
 
     /// Returns a sync with `remote`, as this node, for its user.
     pub(super) fn sync<'s>(&'s self, remote: &'s Remote) -> Sync<'s> {
-        Sync::new(
+        Sync::connected(
             &self.store,
             remote,
             self.config.node().clone(),

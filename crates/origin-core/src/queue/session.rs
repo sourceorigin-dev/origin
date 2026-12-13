@@ -47,6 +47,7 @@ pub(super) struct Session<'q, 'a, P> {
     /// The target's latest acceptance, and its snapshot.
     pub(super) tip: Head,
     pub(super) state: TreeId,
+    pub(super) timestamp: origin_shared::Timestamp,
     /// The statements, through an index brought up to date when the lock was
     /// taken.
     pub(super) annotations: &'q mut Annotations<'a, P>,
@@ -167,6 +168,7 @@ impl<P: Platform> Session<'_, '_, P> {
         // INVARIANT: held until the rebased revision is published, so no push diverges the change.
         let _publishing = self.publishing(revision.change, id)?;
         let rebased = Revision {
+            timestamp: self.store().now(),
             predecessors: vec![id],
             base: tip,
             snapshot: merge.tree,
@@ -219,7 +221,11 @@ impl<P: Platform> Session<'_, '_, P> {
         }
         let landed_policy = if self.onto == TargetName::POLICY {
             self.queue.authorize(&self.policy, &self.onto)?;
-            Some(Queue::check_policy(store, candidate.state)?)
+            let next = Queue::check_policy(store, candidate.state)?;
+            self.policy
+                .successor(&next)
+                .map_err(LandError::InvalidPolicy)?;
+            Some(next)
         } else {
             None
         };
@@ -269,6 +275,7 @@ impl<P: Platform> Session<'_, '_, P> {
         }
 
         let acceptance = AcceptanceBody {
+            timestamp: store.now().max(self.timestamp),
             target: self.onto.id(),
             seq: self.tip.seq + 1,
             prev: Some(self.tip.acceptance),
@@ -288,6 +295,7 @@ impl<P: Platform> Session<'_, '_, P> {
             seq: acceptance.body().seq,
             acceptance: id,
         };
+        self.timestamp = acceptance.body().timestamp;
         self.state = candidate.state;
         if let Some(policy) = landed_policy {
             self.policy = policy;
@@ -329,7 +337,7 @@ impl<P: Platform> Session<'_, '_, P> {
         let current = self
             .annotations
             .current(subject, &Kind::CONFLICT, &issuer)?;
-        let (payload, conflict) = conflicts.statement(subject, issuer, current);
+        let (payload, conflict) = conflicts.statement(self.store().now(), subject, issuer, current);
         let unchanged = match current {
             Some(id) => self.store().get(id)?.payload == conflict.payload,
             None => false,

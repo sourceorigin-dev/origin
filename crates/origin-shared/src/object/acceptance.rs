@@ -9,12 +9,15 @@ use crate::{AcceptanceId, ObjectId, ParseIdError, RevisionId, StatementId, Targe
 
 pub use ed25519_dalek::Signature;
 
+pub(crate) const ED25519: u8 = 1;
+const PREFIX: &str = "ed25519:";
+
 /// One landing on a target, signed by the target's authority.
 ///
 /// Each acceptance names the one before it on the target, forming a hash
 /// chain, and its sequence number is its position in the target's log.
 ///
-/// In JSON, it is the body's fields plus the signature in hex.
+/// In JSON, its signature is `ed25519:` followed by lowercase hex.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct Acceptance {
     #[serde(flatten)]
@@ -74,6 +77,8 @@ pub struct AcceptanceBody {
     /// The acceptance of the `policy` target in force when this one landed.
     /// Absent only for the first acceptance of `policy` itself.
     pub policy: Option<AcceptanceId>,
+    /// The authority’s time, at least the preceding acceptance’s.
+    pub timestamp: super::Timestamp,
 }
 
 fields!(AcceptanceBody {
@@ -84,6 +89,7 @@ fields!(AcceptanceBody {
     landed,
     evidence,
     policy,
+    timestamp,
 });
 
 impl AcceptanceBody {
@@ -103,6 +109,7 @@ impl AcceptanceBody {
     fn signed_bytes(&self) -> Vec<u8> {
         let mut bytes = vec![ObjectKind::Acceptance as u8];
         self.write(&mut bytes);
+        bytes.push(ED25519);
         bytes
     }
 }
@@ -138,30 +145,39 @@ impl Source {
 
 impl Field for Signature {
     fn write(&self, out: &mut Vec<u8>) {
+        out.push(ED25519);
         out.extend_from_slice(&self.to_bytes());
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tag = reader.u8()?;
+        if tag != ED25519 {
+            return Err(DecodeError::UnknownTag {
+                field: "signature algorithm",
+                tag,
+            });
+        }
         reader.array().map(|bytes| Self::from_bytes(&bytes))
     }
 }
 
-/// Serializes signatures as lowercase hex in JSON.
+/// Serializes signatures with their algorithm prefix in JSON.
 mod signature_hex {
     use serde::{Deserialize, Deserializer, Serializer, de};
 
-    use super::{Signature, hex};
+    use super::{PREFIX, Signature, hex};
 
     pub fn serialize<S: Serializer>(
         signature: &Signature,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&hex::string(&signature.to_bytes()))
+        serializer.serialize_str(&format!("{PREFIX}{}", hex::string(&signature.to_bytes())))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Signature, D::Error> {
         let text = String::deserialize(deserializer)?;
-        hex::decode::<{ ed25519_dalek::SIGNATURE_LENGTH }>(&text)
+        text.strip_prefix(PREFIX)
+            .and_then(hex::decode)
             .map(|bytes| Signature::from_bytes(&bytes))
             .ok_or_else(|| de::Error::custom(format!("invalid signature `{text}`")))
     }
@@ -212,6 +228,14 @@ impl NodeKey {
 }
 
 impl NodePublicKey {
+    /// The algorithm tag and the public key's raw bytes.
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; 1 + ed25519_dalek::PUBLIC_KEY_LENGTH] {
+        let mut bytes = [ED25519; 1 + ed25519_dalek::PUBLIC_KEY_LENGTH];
+        bytes[1..].copy_from_slice(self.0.as_bytes());
+        bytes
+    }
+
     /// Returns whether `signature` is this key's signature of `bytes`.
     pub(crate) fn verifies(&self, bytes: &[u8], signature: &Signature) -> bool {
         self.0.verify_strict(bytes, signature).is_ok()
@@ -224,13 +248,13 @@ impl fmt::Debug for NodeKey {
     }
 }
 
-/// A node's public key, displayed as lowercase hex.
+/// A node's public key, displayed as `ed25519:` and lowercase hex.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodePublicKey(VerifyingKey);
 
 impl fmt::Display for NodePublicKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&hex::string(self.0.as_bytes()))
+        write!(f, "{PREFIX}{}", hex::string(self.0.as_bytes()))
     }
 }
 
@@ -239,7 +263,9 @@ impl FromStr for NodePublicKey {
     type Err = ParseIdError;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        hex::decode(input)
+        input
+            .strip_prefix(PREFIX)
+            .and_then(hex::decode)
             .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
             .map(Self)
             .ok_or_else(|| ParseIdError {

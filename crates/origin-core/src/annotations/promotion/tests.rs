@@ -52,6 +52,7 @@ fn target_paths_are_read_from_the_base() {
 
     let based = |base, change| {
         let revision = Revision {
+            timestamp: origin_shared::Timestamp(0),
             change: ChangeId::from_bytes([change; 16]),
             predecessors: Vec::new(),
             base,

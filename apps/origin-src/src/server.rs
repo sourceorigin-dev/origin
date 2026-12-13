@@ -54,6 +54,10 @@ pub struct ServerConfig {
     /// Maps each public repository name to its store directory.
     #[serde(default)]
     pub repos: BTreeMap<RepoName, PathBuf>,
+    /// Optional repository IDs by name. Startup fails if a name is missing
+    /// from `[repos]` or the repository ID differs.
+    #[serde(default)]
+    pub genesis: BTreeMap<RepoName, origin_shared::AcceptanceId>,
     /// Static tokens.
     #[serde(default)]
     pub tokens: StaticTokens,
@@ -105,10 +109,20 @@ impl ServerConfig {
     ///
     /// Fails if `root` isn't empty, or if the key or the repository cannot be
     /// written.
-    pub fn create_repo(&self, root: &Path, admin: Option<&Principal>) -> anyhow::Result<()> {
+    pub fn create_repo(
+        &self,
+        root: &Path,
+        admin: Option<&Principal>,
+        issuer: Option<String>,
+    ) -> anyhow::Result<()> {
         let node = self.node()?;
-        let policy = Policy::initial(&node.name, &node.key()?.public(), admin);
-        OriginService::create(root.to_owned(), node, &policy)?;
+        let mut policy = Policy::initial(&node.name, &node.key()?.public(), admin);
+        if let Some(issuer) = issuer {
+            policy = format!("issuer = {}\n{policy}", toml::Value::String(issuer));
+            toml::from_str::<Policy>(&policy).context("invalid initial policy")?;
+        }
+        let service = OriginService::create(root.to_owned(), node, &policy)?;
+        println!("Repository ID: {}", service.repository_id()?);
         println!(
             "Created a repository in {}: node:{} is the authority of `policy` and `main`",
             root.display(),
@@ -157,16 +171,25 @@ impl ServerConfig {
             .init();
         let node = self.node()?;
         let credentials = Credentials::new(node.key()?.public(), Box::new(self.tokens));
+        let mut pins = self.genesis;
         let mut catalog = StaticCatalog::default();
         for (name, path) in self.repos {
             let service = OriginService::open(path, node.clone())
                 .with_context(|| format!("cannot serve repository `{name}`"))?;
+            if let Some(expected) = pins.remove(&name) {
+                crate::policy::Unverified::check_identity(expected, service.repository_id()?)
+                    .with_context(|| format!("cannot identify repository `{name}`"))?;
+            }
             catalog
                 .insert(name.clone(), service)
                 .with_context(|| format!("cannot identify repository `{name}`"))?
                 .resume_waiting()
                 .with_context(|| format!("cannot read the landings waiting in `{name}`"))?;
         }
+        anyhow::ensure!(
+            pins.is_empty(),
+            "genesis configured for an unknown repository"
+        );
         catalog.compact_in_background();
         let repositories = Repositories::new(catalog, credentials);
         let runtime = tokio::runtime::Builder::new_multi_thread()

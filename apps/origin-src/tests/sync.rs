@@ -307,3 +307,35 @@ fn a_repository_with_a_remote_is_no_remote() {
     let error = other.fails(&["push"]);
     assert!(error.contains("has a remote of its own"), "{error}");
 }
+
+#[test]
+fn a_tip_clone_accepts_a_restore_but_refuses_an_independent_fork() {
+    let owner = User::new("ada");
+    let source = Repo::init(&owner);
+    for description in ["First update", "Second update"] {
+        source.ok(&["new", "--on", "policy", description]);
+        let policy = source.read("policy.toml");
+        source.write("policy.toml", &format!("{policy}\n# {description}\n"));
+        source.ok(&["land"]);
+    }
+    let url = source.root().to_str().expect("a UTF-8 path");
+    let clone = Repo::clone(&owner, url, &[]);
+    let log = clone.ok(&["log", "policy"]);
+    assert!(
+        log.contains("Second update") && !log.contains("First update"),
+        "{log}"
+    );
+    let genesis = clone.read(".origin/identity");
+    let fork = Repo::init(&owner);
+    let backup = source.path("backup");
+    fs::rename(source.path(".origin"), &backup).expect("the stopped store is backed up");
+    fs::rename(fork.path(".origin"), source.path(".origin")).expect("the fork takes its path");
+    for command in ["fetch", "push"] {
+        let error = clone.fails(&[command]);
+        assert!(error.contains(genesis.trim()), "{error}");
+    }
+    fs::rename(source.path(".origin"), fork.path(".origin")).expect("the fork moves back");
+    fs::rename(backup, source.path(".origin")).expect("the original is restored");
+    clone.ok(&["fetch"]);
+    clone.ok(&["push"]);
+}

@@ -269,8 +269,17 @@ impl<'a, P: Platform> Annotations<'a, P> {
             .map(|head| head.to_hex() + "\n")
             .collect::<String>();
         let payload = EncodedObject::attachment(list.as_bytes());
+        let subject = RecordId::Revision(heads[0]);
+        if let Some(flag) = self.listed(subject)?.into_iter().find(|entry| {
+            entry.statement.kind == Kind::DIVERGENT
+                && entry.statement.issuer == issuer
+                && entry.statement.payload == Some(payload.id().into())
+        }) {
+            return Ok(Some(flag.id));
+        }
         let statement = Statement {
-            subject: RecordId::Revision(heads[0]),
+            timestamp: self.store.now(),
+            subject,
             kind: Kind::DIVERGENT,
             verdict: None,
             issuer,
