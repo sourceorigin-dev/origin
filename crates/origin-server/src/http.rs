@@ -179,7 +179,7 @@ enum Access {
 
 impl Repository {
     fn visible(&self, caller: &Caller) -> Result<bool, HttpError> {
-        if self.state == RepoState::Suspended {
+        if self.state == RepoState::Suspended || !self.service.sees_repository(caller)? {
             return Ok(false);
         }
         let actual = self
@@ -192,7 +192,7 @@ impl Repository {
                 self.id, self.genesis
             ))));
         }
-        Ok(self.service.sees_repository(caller)?)
+        Ok(true)
     }
 }
 

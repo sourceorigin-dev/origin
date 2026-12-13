@@ -536,16 +536,17 @@ and an `Arc<OriginService>`. Reuse open handles by stable ID across
 renames. Keep blocking store opens off the async executor. Before
 retrying queued work, verify the pin with `OriginService::genesis` and
 check that the repository is active. The router compares the pin with
-the verified ID on the open service on every lookup, including listings.
+the verified ID on the open service before serving or listing a repository.
 
 - Active repositories use the caller's ordinary rights.
 - Read-only repositories allow reads, including fetches that use POST.
   They report read-only rights in `whoami` and refuse pushes, promotions,
   landings, target creation and token issuance with HTTP 403.
 - Suspended repositories disappear from listings and return HTTP 404.
-- A failed lookup or a mismatched pin returns HTTP 503. Clients can retry.
-  A listing logs and skips entries whose pin cannot be verified. The
-  router keeps no previous catalog answer.
+- A failed lookup returns HTTP 503. Clients can retry. A pin mismatch
+  returns 503 to readers. Other callers still get 404. Listings log and
+  skip readable entries whose pin cannot be verified. The router keeps
+  no previous catalog answer.
 
 An async `Authenticator` returns a `Caller::Principal`. Supply a `Scope`
 to narrow the principal's policy rights and set an expiry. Reject a bad

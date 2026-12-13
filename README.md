@@ -292,9 +292,11 @@ key = "node.key"         # its secret key, created if missing
 Clone the configured repository with `origin clone http://127.0.0.1:7878/team/demo`.
 The default directory is `demo`. A server name has exactly two parts,
 `<namespace>/<repo>`. Each accepts ASCII letters, digits, dots, underscores
-and hyphens. Neither may start with a dot. To move from a single name,
-change the key in `[repos]` and run `origin remote <new-url>` in each clone.
-The directory on the server can stay where it is.
+and hyphens. Neither may start with a dot. The last two URL segments
+name the repository. Any path before them belongs to the server URL.
+To move from a single name, change the key in `[repos]` and run
+`origin remote <new-url>` in each clone. The directory on the server
+can stay where it is.
 
 To check the store on every start, use
 `"team/demo" = { path = "repos/demo", genesis = "<id>" }` in `[repos]`.
