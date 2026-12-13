@@ -482,7 +482,7 @@ mod tests {
                 };
                 Ok::<_, Infallible>(tree.get(path).copied())
             })
-            .unwrap()
+            .expect("the inputs resolve")
     }
 
     /// The digest of `inputs` over a snapshot holding `files`.
@@ -528,7 +528,7 @@ mod tests {
     #[test]
     fn target_paths_are_read_from_the_target() {
         let checks = Inputs {
-            target_paths: vec![RepoPath::new("checks.toml").unwrap()],
+            target_paths: vec![RepoPath::new("checks.toml").expect("the path is valid")],
             ..inputs(&["src"], "cargo test")
         };
         let files = [("src", "v1"), ("checks.toml", "old")];
@@ -549,7 +549,7 @@ mod tests {
             "nor is the rest of the target"
         );
         let on_target = Inputs {
-            target_paths: vec![RepoPath::new("checks.toml").unwrap()],
+            target_paths: vec![RepoPath::new("checks.toml").expect("the path is valid")],
             ..inputs(&[], "cargo test")
         };
         assert_ne!(
