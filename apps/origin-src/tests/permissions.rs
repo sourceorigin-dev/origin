@@ -1,6 +1,8 @@
 //! End-to-end tests of permissions: what users see of a server's
 //! repository, and what they may change, using the real binary.
 
+#![expect(clippy::expect_used, reason = "Test helpers fail by panicking.")]
+
 mod common;
 
 use std::fs;
@@ -138,7 +140,7 @@ fn agents_act_with_scoped_tokens() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let token = String::from_utf8(output.stdout).unwrap();
+    let token = String::from_utf8(output.stdout).expect("the output is UTF-8");
 
     let agent = Repo::clone(
         &User::new("alice").with_token(token.trim()),
@@ -203,15 +205,20 @@ fn users_with_other_rights_take_changes_over() {
 #[test]
 fn users_sharing_a_repository_keep_their_own_rights() {
     let (_server, alice) = server();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
     let workspace = dir.path().join("bob");
     alice.workspace(&workspace, &[]);
-    let bob = |args: &[&str]| User::new("bob").command(&workspace, args).output().unwrap();
+    let bob = |args: &[&str]| {
+        User::new("bob")
+            .command(&workspace, args)
+            .output()
+            .expect("the command runs")
+    };
     assert!(bob(&["fetch"]).status.success());
 
     alice.write("README.md", "hello, alice\n");
     alice.ok(&["push"]);
-    fs::write(workspace.join("README.md"), "hello, bob\n").unwrap();
+    fs::write(workspace.join("README.md"), "hello, bob\n").expect("the file is written");
     let pushed = bob(&["push"]);
     let error = String::from_utf8_lossy(&pushed.stderr);
     assert!(error.contains("you may not change `README.md`"), "{error}");
@@ -222,16 +229,21 @@ fn users_who_never_synced_push_with_their_own_rights() {
     let server = Server::start();
     server.add_policy(RULES);
     let bob = Repo::clone(&User::new("bob"), &server.url(), &[]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
     let workspace = dir.path().join("alice");
     let alice = User::new("alice");
-    let path = workspace.to_str().unwrap();
+    let path = workspace.to_str().expect("the path is UTF-8");
     let made = alice
         .command(bob.root(), &["workspace", "new", path])
         .output();
-    assert!(made.unwrap().status.success());
-    let alice = |args: &[&str]| alice.command(&workspace, args).output().unwrap();
-    fs::write(workspace.join("README.md"), "hello\n").unwrap();
+    assert!(made.expect("the command runs").status.success());
+    let alice = |args: &[&str]| {
+        alice
+            .command(&workspace, args)
+            .output()
+            .expect("the command runs")
+    };
+    fs::write(workspace.join("README.md"), "hello\n").expect("the file is written");
     assert!(alice(&["describe", "Readme"]).status.success());
     let pushed = alice(&["push"]);
     assert!(
@@ -241,11 +253,18 @@ fn users_who_never_synced_push_with_their_own_rights() {
     );
 
     let access = bob.path(".origin/access");
-    let kept = || fs::read_dir(&access).unwrap().count();
+    let kept = || {
+        fs::read_dir(&access)
+            .expect("the directory is readable")
+            .count()
+    };
     let fetch = |scope: &[&str]| {
         let token = server.issue_token("user:alice", scope);
         let rotated = User::new("alice").with_token(&token);
-        let fetched = rotated.command(&workspace, &["fetch"]).output().unwrap();
+        let fetched = rotated
+            .command(&workspace, &["fetch"])
+            .output()
+            .expect("the command runs");
         assert!(fetched.status.success());
         kept()
     };
@@ -258,25 +277,28 @@ fn users_who_never_synced_push_with_their_own_rights() {
 #[test]
 fn tokens_of_one_user_keep_their_own_rights() {
     let (server, alice) = server();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
     let token = server.issue_token("user:alice", &["read src", "write src"]);
     let agent = User::new("alice").with_token(&token);
     let workspace = dir.path().join("agent");
     alice.workspace(&workspace, &[]);
-    let fetched = agent.command(&workspace, &["fetch"]).output().unwrap();
+    let fetched = agent
+        .command(&workspace, &["fetch"])
+        .output()
+        .expect("the command runs");
     assert!(fetched.status.success());
 
     let own = dir.path().join("own");
     alice.workspace(&own, &[]);
     assert_eq!(
-        fs::read_to_string(own.join("secrets/key")).unwrap(),
+        fs::read_to_string(own.join("secrets/key")).expect("the file is readable"),
         "hunter2\n"
     );
-    fs::write(own.join("README.md"), "hello, alice\n").unwrap();
+    fs::write(own.join("README.md"), "hello, alice\n").expect("the file is written");
     let pushed = User::new("alice")
         .command(&own, &["push"])
         .output()
-        .unwrap();
+        .expect("the command runs");
     assert!(
         pushed.status.success(),
         "{}",
