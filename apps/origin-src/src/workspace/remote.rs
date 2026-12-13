@@ -239,7 +239,7 @@ impl Workspace {
     fn open_remote(url: &RemoteUrl, config: &UserConfig) -> Result<Remote, WorkspaceError> {
         let remote = Remote::open_for(url, config)?;
         if let Remote::Local(service) = &remote
-            && Self::remote_url(service.store())?.is_some()
+            && Self::saved_remote(service.store())?.is_some()
         {
             return Err(WorkspaceError::RemoteWithRemote(url.clone()));
         }
