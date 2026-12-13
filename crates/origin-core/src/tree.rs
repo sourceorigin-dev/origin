@@ -150,7 +150,7 @@ enum OnConflict<'l> {
     /// Both versions between conflict markers labeled with these labels; see
     /// [`Conflicts::mark`].
     Mark([&'l str; 2]),
-    /// [`Store::UNKNOWN`], an entry neither side can have.
+    /// `Store::UNKNOWN`, an entry neither side can have.
     Unknown,
 }
 
@@ -203,7 +203,7 @@ impl<P: Platform> Store<P> {
         id: ObjectId::from_bytes([0; ObjectId::LEN]),
     };
 
-    /// Merges like [`Store::merge`], but puts [`Store::UNKNOWN`] where both
+    /// Merges like [`Store::merge`], but puts `Store::UNKNOWN` where both
     /// sides changed a path. This is how several merge bases become one, so
     /// that a merge from the result conflicts at those paths unless both sides
     /// agree.

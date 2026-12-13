@@ -5,10 +5,10 @@
 
 use origin_core::events::EventSink;
 use origin_core::permissions::{Caller, Scope};
-use origin_server::HostFuture;
-use origin_server::auth::Authenticator;
-use origin_server::server::{CatalogError, RepoCatalog, RepoState, Repository};
-use origin_shared::access::{InvalidToken, Token};
+use origin_server::auth::{AuthError, Authenticator};
+use origin_server::server::{RepoCatalog, RepoState, Repository};
+use origin_server::{HostError, HostFuture};
+use origin_shared::access::Token;
 use std::collections::BTreeMap;
 use std::slice;
 use std::sync::Arc;
@@ -274,9 +274,12 @@ fn code(error: Error) -> ErrorCode {
 struct Identity;
 
 impl Authenticator for Identity {
-    fn authenticate<'a>(&'a self, token: &'a str) -> HostFuture<'a, Result<Caller, InvalidToken>> {
+    fn authenticate<'a>(&'a self, token: &'a str) -> HostFuture<'a, Result<Caller, AuthError>> {
         Box::pin(async move {
             tokio::task::yield_now().await;
+            if token == "offline" {
+                return Err(HostError::new("provider offline").into());
+            }
             Ok(Caller::Principal {
                 principal: "user:ada".parse().expect("the principal parses"),
                 scope: Some(Scope {
@@ -300,25 +303,33 @@ impl RepoCatalog for LiveCatalog {
     fn resolve<'a>(
         &'a self,
         name: &'a RepoName,
-    ) -> HostFuture<'a, Result<Option<Repository>, CatalogError>> {
-        Box::pin(async move { Ok(self.list().await?.remove(name)) })
+        caller: &'a Caller,
+    ) -> HostFuture<'a, Result<Option<Repository>, HostError>> {
+        Box::pin(async move { Ok(self.list(caller).await?.remove(name)) })
     }
 
-    fn list(&self) -> HostFuture<'_, Result<BTreeMap<RepoName, Repository>, CatalogError>> {
+    fn list<'a>(
+        &'a self,
+        _caller: &'a Caller,
+    ) -> HostFuture<'a, Result<BTreeMap<RepoName, Repository>, HostError>> {
         Box::pin(async move {
             tokio::task::yield_now().await;
-            let entry = self.0.borrow().clone().ok_or("catalog offline")?;
+            let entry = self
+                .0
+                .borrow()
+                .clone()
+                .ok_or_else(|| HostError::new("catalog offline"))?;
             Ok(BTreeMap::from([entry]))
         })
     }
 }
 
 #[derive(Debug)]
-struct Wake(tokio::sync::mpsc::Sender<()>);
+struct Wake(watch::Sender<()>);
 
 impl EventSink for Wake {
     fn notify(&self) {
-        self.0.try_send(()).expect("the host receives the wakeup");
+        self.0.send_replace(());
     }
 }
 
@@ -333,7 +344,7 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
         &node.key().expect("the key is loaded").public(),
         None,
     );
-    let (wake, mut reader) = tokio::sync::mpsc::channel(1);
+    let (wake, reader) = watch::channel(());
     let service = OriginService::create(dir.path().join("store"), node, &policy)
         .expect("the repository is created")
         .with_event_sink(Wake(wake));
@@ -346,12 +357,14 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
     let original = RepoName::new("one/demo").expect("the name parses");
     let (catalog, live) = watch::channel(Some((original.clone(), entry.clone())));
     let base = Server::serve(Repositories::new(LiveCatalog(live), credentials)).await;
-    let client = Client::new(&base)
-        .expect("the client initializes")
-        .with_token("ada-token");
-    let expired = Client::new(&base)
-        .expect("the client initializes")
-        .with_token("expired");
+    let anonymous = Client::new(&base).expect("the client initializes");
+    let client = anonymous.clone().with_token("ada-token");
+    let offline = anonymous.clone().with_token("offline");
+    assert_eq!(
+        code(offline.repos().await.expect_err("the provider is offline")),
+        ErrorCode::Unavailable
+    );
+    let expired = anonymous.with_token("expired");
     assert_eq!(
         code(expired.repos().await.expect_err("the scope expired")),
         ErrorCode::Unauthorized
@@ -370,6 +383,9 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
         ErrorCode::NotFound
     );
     assert_eq!(main_head(&new).await, other);
+    let limited = new.whoami().await.expect("read-only rights");
+    assert_eq!(limited.scope, rights.scope);
+    assert!(!limited.may_land(&TargetName::MAIN));
     let target = NewTarget {
         name: "release".parse().expect("the name parses"),
         from: TargetName::MAIN,
@@ -387,7 +403,7 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
     new.create_target(&target)
         .await
         .expect("the same write now succeeds");
-    reader.try_recv().expect("a mutation wakes the host");
+    assert!(reader.has_changed().expect("the host is listening"));
     entry.state = RepoState::Suspended;
     update(&entry);
     assert_eq!(client.repos().await.expect("listing succeeds"), []);
@@ -402,6 +418,7 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
         code(new.targets().await.expect_err("wrong store")),
         ErrorCode::Unavailable
     );
+    assert_eq!(client.repos().await.expect("bad pins are omitted"), []);
     catalog.send_replace(None);
     assert_eq!(
         code(new.targets().await.expect_err("offline")),

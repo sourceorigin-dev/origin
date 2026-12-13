@@ -1215,6 +1215,7 @@ dependencies = [
  "origin-core",
  "origin-shared",
  "serde",
+ "thiserror",
  "tokio",
  "toml",
  "tracing",

@@ -6,17 +6,16 @@
 //! The index is derived from the store and never trusted over it: a missing or
 //! corrupt index is rebuilt ([`Index::rebuild`]), skipping and reporting
 //! ([`Skipped`]) the objects that are corrupt or don't decode. It is one
-//! append-only file of [frames](crate::frames), `index/log`, which opening
+//! append-only file of frames, `index/log`, which opening
 //! catches up from the [op log](crate::oplog). See "Record index" in
 //! `docs/design.md`, which also covers the `index/supersession` lock.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::error::Error;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::PathBuf;
-use std::{fmt, iter};
 
 use origin_platform::{LockMode, LockedFile, Platform};
 use origin_shared::object::{DecodeError, IdMismatch, Reader};
@@ -163,11 +162,7 @@ impl Index {
             .collect();
         let (mut entries, skipped) = store.entries()?;
         for skipped in &skipped {
-            let chain: Vec<String> =
-                iter::successors(Some(skipped as &dyn Error), |&error| error.source())
-                    .map(ToString::to_string)
-                    .collect();
-            eprintln!("warning: {}", chain.join(": "));
+            eprintln!("warning: {}", crate::ErrorChain(skipped));
         }
         entries.sort_unstable_by_key(|entry| {
             let record = entry.record();

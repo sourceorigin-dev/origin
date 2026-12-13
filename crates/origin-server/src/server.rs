@@ -5,14 +5,14 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use origin_core::service::OriginService;
+use origin_core::service::{Caller, OriginService};
 use origin_core::store::Store;
 use origin_shared::api::{EventsQuery, RepoName};
 use origin_shared::{AcceptanceId, Period};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::HostFuture;
 use crate::auth::Credentials;
+use crate::{HostError, HostFuture};
 
 /// The operations a host currently permits on a repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,19 +39,20 @@ pub struct Repository {
     pub service: Arc<OriginService>,
 }
 
-/// A failed catalog operation. The server logs the cause and returns HTTP 503.
-pub type CatalogError = Box<dyn std::error::Error + Send + Sync>;
-
 /// Resolves current names and hosting state. The router never caches an answer.
 pub trait RepoCatalog: Send + Sync {
-    /// Looks up `name`, returning `None` if it is absent.
+    /// Looks up `name` for `caller`, returning `None` if absent or hidden.
     fn resolve<'a>(
         &'a self,
         name: &'a RepoName,
-    ) -> HostFuture<'a, Result<Option<Repository>, CatalogError>>;
+        caller: &'a Caller,
+    ) -> HostFuture<'a, Result<Option<Repository>, HostError>>;
 
-    /// Lists candidates by name. The server filters them by state and policy.
-    fn list(&self) -> HostFuture<'_, Result<BTreeMap<RepoName, Repository>, CatalogError>>;
+    /// Lists candidates for `caller` by name. The server filters them by state and policy.
+    fn list<'a>(
+        &'a self,
+        caller: &'a Caller,
+    ) -> HostFuture<'a, Result<BTreeMap<RepoName, Repository>, HostError>>;
 }
 
 /// A fixed set of open repositories, as used by `origin serve`.
@@ -64,11 +65,15 @@ impl RepoCatalog for StaticCatalog {
     fn resolve<'a>(
         &'a self,
         name: &'a RepoName,
-    ) -> HostFuture<'a, Result<Option<Repository>, CatalogError>> {
+        _caller: &'a Caller,
+    ) -> HostFuture<'a, Result<Option<Repository>, HostError>> {
         Box::pin(async move { Ok(self.repos.get(name).cloned()) })
     }
 
-    fn list(&self) -> HostFuture<'_, Result<BTreeMap<RepoName, Repository>, CatalogError>> {
+    fn list<'a>(
+        &'a self,
+        _caller: &'a Caller,
+    ) -> HostFuture<'a, Result<BTreeMap<RepoName, Repository>, HostError>> {
         Box::pin(async { Ok(self.repos.clone()) })
     }
 }
@@ -122,7 +127,7 @@ impl StaticCatalog {
                         Ok(None) => {}
                         Err(error) => tracing::error!(
                             %repo,
-                            ?error,
+                            error = %origin_core::ErrorChain(&error),
                             "compaction failed"
                         ),
                     }

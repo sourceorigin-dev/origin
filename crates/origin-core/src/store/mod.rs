@@ -1,5 +1,5 @@
 //! A repository's storage on disk, under its `.origin` directory. This module
-//! stores content-addressed objects; [`targets`](crate::targets) stores target
+//! stores content-addressed objects; [`targets`] stores target
 //! chains, and [`queue`](crate::queue) pending landings.
 //!
 //! Objects are zstd-compressed loose files, written in batches through a

@@ -15,7 +15,7 @@
 //!   <first sequence number>    segments of entries, 16 hex digits each
 //! ```
 //!
-//! Segments of [frames](crate::frames) hold the entries, and readers stop at
+//! Segments of frames hold the entries, and readers stop at
 //! the first one still being written ([`OpLog::settled`]): `docs/design.md`.
 
 use std::ffi::OsStr;

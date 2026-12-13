@@ -11,13 +11,24 @@ use serde::Deserialize;
 use origin_core::permissions::Scope;
 use origin_core::service::Caller;
 
-use crate::HostFuture;
+use crate::{HostError, HostFuture};
+
+/// Why a host could not identify the caller.
+#[derive(Debug, thiserror::Error)]
+pub enum AuthError {
+    /// The caller supplied an invalid or expired credential.
+    #[error(transparent)]
+    Invalid(#[from] InvalidToken),
+    /// The host could not check the credential. The caller can retry.
+    #[error(transparent)]
+    Unavailable(#[from] HostError),
+}
 
 /// Checks bearer tokens and returns the principal, scope and expiry they grant.
 pub trait Authenticator: Send + Sync {
     /// Returns a [`Caller::Principal`] or rejects the token. Include a
     /// [`Scope`] for tokens with limited rights or an expiry.
-    fn authenticate<'a>(&'a self, token: &'a str) -> HostFuture<'a, Result<Caller, InvalidToken>>;
+    fn authenticate<'a>(&'a self, token: &'a str) -> HostFuture<'a, Result<Caller, AuthError>>;
 }
 
 /// Static tokens, from the server configuration:
@@ -37,7 +48,7 @@ impl fmt::Debug for StaticTokens {
 }
 
 impl Authenticator for StaticTokens {
-    fn authenticate<'a>(&'a self, token: &'a str) -> HostFuture<'a, Result<Caller, InvalidToken>> {
+    fn authenticate<'a>(&'a self, token: &'a str) -> HostFuture<'a, Result<Caller, AuthError>> {
         Box::pin(async move {
             // INVARIANT: hashes compare in constant time, so response times don't reveal how much of a token matched.
             let token = blake3::hash(token.as_bytes());
@@ -48,7 +59,7 @@ impl Authenticator for StaticTokens {
                     principal: principal.clone(),
                     scope: None,
                 })
-                .ok_or(InvalidToken::Unknown)
+                .ok_or_else(|| InvalidToken::Unknown.into())
         })
     }
 }
@@ -89,8 +100,8 @@ impl Credentials {
     ///
     /// # Errors
     ///
-    /// Fails if the value isn't a bearer token, or the token isn't valid.
-    pub async fn caller(&self, authorization: Option<&str>) -> Result<Caller, InvalidToken> {
+    /// Fails if the value isn't a bearer token, the token is invalid or the provider is unavailable.
+    pub async fn caller(&self, authorization: Option<&str>) -> Result<Caller, AuthError> {
         let Some(authorization) = authorization else {
             return Ok(Caller::Anonymous);
         };
@@ -109,13 +120,13 @@ impl Credentials {
         }
         let caller = self.authenticator.authenticate(token).await?;
         if !matches!(caller, Caller::Principal { .. }) {
-            return Err(InvalidToken::Unknown);
+            return Err(InvalidToken::Unknown.into());
         }
         if caller
             .expires()
             .is_some_and(|expires| expires <= Token::now())
         {
-            return Err(InvalidToken::Expired);
+            return Err(InvalidToken::Expired.into());
         }
         Ok(caller)
     }
@@ -142,7 +153,10 @@ mod tests {
         );
         let signed = token.sign(&key);
         let credentials = Credentials::new(key.public(), Box::new(tokens));
-        assert_eq!(credentials.caller(None).await, Ok(Caller::Anonymous));
+        assert!(matches!(
+            credentials.caller(None).await,
+            Ok(Caller::Anonymous)
+        ));
         for (bearer, expected) in [
             ("Bearer a-secret", "user:alice"),
             ("Bearer c-secret", "node:ci"),

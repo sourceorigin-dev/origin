@@ -395,7 +395,7 @@ impl<P: Platform> Store<P> {
     }
 
     /// Compacts like [`Store::compact`] if the store holds more than
-    /// [`Store::COMPACT_AFTER`] small loose objects. It estimates the count
+    /// `Store::COMPACT_AFTER` small loose objects. It estimates the count
     /// from one of the 256 shards, so it is cheap enough to call after every
     /// few writes.
     ///

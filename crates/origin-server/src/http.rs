@@ -1,4 +1,4 @@
-//! The HTTP API: routes that translate requests into [`OriginService`] calls on
+//! The HTTP API: routes that translate requests into [`OriginService`](origin_core::service::OriginService) calls on
 //! the repository they name. `utoipa` documents every route and generates the
 //! OpenAPI document; `origin-client` is the Rust SDK for it.
 //!
@@ -15,7 +15,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use origin_shared::ChangeId;
 use origin_shared::Head;
-use origin_shared::access::{InvalidToken, Rights};
+use origin_shared::access::{InvalidToken, Level, PathAccess, Rights};
 use origin_shared::api::{
     Annotation, ApiError, BrowseQuery, ErrorCode, EventsQuery, FetchRecords, FetchSnapshot,
     Inventory, InventoryRequest, IssuedToken, LandRequest, Landings, Listing, LogEntry, LogQuery,
@@ -30,8 +30,10 @@ use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::server::{CatalogError, RepoState, Repositories, Repository};
-use origin_core::service::{Caller, OriginService, ServiceError};
+use crate::HostError;
+use crate::auth::AuthError;
+use crate::server::{RepoState, Repositories, Repository};
+use origin_core::service::{Caller, ServiceError};
 
 #[derive(OpenApi)]
 #[openapi(info(
@@ -111,7 +113,10 @@ impl FromRequestParts<Arc<Repositories>> for Authenticated {
             .caller(authorization)
             .await
             .map(Self)
-            .map_err(HttpError::Unauthorized)
+            .map_err(|error| match error {
+                AuthError::Invalid(token) => HttpError::Unauthorized(token),
+                AuthError::Unavailable(error) => HttpError::Unavailable(error),
+            })
     }
 }
 
@@ -180,15 +185,12 @@ impl Repository {
         let actual = self
             .service
             .genesis()
-            .map_err(|error| HttpError::Catalog(error.into()))?;
+            .map_err(|error| HttpError::Unavailable(HostError::new(error)))?;
         if actual != self.genesis {
-            return Err(HttpError::Catalog(
-                format!(
-                    "repository {} expected genesis {}, found {actual}",
-                    self.id, self.genesis
-                )
-                .into(),
-            ));
+            return Err(HttpError::Unavailable(HostError::new(format!(
+                "repository {} expected genesis {}, found {actual}",
+                self.id, self.genesis
+            ))));
         }
         Ok(self.service.sees_repository(caller)?)
     }
@@ -204,15 +206,15 @@ async fn call<T: Send + 'static, E: Into<HttpError>>(
     repo: (String, String),
     caller: Caller,
     access: Access,
-    call: impl FnOnce(&OriginService, &Caller) -> Result<T, E> + Send + 'static,
+    call: impl FnOnce(&Repository, &Caller) -> Result<T, E> + Send + 'static,
 ) -> Result<T, HttpError> {
     let repo = RepoName::new(format!("{}/{}", repo.0, repo.1))
         .map_err(|error| HttpError::Rejected(StatusCode::BAD_REQUEST, error.to_string()))?;
     let Some(entry) = repositories
         .catalog
-        .resolve(&repo)
+        .resolve(&repo, &caller)
         .await
-        .map_err(HttpError::Catalog)?
+        .map_err(HttpError::Unavailable)?
     else {
         return Err(ServiceError::UnknownRepository(repo).into());
     };
@@ -226,7 +228,7 @@ async fn call<T: Send + 'static, E: Into<HttpError>>(
         if matches!(access, Access::IssueToken) && !repositories.credentials.issues_tokens() {
             return Err(HttpError::Forbidden("node-signed tokens are disabled"));
         }
-        call(&entry.service, &caller).map_err(Into::into)
+        call(&entry, &caller).map_err(Into::into)
     })
     .await
     .map_err(|error| HttpError::Panicked(error.to_string()))?
@@ -245,8 +247,8 @@ pub enum HttpError {
     Rejected(StatusCode, String),
     /// The host has disabled the operation.
     Forbidden(&'static str),
-    /// The catalog or its backing store is unavailable.
-    Catalog(CatalogError),
+    /// A hosting service is unavailable.
+    Unavailable(HostError),
     /// The service panicked.
     Panicked(String),
 }
@@ -261,17 +263,17 @@ impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let (code, message) = match self {
             Self::Service(error) if error.code() == ErrorCode::Internal => {
-                tracing::error!(?error, "request failed");
+                tracing::error!(error = %origin_core::ErrorChain(&error), "request failed");
                 (ErrorCode::Internal, "internal server error".to_owned())
             }
             Self::Service(error) => (error.code(), error.to_string()),
             Self::Pack(error) => (ErrorCode::BadRequest, format!("invalid pack: {error}")),
             Self::Forbidden(message) => (ErrorCode::Forbidden, message.to_owned()),
-            Self::Catalog(error) => {
-                tracing::error!(?error, "catalog lookup failed");
+            Self::Unavailable(error) => {
+                tracing::error!(error = %origin_core::ErrorChain(&error), "host unavailable");
                 (
                     ErrorCode::Unavailable,
-                    "repository catalog temporarily unavailable".to_owned(),
+                    "service temporarily unavailable".to_owned(),
                 )
             }
             Self::Unauthorized(error) => (ErrorCode::Unauthorized, error.to_string()),
@@ -320,6 +322,7 @@ impl utoipa::ToSchema for Binary {}
     path = "/api/v1/repos",
     operation_id = "list_repos",
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The repositories, by name", body = Vec<RepoSummary>),
         (status = 401, description = "The token is invalid or expired", body = ApiError)
     )
@@ -330,14 +333,19 @@ async fn list_repos(
 ) -> Result<Json<Vec<RepoSummary>>, HttpError> {
     let entries = repositories
         .catalog
-        .list()
+        .list(&caller)
         .await
-        .map_err(HttpError::Catalog)?;
+        .map_err(HttpError::Unavailable)?;
     tokio::task::spawn_blocking(move || {
         let mut seen = Vec::new();
         for (name, entry) in entries {
-            if entry.visible(&caller)? {
-                seen.push(RepoSummary { name });
+            match entry.visible(&caller) {
+                Ok(true) => seen.push(RepoSummary { name }),
+                Ok(false) => {}
+                Err(HttpError::Unavailable(error)) => tracing::error!(
+                    %name, error = %origin_core::ErrorChain(&error), "skipping unavailable repository"
+                ),
+                Err(error) => return Err(error),
             }
         }
         Ok(Json(seen))
@@ -385,6 +393,7 @@ impl IntoResponse for PackResponse {
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     request_body = FetchRecords,
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The records, in the order asked, each followed by its description or payload if the repository has it, as a pack: each object a 32-byte id, a little-endian u64 length and the object's encoding. At most 64 MiB, but for a record alone", content_type = "application/octet-stream", body = Binary, headers(("origin-more" = bool, description = "Present if the pack stopped short: ask again for the records after the last it holds"))),
         (status = 400, description = "An object is a blob, a tree or an attachment, which only leave by walking a snapshot or with the record carrying them", body = ApiError),
         (status = 404, description = "The repository or a record does not exist", body = ApiError)
@@ -396,8 +405,9 @@ async fn fetch_records(
     Authenticated(caller): Authenticated,
     Json(request): Json<FetchRecords>,
 ) -> Result<PackResponse, HttpError> {
-    call(repos, repo, caller, Access::Read, move |service, caller| {
-        service
+    call(repos, repo, caller, Access::Read, move |entry, caller| {
+        entry
+            .service
             .records(caller, &request.ids)
             .map(PackResponse::from)
     })
@@ -413,6 +423,7 @@ async fn fetch_records(
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     request_body = FetchSnapshot,
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The trees and blobs, parents before children, as a pack, of at most 64 MiB, but for an object alone", content_type = "application/octet-stream", body = Binary, headers(("origin-more" = bool, description = "Present if the pack stopped short: ask again, skipping the objects it holds"))),
         (status = 404, description = "The repository or the snapshot does not exist", body = ApiError)
     )
@@ -423,8 +434,11 @@ async fn fetch_snapshot(
     Authenticated(caller): Authenticated,
     Json(request): Json<FetchSnapshot>,
 ) -> Result<PackResponse, HttpError> {
-    call(repos, repo, caller, Access::Read, move |service, caller| {
-        service.snapshot(caller, &request).map(PackResponse::from)
+    call(repos, repo, caller, Access::Read, move |entry, caller| {
+        entry
+            .service
+            .snapshot(caller, &request)
+            .map(PackResponse::from)
     })
     .await
 }
@@ -440,6 +454,7 @@ async fn fetch_snapshot(
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), PutQuery),
     request_body(content = Binary, content_type = "application/octet-stream", description = "The objects, as a pack"),
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The objects are durable", body = Stored),
         (status = 400, description = "The pack is invalid, holds an acceptance, or needs objects the repository doesn't have, or has as another kind", body = ApiError),
         (status = 404, description = "The repository does not exist", body = ApiError),
@@ -453,16 +468,10 @@ async fn put_records(
     Authenticated(caller): Authenticated,
     body: Bytes,
 ) -> Result<Json<Stored>, HttpError> {
-    call(
-        repos,
-        repo,
-        caller,
-        Access::Write,
-        move |service, caller| {
-            let pack = Pack::decode(&body).map_err(HttpError::Pack)?;
-            Ok::<_, HttpError>(service.push(caller, pack, &query.expect.0)?)
-        },
-    )
+    call(repos, repo, caller, Access::Write, move |entry, caller| {
+        let pack = Pack::decode(&body).map_err(HttpError::Pack)?;
+        Ok::<_, HttpError>(entry.service.push(caller, pack, &query.expect.0)?)
+    })
     .await
     .map(Json)
 }
@@ -476,6 +485,7 @@ async fn put_records(
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     request_body = InventoryRequest,
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "An inventory for each change, in the order asked: empty for a change the repository never heard of", body = Vec<Inventory>),
         (status = 404, description = "The repository does not exist", body = ApiError)
     )
@@ -486,8 +496,8 @@ async fn inventory(
     Authenticated(caller): Authenticated,
     Json(request): Json<InventoryRequest>,
 ) -> Result<Json<Vec<Inventory>>, HttpError> {
-    call(repos, repo, caller, Access::Read, move |service, caller| {
-        service.inventory(caller, &request)
+    call(repos, repo, caller, Access::Read, move |entry, caller| {
+        entry.service.inventory(caller, &request)
     })
     .await
     .map(Json)
@@ -501,6 +511,7 @@ async fn inventory(
     operation_id = "statements",
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), StatementsQuery),
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The statements", body = Vec<Annotation>),
         (status = 404, description = "The repository does not exist", body = ApiError)
     )
@@ -511,8 +522,8 @@ async fn statements(
     Authenticated(caller): Authenticated,
     Query(query): Query<StatementsQuery>,
 ) -> Result<Json<Vec<Annotation>>, HttpError> {
-    call(repos, repo, caller, Access::Read, move |service, caller| {
-        service.statements(caller, query.subject)
+    call(repos, repo, caller, Access::Read, move |entry, caller| {
+        entry.service.statements(caller, query.subject)
     })
     .await
     .map(Json)
@@ -528,6 +539,7 @@ async fn statements(
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     request_body = PromoteRequest,
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The statements promoted: none if nothing matched", body = Vec<Annotation>),
         (status = 403, description = "The caller isn't signed in", body = ApiError),
         (status = 404, description = "The repository or the record does not exist", body = ApiError)
@@ -539,13 +551,9 @@ async fn promote(
     Authenticated(caller): Authenticated,
     Json(request): Json<PromoteRequest>,
 ) -> Result<Json<Vec<Annotation>>, HttpError> {
-    call(
-        repos,
-        repo,
-        caller,
-        Access::Write,
-        move |service, caller| service.promote(caller, request.subject),
-    )
+    call(repos, repo, caller, Access::Write, move |entry, caller| {
+        entry.service.promote(caller, request.subject)
+    })
     .await
     .map(Json)
 }
@@ -560,6 +568,7 @@ async fn promote(
         ("change" = String, Path, description = "The change's id")
     ),
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The revisions, in the order the repository received them", body = Revisions),
         (status = 404, description = "The repository or the change does not exist", body = ApiError)
     )
@@ -574,7 +583,7 @@ async fn revisions(
         (namespace, repo),
         caller,
         Access::Read,
-        move |service, caller| service.revisions(caller, change),
+        move |entry, caller| entry.service.revisions(caller, change),
     )
     .await
     .map(Json)
@@ -587,6 +596,7 @@ async fn revisions(
     operation_id = "targets",
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The targets, by name", body = Vec<TargetInfo>),
         (status = 404, description = "The repository does not exist", body = ApiError)
     )
@@ -596,9 +606,11 @@ async fn targets(
     Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
 ) -> Result<Json<Vec<TargetInfo>>, HttpError> {
-    call(repos, repo, caller, Access::Read, OriginService::targets)
-        .await
-        .map(Json)
+    call(repos, repo, caller, Access::Read, |entry, caller| {
+        entry.service.targets(caller)
+    })
+    .await
+    .map(Json)
 }
 
 /// Creates a target at the tip of another, with this server as its authority.
@@ -609,6 +621,7 @@ async fn targets(
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     request_body = NewTarget,
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The new target's first acceptance", body = Head),
         (status = 404, description = "The repository or the target to start from does not exist", body = ApiError),
         (status = 409, description = "The name is taken, or this server wouldn't order the target", body = ApiError)
@@ -620,13 +633,9 @@ async fn create_target(
     Authenticated(caller): Authenticated,
     Json(request): Json<NewTarget>,
 ) -> Result<Json<Head>, HttpError> {
-    call(
-        repos,
-        repo,
-        caller,
-        Access::Write,
-        move |service, caller| service.create_target(caller, &request),
-    )
+    call(repos, repo, caller, Access::Write, move |entry, caller| {
+        entry.service.create_target(caller, &request)
+    })
     .await
     .map(Json)
 }
@@ -638,6 +647,7 @@ async fn create_target(
     operation_id = "log",
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), LogQuery),
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The acceptances from `since` on", body = Vec<LogEntry>),
         (status = 404, description = "The repository or the target does not exist", body = ApiError)
     )
@@ -648,8 +658,8 @@ async fn log(
     Authenticated(caller): Authenticated,
     Query(query): Query<LogQuery>,
 ) -> Result<Json<Vec<LogEntry>>, HttpError> {
-    call(repos, repo, caller, Access::Read, move |service, caller| {
-        service.log(caller, &query)
+    call(repos, repo, caller, Access::Read, move |entry, caller| {
+        entry.service.log(caller, &query)
     })
     .await
     .map(Json)
@@ -664,6 +674,7 @@ async fn log(
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     request_body = LandRequest,
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "How each landing went: landed, unchanged, or waiting for evidence or a conflict's resolution", body = Landings),
         (status = 400, description = "A target was proposed without a target to land on", body = ApiError),
         (status = 404, description = "The repository, the change or a target does not exist", body = ApiError),
@@ -676,13 +687,9 @@ async fn land(
     Authenticated(caller): Authenticated,
     Json(request): Json<LandRequest>,
 ) -> Result<Json<Landings>, HttpError> {
-    call(
-        repos,
-        repo,
-        caller,
-        Access::Write,
-        move |service, caller| service.land(caller, &request),
-    )
+    call(repos, repo, caller, Access::Write, move |entry, caller| {
+        entry.service.land(caller, &request)
+    })
     .await
     .map(Json)
 }
@@ -694,6 +701,7 @@ async fn land(
     operation_id = "landings",
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The waiting landings, by target", body = Vec<Pending>),
         (status = 404, description = "The repository does not exist", body = ApiError)
     )
@@ -703,9 +711,11 @@ async fn landings(
     Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
 ) -> Result<Json<Vec<Pending>>, HttpError> {
-    call(repos, repo, caller, Access::Read, OriginService::landings)
-        .await
-        .map(Json)
+    call(repos, repo, caller, Access::Read, |entry, caller| {
+        entry.service.landings(caller)
+    })
+    .await
+    .map(Json)
 }
 
 /// Reads the events after a cursor, waiting up to `wait` for some to arrive (a
@@ -718,6 +728,7 @@ async fn landings(
     operation_id = "events",
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), EventsQuery),
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The events, oldest first, and the next cursor: empty if none came in time", body = Page),
         (status = 404, description = "The repository does not exist", body = ApiError),
         (status = 410, description = "The server no longer keeps the events after the cursor", body = ApiError)
@@ -735,9 +746,9 @@ async fn events(
         repo,
         caller,
         Access::Read,
-        move |service, caller| {
+        move |entry, caller| {
             let _permit = permit;
-            service.events(caller, &query)
+            entry.service.events(caller, &query)
         },
     )
     .await
@@ -751,6 +762,7 @@ async fn events(
     operation_id = "whoami",
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The caller's rights", body = Rights),
         (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 404, description = "The repository does not exist", body = ApiError)
@@ -761,9 +773,18 @@ async fn whoami(
     Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
 ) -> Result<Json<Rights>, HttpError> {
-    call(repos, repo, caller, Access::Read, OriginService::whoami)
-        .await
-        .map(Json)
+    call(repos, repo, caller, Access::Read, |entry, caller| {
+        let mut rights = entry.service.whoami(caller)?;
+        if entry.state == RepoState::ReadOnly {
+            rights.paths = rights.paths.min(&PathAccess::uniform(Level::Read));
+            rights.annotate.clear();
+            rights.land.clear();
+            rights.admin = false;
+        }
+        Ok::<_, ServiceError>(rights)
+    })
+    .await
+    .map(Json)
 }
 
 /// Issues a token that acts for the caller, with a scope narrowing their
@@ -775,6 +796,7 @@ async fn whoami(
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository whose policy the scope is checked against")),
     request_body = TokenRequest,
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The token", body = IssuedToken),
         (status = 403, description = "The caller isn't signed in, or the scope reaches beyond their rights", body = ApiError),
         (status = 404, description = "The repository does not exist", body = ApiError)
@@ -791,7 +813,7 @@ async fn issue_token(
         repo,
         caller,
         Access::IssueToken,
-        move |service, caller| service.issue_token(caller, &request),
+        move |entry, caller| entry.service.issue_token(caller, &request),
     )
     .await
     .map(Json)
@@ -805,6 +827,7 @@ async fn issue_token(
     operation_id = "tree",
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), BrowseQuery),
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The directory's entries", body = Listing),
         (status = 400, description = "The path is a file, or the record has no snapshot", body = ApiError),
         (status = 403, description = "The caller reads nothing under the path", body = ApiError),
@@ -817,8 +840,8 @@ async fn tree(
     Authenticated(caller): Authenticated,
     Query(query): Query<BrowseQuery>,
 ) -> Result<Json<Listing>, HttpError> {
-    call(repos, repo, caller, Access::Read, move |service, caller| {
-        service.tree(caller, &query)
+    call(repos, repo, caller, Access::Read, move |entry, caller| {
+        entry.service.tree(caller, &query)
     })
     .await
     .map(Json)
@@ -831,6 +854,7 @@ async fn tree(
     operation_id = "file",
     params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), BrowseQuery),
     responses(
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The file's content", content_type = "application/octet-stream", body = Binary),
         (status = 400, description = "The path is a directory, or the record has no snapshot", body = ApiError),
         (status = 403, description = "The caller may not read the file", body = ApiError),
@@ -843,8 +867,8 @@ async fn file(
     Authenticated(caller): Authenticated,
     Query(query): Query<BrowseQuery>,
 ) -> Result<Response, HttpError> {
-    let content = call(repos, repo, caller, Access::Read, move |service, caller| {
-        service.file(caller, &query)
+    let content = call(repos, repo, caller, Access::Read, move |entry, caller| {
+        entry.service.file(caller, &query)
     })
     .await?;
     Ok((

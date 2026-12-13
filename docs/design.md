@@ -529,8 +529,9 @@ base. Both name components follow the rules in [the server
 configuration](https://github.com/sourceorigin-dev/origin/blob/main/README.md#serving).
 `GET /api/v1/repos` lists the repositories the caller can read.
 
-For a changing catalog, resolve the name on each request. Return the
-stable catalog ID, current state, expected first policy acceptance ID
+For a changing catalog, resolve the name on each request. Both catalog
+methods receive the caller so hosts can limit which stores they open.
+Return the stable catalog ID, current state, first policy acceptance ID
 and an `Arc<OriginService>`. Reuse open handles by stable ID across
 renames. Keep blocking store opens off the async executor. Before
 retrying queued work, verify the pin with `OriginService::genesis` and
@@ -539,14 +540,17 @@ the verified ID on the open service on every lookup, including listings.
 
 - Active repositories use the caller's ordinary rights.
 - Read-only repositories allow reads, including fetches that use POST.
-  They refuse pushes, promotions, landings, target creation and token
-  issuance with HTTP 403.
+  They report read-only rights in `whoami` and refuse pushes, promotions,
+  landings, target creation and token issuance with HTTP 403.
 - Suspended repositories disappear from listings and return HTTP 404.
 - A failed lookup or a mismatched pin returns HTTP 503. Clients can retry.
-  The router keeps no previous catalog answer.
+  A listing logs and skips entries whose pin cannot be verified. The
+  router keeps no previous catalog answer.
 
 An async `Authenticator` returns a `Caller::Principal`. Supply a `Scope`
-to narrow the principal's policy rights and set an expiry. Use
+to narrow the principal's policy rights and set an expiry. Reject a bad
+token with `AuthError::Invalid` (401) and report a temporary provider
+failure with `AuthError::Unavailable` (503). Use
 `Credentials::external` to disable issuance and acceptance of the
 server's own signed tokens. Requests without credentials are anonymous.
 The HTTP handlers and in-process remotes both call the same

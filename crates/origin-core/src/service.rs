@@ -970,7 +970,7 @@ impl OriginService {
                 onto: Some(pending.onto),
             };
             if let Err(error) = self.land(&submitter, &request) {
-                tracing::warn!(?error, "a waiting landing cannot continue");
+                tracing::warn!(error = %crate::ErrorChain(&error), "a waiting landing cannot continue");
             }
         }
         Ok(())
