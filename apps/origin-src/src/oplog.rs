@@ -647,9 +647,8 @@ impl<'a, P: Platform> OpLog<'a, P> {
     }
 
     /// Returns the entries after the settled ones, oldest first: those whose
-    /// writers may still be writing. Reads them again if retention deleted
-    /// them between finding where they start and reading them, since only
-    /// settled entries can have been deleted.
+    /// writers may still be writing. Reads them again, from a later settled
+    /// entry, if retention deleted them meanwhile.
     ///
     /// # Errors
     ///
@@ -664,16 +663,16 @@ impl<'a, P: Platform> OpLog<'a, P> {
     }
 
     /// Returns the sequence number of the first entry of the oldest writer
-    /// still writing, among those whose first entry is at most `last`. Syncs the entries of the
-    /// writers that crashed and removes their lock files, as
-    /// [`OpLog::settled`] describes.
+    /// still writing, among those whose first entry is at most `last`. Syncs
+    /// the entries of the writers that crashed and removes their lock files,
+    /// as [`OpLog::settled`] describes.
     fn oldest_writing(&self, last: u64) -> Result<Option<u64>, StoreError> {
         let writers = Self::numbered(&self.dir().join(Self::WRITERS), |name| name.parse().ok())?;
         let mut oldest = None;
         for first in writers.into_iter().filter(|&first| first <= last) {
             match self.writer_state(first)? {
                 WriterState::Writing => {
-                    oldest = Some(oldest.map_or(first, |oldest: u64| oldest.min(first)))
+                    oldest = Some(oldest.map_or(first, |oldest: u64| oldest.min(first)));
                 }
                 WriterState::Done => {}
                 WriterState::Crashed => self.sync_crashed(first)?,
@@ -703,7 +702,8 @@ impl<'a, P: Platform> OpLog<'a, P> {
     }
 
     /// Syncs the segments that may hold entries of the crashed writer whose
-    /// first entry is `first`, then removes its lock file.
+    /// first entry is `first`, then removes its lock file. Skips the segments
+    /// already deleted, which another reader synced before.
     fn sync_crashed(&self, first: u64) -> Result<(), StoreError> {
         let segments = self.segments()?;
         let holding = segments
@@ -711,12 +711,15 @@ impl<'a, P: Platform> OpLog<'a, P> {
             .saturating_sub(1);
         for &start in &segments[holding..] {
             let path = self.segment(start);
-            match File::open(&path).and_then(|file| self.store.platform.sync_file(&file)) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    return Err(StoreError::io(&path, error));
-                }
-                _ => {}
-            }
+            let file = match File::open(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(StoreError::io(&path, source)),
+            };
+            self.store
+                .platform
+                .sync_file(&file)
+                .map_err(|source| StoreError::io(&path, source))?;
         }
         let path = self.writer_path(first);
         match fs::remove_file(&path) {
