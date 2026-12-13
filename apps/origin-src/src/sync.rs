@@ -581,7 +581,11 @@ impl<'a> Sync<'a> {
     /// up to `theirs`, the remote's head. If this node holds nothing of
     /// `target`, brings only `theirs` on a clone (`!has_targets`) or for
     /// `policy`; otherwise fetches the remote's chain for [`Sync::trim_unmet`]
-    /// to keep or cut to its tip. Returns `None` if none are new.
+    /// to keep or cut to its tip. Returns `None` if none are new. Fails with
+    /// [`SyncError::Diverged`] if this node holds another acceptance at
+    /// `theirs`'s seq, and with [`SyncError::Unverified`] if the remote's log
+    /// does, or ends before it. The chain may run past `theirs` if the remote
+    /// advanced since.
     fn chain(
         &self,
         target: TargetName,
@@ -591,6 +595,14 @@ impl<'a> Sync<'a> {
         let ours = self.store.head(&target)?;
         if ours == Some(theirs) {
             return Ok(None);
+        }
+        if ours.is_some_and(|ours| theirs.seq <= ours.seq)
+            && self
+                .store
+                .acceptance_at(target.id(), theirs.seq)?
+                .is_some_and(|held| held != theirs.acceptance)
+        {
+            return Err(SyncError::Diverged(target));
         }
         let full = ours.is_none() && target != TargetName::POLICY && has_targets;
         let query = LogQuery {
@@ -623,6 +635,9 @@ impl<'a> Sync<'a> {
             if entry.acceptance.encode().id() != entry.id.into() || body.target != target.id() {
                 return Err(unverified(Unverified::Id(entry.id)));
             }
+            if body.seq == theirs.seq && entry.id != theirs.acceptance {
+                return Err(unverified(Unverified::Id(theirs.acceptance)));
+            }
             let follows = body.seq < u64::MAX
                 && match before {
                     Some(before) => {
@@ -643,15 +658,15 @@ impl<'a> Sync<'a> {
             });
             acceptances.push((entry.id, entry.acceptance));
         }
-        let Some(to) = before.filter(|_| !acceptances.is_empty()) else {
-            return Ok(None);
-        };
-        if full && to.seq < theirs.seq {
+        let Some(to) = before.filter(|to| to.seq >= theirs.seq) else {
             return Err(SyncError::Unverified {
                 target,
-                seq: to.seq,
+                seq: theirs.seq,
                 why: Unverified::Order,
             });
+        };
+        if acceptances.is_empty() {
+            return Ok(None);
         }
         Ok(Some(Chain {
             target,
@@ -797,10 +812,13 @@ impl<'a> Sync<'a> {
 
     /// Checks that each acceptance is signed by the authority its governing
     /// policy names, as the module docs describe. `chains` starts with
-    /// `policy`'s chain, whose acceptances, once verified, may govern the
-    /// acceptances after them. Fetches the policies' snapshots as needed, and
-    /// always those of `policy`'s new acceptances, to read the policy in
-    /// force.
+    /// `policy`'s chain. If this node holds nothing of `policy`, the first
+    /// acceptance of that chain is trusted unsigned unless it is seq 0. Fetches
+    /// the snapshots of the governing policies, and of each acceptance of
+    /// `policy` in `chains` once its signature verifies (or it is trusted).
+    /// Fails with [`SyncError::Unverified`] if a signature doesn't verify, or
+    /// if a `policy` snapshot holds no `policy.toml` or names no authority for
+    /// `policy`.
     fn verify(&self, chains: &[Chain]) -> Result<(), SyncError> {
         let first = match self.store.held(TargetName::POLICY.id())? {
             Some(held) => self
@@ -815,42 +833,50 @@ impl<'a> Sync<'a> {
                 .map(|(_, acceptance)| acceptance.clone()),
         };
         let mut policies: HashMap<AcceptanceId, Policy> = HashMap::new();
-        let mut verified: HashMap<AcceptanceId, TreeId> = HashMap::new();
         for chain in chains {
-            for (id, acceptance) in &chain.acceptances {
+            for (index, (id, acceptance)) in chain.acceptances.iter().enumerate() {
                 let body = acceptance.body();
                 let unverified = |why| SyncError::Unverified {
                     target: chain.target.clone(),
                     seq: body.seq,
                     why,
                 };
-                if chain.target == TargetName::POLICY {
-                    self.fetch_snapshot(RecordId::Acceptance(*id), body.state, &[])?;
-                }
                 let governing = Policy::governing(*id, body)
                     .map_err(|error| unverified(Unverified::Policy(error)))?;
-                let policy = match policies.entry(governing) {
-                    Entry::Occupied(policy) => policy.into_mut(),
-                    Entry::Vacant(vacant) => {
-                        let state = if governing == *id {
-                            body.state
-                        } else if let Some(&state) = verified.get(&governing) {
-                            state
-                        } else {
-                            self.policy_state(governing, first.as_ref())?
-                                .ok_or_else(|| unverified(Unverified::OffChain(governing)))?
-                        };
-                        self.fetch_snapshot(RecordId::Acceptance(governing), state, &[])?;
-                        let policy = Policy::of_snapshot(self.store, state)?
-                            .ok_or(unverified(Unverified::NoPolicy))?;
-                        vacant.insert(policy)
-                    }
+                let load = |id, state| {
+                    self.fetch_snapshot(RecordId::Acceptance(id), state, &[])?;
+                    Policy::of_snapshot(self.store, state)?
+                        .ok_or_else(|| unverified(Unverified::NoPolicy))
                 };
-                policy
-                    .verify(&chain.target, acceptance)
-                    .map_err(unverified)?;
+                let anchor = chain.target == TargetName::POLICY
+                    && chain.from.is_none()
+                    && index == 0
+                    && body.seq > 0;
+                if !anchor {
+                    let policy = match policies.entry(governing) {
+                        Entry::Occupied(policy) => policy.into_mut(),
+                        Entry::Vacant(vacant) => {
+                            let state = if governing == *id {
+                                body.state
+                            } else {
+                                self.policy_state(governing, first.as_ref())?
+                                    .ok_or_else(|| unverified(Unverified::OffChain(governing)))?
+                            };
+                            vacant.insert(load(governing, state)?)
+                        }
+                    };
+                    policy
+                        .verify(&chain.target, acceptance)
+                        .map_err(unverified)?;
+                }
                 if chain.target == TargetName::POLICY {
-                    verified.insert(*id, body.state);
+                    let policy = match policies.entry(*id) {
+                        Entry::Occupied(policy) => policy.into_mut(),
+                        Entry::Vacant(vacant) => vacant.insert(load(*id, body.state)?),
+                    };
+                    if policy.authority(&TargetName::POLICY).is_none() {
+                        return Err(unverified(Unverified::NoAuthority));
+                    }
                 }
             }
         }
@@ -860,29 +886,29 @@ impl<'a> Sync<'a> {
     /// Returns the snapshot of the `policy` acceptance `id`, if it is on this
     /// node's chain of `policy`, which it verified when it appended it, or
     /// before it: `first`, the chain's first acceptance, leads back to it
-    /// through `prev`, one acceptance of `policy` per seq. This node takes the
-    /// history before `first` from the remote on trust.
+    /// through `prev`, one acceptance of `policy` per seq, each naming its
+    /// predecessor as its policy. Fetches the acceptances it walks from the
+    /// remote as needed, and stores them only if `id` is on the chain. This node
+    /// takes the history before `first` from the remote on trust.
     fn policy_state(
         &self,
         id: AcceptanceId,
         first: Option<&Acceptance>,
     ) -> Result<Option<TreeId>, SyncError> {
         let mut fetched = Vec::new();
-        let Some(acceptance) = self.acceptance(id, &mut fetched)? else {
+        let Some(acceptance) = self.policy_acceptance(id, &mut fetched)? else {
             return Ok(None);
         };
         let body = acceptance.body();
-        if body.target != TargetName::POLICY.id() {
-            return Ok(None);
-        }
         let on_chain = match first {
             Some(first) if body.seq < first.body().seq => {
                 let mut at = first.body().prev;
                 let mut seq = first.body().seq - 1;
                 while let Some(prev) = at.filter(|&prev| prev != id && seq > body.seq) {
-                    let Some(before) = (self.acceptance(prev, &mut fetched)?).filter(|before| {
-                        before.body().target == body.target && before.body().seq == seq
-                    }) else {
+                    let Some(before) = self
+                        .policy_acceptance(prev, &mut fetched)?
+                        .filter(|before| before.body().seq == seq)
+                    else {
                         break;
                     };
                     at = before.body().prev;
@@ -899,18 +925,32 @@ impl<'a> Sync<'a> {
     }
 
     /// Returns the acceptance `id` from the store, or else from the remote,
-    /// appending any fetched object to `fetched` so the caller can write them
-    /// together once the walk succeeds. Returns `None` if neither has it.
-    fn acceptance(
+    /// appending a fetched object to `fetched`. Returns `None` if neither has
+    /// it, or if it isn't an acceptance of `policy` naming its predecessor as
+    /// [`Policy::governing`] requires.
+    fn policy_acceptance(
         &self,
         id: AcceptanceId,
         fetched: &mut Vec<EncodedObject>,
     ) -> Result<Option<Acceptance>, SyncError> {
-        match self.store.get(id) {
-            Ok(acceptance) => return Ok(Some(acceptance)),
-            Err(StoreError::NotFound(_)) => {}
-            Err(error) => return Err(error.into()),
-        }
+        let record = match self.stored(id)? {
+            Some(acceptance) => Some(acceptance),
+            None => self.fetch_acceptance(id, fetched)?,
+        };
+        Ok(record.filter(|acceptance| {
+            let body = acceptance.body();
+            body.target == TargetName::POLICY.id() && Policy::governing(id, body).is_ok()
+        }))
+    }
+
+    /// Fetches the acceptance `id` from the remote and appends its object to
+    /// `fetched`. Returns `None` if the remote doesn't have it. Fails if the
+    /// request fails or the object doesn't decode.
+    fn fetch_acceptance(
+        &self,
+        id: AcceptanceId,
+        fetched: &mut Vec<EncodedObject>,
+    ) -> Result<Option<Acceptance>, SyncError> {
         let request = FetchRecords {
             ids: vec![id.into()],
         };

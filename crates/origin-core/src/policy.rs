@@ -113,9 +113,9 @@ impl Policy {
         if body.target != TargetName::POLICY.id() {
             return body.policy.ok_or(PolicyError::Unnamed(body.seq));
         }
-        match (body.prev, body.policy) {
-            (None, None) => Ok(id),
-            (Some(prev), Some(policy)) if policy == prev => Ok(prev),
+        match (body.seq, body.prev, body.policy) {
+            (0, None, None) => Ok(id),
+            (1.., Some(prev), Some(policy)) if policy == prev => Ok(prev),
             _ => Err(PolicyError::NotPredecessor(body.seq)),
         }
     }

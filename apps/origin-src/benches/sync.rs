@@ -91,7 +91,7 @@ static SETUP: LazyLock<Setup> = LazyLock::new(|| {
         tree
     };
     let snapshot = snapshot_into(service.store(), None);
-    let tip = land(&service, snapshot);
+    let tip = land(&service, &TargetName::MAIN, snapshot);
     let mut records = Vec::new();
     let theirs = (1..=u64::from(SAMPLES))
         .map(|version| {
@@ -176,12 +176,12 @@ fn serve(service: OriginService, node: &Node) -> (Runtime, RemoteUrl) {
     (runtime, url)
 }
 
-/// Lands a change with `snapshot` on `main` and returns the acceptance.
+/// Lands a change with `snapshot` on `target` and returns the acceptance.
 #[expect(clippy::panic, reason = "A benchmark fails by panicking.")]
-fn land(service: &OriginService, snapshot: TreeId) -> Base {
+fn land(service: &OriginService, target: &TargetName, snapshot: TreeId) -> Base {
     let store = service.store();
     let tip = store
-        .head(&TargetName::MAIN)
+        .head(target)
         .expect("the head is readable")
         .expect("the target has a head")
         .acceptance;
@@ -492,19 +492,27 @@ static LANDED_SETUP: LazyLock<Landed> = LazyLock::new(|| {
     );
     let service = OriginService::create(dir.path().join("demo"), node.clone(), &policy)
         .expect("the repository is created");
-    for landing in 0..LANDED {
-        let blob = EncodedObject::blob(&landing.to_le_bytes());
+    let land_file = |target, name: &str, content: &[u8]| {
+        let blob = EncodedObject::blob(content);
         let entry = TreeEntry {
             kind: EntryKind::File,
             id: blob.id(),
         };
-        let name = "file".parse().expect("the text parses");
+        let name = name.parse().expect("the text parses");
         let tree = Tree::from_iter([(name, entry)]).encode();
         service
             .store()
             .write_all(&[blob, tree.clone()])
             .expect("the snapshot is written");
-        land(&service, tree.id().into());
+        land(&service, &target, tree.id().into());
+    };
+    land_file(
+        TargetName::POLICY,
+        "policy.toml",
+        format!("{policy}\n").as_bytes(),
+    );
+    for landing in 0..LANDED {
+        land_file(TargetName::MAIN, "file", &landing.to_le_bytes());
     }
     let (runtime, url) = serve(service, &node);
     Landed {
@@ -515,7 +523,8 @@ static LANDED_SETUP: LazyLock<Landed> = LazyLock::new(|| {
 });
 
 /// Fetches the chains of `policy` and `main` into an empty repository, as a
-/// clone does, from a remote whose `main` landed [`LANDED`] changes.
+/// clone does, from a remote whose `policy` advanced once and whose `main`
+/// landed [`LANDED`] changes.
 #[divan::bench(sample_count = 10)]
 fn clone_chains(bencher: Bencher<'_, '_>) {
     let landed = &*LANDED_SETUP;
