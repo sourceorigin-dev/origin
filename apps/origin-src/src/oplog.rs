@@ -663,8 +663,8 @@ impl<'a, P: Platform> OpLog<'a, P> {
         }
     }
 
-    /// Returns the first entry of the oldest writer still writing, among
-    /// those whose first entry is at most `last`. Syncs the entries of the
+    /// Returns the sequence number of the first entry of the oldest writer
+    /// still writing, among those whose first entry is at most `last`. Syncs the entries of the
     /// writers that crashed and removes their lock files, as
     /// [`OpLog::settled`] describes.
     fn oldest_writing(&self, last: u64) -> Result<Option<u64>, StoreError> {
@@ -880,12 +880,13 @@ impl<'a, P: Platform> OpLog<'a, P> {
     }
 
     /// Creates the segment starting at `first`, holding only its header,
-    /// durably, and deletes the oldest of `segments` beyond the cap, except
-    /// those holding entries of a writer still writing. The
-    /// segment is published whole, so readers never see one shorter than its
-    /// header; a crash leaves only a temporary file, which is swept. Fails if
-    /// the segment already exists: only appenders holding the appending lock
-    /// create segments, and `init` creates the first one before anyone appends.
+    /// durably, and deletes the oldest of `segments` beyond the cap, keeping
+    /// every segment from the one holding the first entry of the oldest writer
+    /// still writing. The segment is published whole, so readers never see one
+    /// shorter than its header; a crash leaves only a temporary file, which is
+    /// swept. Fails if the segment already exists: only appenders holding the
+    /// appending lock create segments, and `init` creates the first one before
+    /// anyone appends.
     fn start_segment(&self, first: u64, segments: &[u64]) -> Result<Segment, StoreError> {
         let path = self.segment(first);
         let io_error = |source| StoreError::io(&path, source);
