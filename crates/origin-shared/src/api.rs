@@ -17,11 +17,11 @@ use crate::{
     TreeId,
 };
 
-/// The name of a repository on a server: ASCII letters, digits, `.`, `_`
-/// and `-`, not starting with `.`.
+/// A repository address, `namespace/repo`. Each part uses ASCII letters,
+/// digits, `.`, `_` and `-` and must start with a character other than `.`.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(try_from = "String", into = "String")]
-#[schema(value_type = String, example = "origin")]
+#[schema(value_type = String, example = "team/origin")]
 pub struct RepoName(String);
 
 impl RepoName {
@@ -29,19 +29,30 @@ impl RepoName {
     ///
     /// # Errors
     ///
-    /// Fails if the name contains other characters, or starts with `.`.
+    /// Fails unless both parts are present and valid.
     pub fn new(name: impl Into<String>) -> Result<Self, InvalidRepoName> {
         let name = name.into();
-        let valid = !name.is_empty()
-            && !name.starts_with('.')
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
-        if valid {
+        let valid = |part: &str| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        };
+        if name
+            .split_once('/')
+            .is_some_and(|(namespace, repo)| valid(namespace) && valid(repo))
+        {
             Ok(Self(name))
         } else {
             Err(InvalidRepoName(name))
         }
+    }
+
+    /// The repository component, used as the default clone directory.
+    #[must_use]
+    pub fn leaf(&self) -> &str {
+        self.0.rsplit_once('/').map_or(&self.0, |(_, repo)| repo)
     }
 
     /// The name as a string.
@@ -565,10 +576,20 @@ mod tests {
 
     #[test]
     fn repo_names_are_validated() {
-        for valid in ["origin", "my-repo.v2", "a_b"] {
+        for valid in ["team/origin", "A.b/my-repo.v2", "a_b/-c"] {
             assert!(RepoName::new(valid).is_ok(), "{valid:?}");
         }
-        for invalid in ["", ".hidden", "a/b", "sp ace"] {
+        for invalid in [
+            "",
+            "repo",
+            "/repo",
+            "a/",
+            ".hidden/b",
+            "a/.hidden",
+            "a/b/c",
+            "sp ace/b",
+            "a/b%2Fc",
+        ] {
             assert!(RepoName::new(invalid).is_err(), "{invalid:?}");
         }
     }

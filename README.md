@@ -125,7 +125,7 @@ the revision's id. Your name and node key live in `$ORIGIN_CONFIG_DIR`, or
 else `origin` in `$XDG_CONFIG_HOME` or `~/.config`: set `user = "<name>"`
 in its `config.toml` if `$USER` isn't the name you want, and the token to
 send each server under `[tokens]`, by its URL. For example, for
-`origin clone https://origin.example.com/demo`, use
+`origin clone https://origin.example.com/team/demo`, use
 `"https://origin.example.com" = "<token>"`. Include the scheme, port if
 specified, and any path prefix before the repository name. Leave credentials,
 queries and fragments out of the URL. `$ORIGIN_TOKEN` overrides the
@@ -283,7 +283,7 @@ node = "hosted"          # the server's node name
 key = "node.key"         # its secret key, created if missing
 
 [repos]
-demo = "repos/demo"
+"team/demo" = "repos/demo"
 
 [tokens]                 # static tokens, by principal
 "user:alice" = "a long random secret"
@@ -305,7 +305,7 @@ revisions, targets and their logs, lists the directories and reads the
 files of a target's tip or any revision, without its history, issues
 scoped tokens, lands changes and targets, and streams
 events by long-poll: `GET
-/api/v1/repos/<repo>/events?cursor=<n>&wait=30s` answers as soon as there
+/api/v1/repos/<namespace>/<repo>/events?cursor=<n>&wait=30s` answers as soon as there
 are events after the cursor, with a JSON batch, the next cursor, and the
 generation of the op log it's of: pass it back as `generation`, and a
 cursor of another log, such as from before the repository was restored,

@@ -151,7 +151,7 @@ fn serve(service: OriginService, node: &Node) -> (Runtime, RemoteUrl) {
         node.key().expect("the node key is valid").public(),
         Box::new(tokens),
     ));
-    repositories.insert("demo".parse().expect("the text parses"), service);
+    repositories.insert("team/demo".parse().expect("the text parses"), service);
     let base = runtime.block_on(async {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -162,7 +162,7 @@ fn serve(service: OriginService, node: &Node) -> (Runtime, RemoteUrl) {
     });
     let url = RemoteUrl::Http {
         base,
-        repo: "demo".parse().expect("the text parses"),
+        repo: "team/demo".parse().expect("the text parses"),
     };
     (runtime, url)
 }

@@ -119,7 +119,10 @@ impl Hosted {
             Box::new(tokens),
         );
         let mut repositories = Repositories::new(credentials);
-        repositories.insert("demo".parse().expect("the text parses"), self.service());
+        repositories.insert(
+            "team/demo".parse().expect("the text parses"),
+            self.service(),
+        );
         let url = runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
@@ -131,7 +134,7 @@ impl Hosted {
         let repo = origin_client::Client::new(&url)
             .expect("the client initializes")
             .with_token("bench")
-            .repo("demo".parse().expect("the text parses"));
+            .repo("team/demo".parse().expect("the text parses"));
         (runtime, repo)
     }
 }

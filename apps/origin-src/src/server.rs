@@ -32,7 +32,7 @@ use crate::service::{Node, OriginService};
 /// key = "node.key"          # its secret key, created if missing
 ///
 /// [repos]
-/// origin = "repos/origin"   # name = path
+/// "team/origin" = "repos/origin"   # name = path
 ///
 /// [tokens]                  # static tokens, by principal
 /// "user:alice" = "a long random secret"

@@ -169,10 +169,12 @@ impl<T: Serialize> IntoResponse for Json<T> {
 /// [`HttpError`] if it does more than call the service.
 async fn call<T: Send + 'static, E: From<ServiceError> + Into<HttpError> + Send + 'static>(
     State(repositories): Repos,
-    repo: RepoName,
+    repo: (String, String),
     caller: Caller,
     call: impl FnOnce(&OriginService, &Caller) -> Result<T, E> + Send + 'static,
 ) -> Result<T, HttpError> {
+    let repo = RepoName::new(format!("{}/{}", repo.0, repo.1))
+        .map_err(|error| HttpError::Rejected(StatusCode::BAD_REQUEST, error.to_string()))?;
     tokio::task::spawn_blocking(move || call(repositories.get(&caller, &repo)?, &caller))
         .await
         .map_err(|error| HttpError::Panicked(error.to_string()))?
@@ -303,9 +305,9 @@ impl IntoResponse for PackResponse {
 /// Fetches records by id as a pack, each with the attachment it carries.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{repo}/records/fetch",
+    path = "/api/v1/repos/{namespace}/{repo}/records/fetch",
     operation_id = "fetch_records",
-    params(("repo" = String, Path, description = "The repository")),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     request_body = FetchRecords,
     responses(
         (status = 200, description = "The records, in the order asked, each followed by its description or payload if the repository has it, as a pack: each object a 32-byte id, a little-endian u64 length and the object's encoding. At most 64 MiB, but for a record alone", content_type = "application/octet-stream", body = Binary, headers(("origin-more" = bool, description = "Present if the pack stopped short: ask again for the records after the last it holds"))),
@@ -315,7 +317,7 @@ impl IntoResponse for PackResponse {
 )]
 async fn fetch_records(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
     Json(request): Json<FetchRecords>,
 ) -> Result<PackResponse, HttpError> {
@@ -331,9 +333,9 @@ async fn fetch_records(
 /// the only way trees and blobs leave a repository.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{repo}/snapshots/fetch",
+    path = "/api/v1/repos/{namespace}/{repo}/snapshots/fetch",
     operation_id = "fetch_snapshot",
-    params(("repo" = String, Path, description = "The repository")),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     request_body = FetchSnapshot,
     responses(
         (status = 200, description = "The trees and blobs, parents before children, as a pack, of at most 64 MiB, but for an object alone", content_type = "application/octet-stream", body = Binary, headers(("origin-more" = bool, description = "Present if the pack stopped short: ask again, skipping the objects it holds"))),
@@ -342,7 +344,7 @@ async fn fetch_records(
 )]
 async fn fetch_snapshot(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
     Json(request): Json<FetchSnapshot>,
 ) -> Result<PackResponse, HttpError> {
@@ -358,9 +360,9 @@ async fn fetch_snapshot(
 /// heads it gives when the records are published.
 #[utoipa::path(
     put,
-    path = "/api/v1/repos/{repo}/records",
+    path = "/api/v1/repos/{namespace}/{repo}/records",
     operation_id = "put_records",
-    params(("repo" = String, Path, description = "The repository"), PutQuery),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), PutQuery),
     request_body(content = Binary, content_type = "application/octet-stream", description = "The objects, as a pack"),
     responses(
         (status = 200, description = "The objects are durable", body = Stored),
@@ -371,7 +373,7 @@ async fn fetch_snapshot(
 )]
 async fn put_records(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Query(query): Query<PutQuery>,
     Authenticated(caller): Authenticated,
     body: Bytes,
@@ -388,9 +390,9 @@ async fn put_records(
 /// heads and statements, by id.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{repo}/changes/inventory",
+    path = "/api/v1/repos/{namespace}/{repo}/changes/inventory",
     operation_id = "inventory",
-    params(("repo" = String, Path, description = "The repository")),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     request_body = InventoryRequest,
     responses(
         (status = 200, description = "An inventory for each change, in the order asked: empty for a change the repository never heard of", body = Vec<Inventory>),
@@ -399,7 +401,7 @@ async fn put_records(
 )]
 async fn inventory(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
     Json(request): Json<InventoryRequest>,
 ) -> Result<Json<Vec<Inventory>>, HttpError> {
@@ -414,9 +416,9 @@ async fn inventory(
 /// received them.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{repo}/statements",
+    path = "/api/v1/repos/{namespace}/{repo}/statements",
     operation_id = "statements",
-    params(("repo" = String, Path, description = "The repository"), StatementsQuery),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), StatementsQuery),
     responses(
         (status = 200, description = "The statements", body = Vec<Annotation>),
         (status = 404, description = "The repository does not exist", body = ApiError)
@@ -424,7 +426,7 @@ async fn inventory(
 )]
 async fn statements(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
     Query(query): Query<StatementsQuery>,
 ) -> Result<Json<Vec<Annotation>>, HttpError> {
@@ -440,9 +442,9 @@ async fn statements(
 /// landings waiting for them.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{repo}/promote",
+    path = "/api/v1/repos/{namespace}/{repo}/promote",
     operation_id = "promote",
-    params(("repo" = String, Path, description = "The repository")),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     request_body = PromoteRequest,
     responses(
         (status = 200, description = "The statements promoted: none if nothing matched", body = Vec<Annotation>),
@@ -452,7 +454,7 @@ async fn statements(
 )]
 async fn promote(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
     Json(request): Json<PromoteRequest>,
 ) -> Result<Json<Vec<Annotation>>, HttpError> {
@@ -466,10 +468,10 @@ async fn promote(
 /// Lists the revisions of a change, and its heads.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{repo}/changes/{change}/revisions",
+    path = "/api/v1/repos/{namespace}/{repo}/changes/{change}/revisions",
     operation_id = "revisions",
     params(
-        ("repo" = String, Path, description = "The repository"),
+        ("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"),
         ("change" = String, Path, description = "The change's id")
     ),
     responses(
@@ -479,10 +481,10 @@ async fn promote(
 )]
 async fn revisions(
     repos: Repos,
-    Path((repo, change)): Path<(RepoName, ChangeId)>,
+    Path((namespace, repo, change)): Path<(String, String, ChangeId)>,
     Authenticated(caller): Authenticated,
 ) -> Result<Json<Revisions>, HttpError> {
-    call(repos, repo, caller, move |service, caller| {
+    call(repos, (namespace, repo), caller, move |service, caller| {
         service.revisions(caller, change)
     })
     .await
@@ -492,9 +494,9 @@ async fn revisions(
 /// Lists the targets, with their tips, authorities and requirements.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{repo}/targets",
+    path = "/api/v1/repos/{namespace}/{repo}/targets",
     operation_id = "targets",
-    params(("repo" = String, Path, description = "The repository")),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     responses(
         (status = 200, description = "The targets, by name", body = Vec<TargetInfo>),
         (status = 404, description = "The repository does not exist", body = ApiError)
@@ -502,7 +504,7 @@ async fn revisions(
 )]
 async fn targets(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
 ) -> Result<Json<Vec<TargetInfo>>, HttpError> {
     call(repos, repo, caller, OriginService::targets)
@@ -513,9 +515,9 @@ async fn targets(
 /// Creates a target at the tip of another, with this server as its authority.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{repo}/targets",
+    path = "/api/v1/repos/{namespace}/{repo}/targets",
     operation_id = "create_target",
-    params(("repo" = String, Path, description = "The repository")),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     request_body = NewTarget,
     responses(
         (status = 200, description = "The new target's first acceptance", body = Head),
@@ -525,7 +527,7 @@ async fn targets(
 )]
 async fn create_target(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
     Json(request): Json<NewTarget>,
 ) -> Result<Json<Head>, HttpError> {
@@ -539,9 +541,9 @@ async fn create_target(
 /// Lists the acceptances of a target, oldest first.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{repo}/log",
+    path = "/api/v1/repos/{namespace}/{repo}/log",
     operation_id = "log",
-    params(("repo" = String, Path, description = "The repository"), LogQuery),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), LogQuery),
     responses(
         (status = 200, description = "The acceptances from `since` on", body = Vec<LogEntry>),
         (status = 404, description = "The repository or the target does not exist", body = ApiError)
@@ -549,7 +551,7 @@ async fn create_target(
 )]
 async fn log(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
     Query(query): Query<LogQuery>,
 ) -> Result<Json<Vec<LogEntry>>, HttpError> {
@@ -564,9 +566,9 @@ async fn log(
 /// server runs.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{repo}/land",
+    path = "/api/v1/repos/{namespace}/{repo}/land",
     operation_id = "land",
-    params(("repo" = String, Path, description = "The repository")),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     request_body = LandRequest,
     responses(
         (status = 200, description = "How each landing went: landed, unchanged, or waiting for evidence or a conflict's resolution", body = Landings),
@@ -577,7 +579,7 @@ async fn log(
 )]
 async fn land(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
     Json(request): Json<LandRequest>,
 ) -> Result<Json<Landings>, HttpError> {
@@ -591,9 +593,9 @@ async fn land(
 /// Lists the landings waiting, and why.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{repo}/landings",
+    path = "/api/v1/repos/{namespace}/{repo}/landings",
     operation_id = "landings",
-    params(("repo" = String, Path, description = "The repository")),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     responses(
         (status = 200, description = "The waiting landings, by target", body = Vec<Pending>),
         (status = 404, description = "The repository does not exist", body = ApiError)
@@ -601,7 +603,7 @@ async fn land(
 )]
 async fn landings(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
 ) -> Result<Json<Vec<Pending>>, HttpError> {
     call(repos, repo, caller, OriginService::landings)
@@ -615,9 +617,9 @@ async fn landings(
 /// them to end, and that time counts toward `wait`.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{repo}/events",
+    path = "/api/v1/repos/{namespace}/{repo}/events",
     operation_id = "events",
-    params(("repo" = String, Path, description = "The repository"), EventsQuery),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), EventsQuery),
     responses(
         (status = 200, description = "The events, oldest first, and the next cursor: empty if none came in time", body = Page),
         (status = 404, description = "The repository does not exist", body = ApiError),
@@ -626,7 +628,7 @@ async fn landings(
 )]
 async fn events(
     State(repositories): Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
     Query(mut query): Query<EventsQuery>,
 ) -> Result<Json<Page>, HttpError> {
@@ -642,9 +644,9 @@ async fn events(
 /// Tells the caller who they are and what they may do in the repository.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{repo}/whoami",
+    path = "/api/v1/repos/{namespace}/{repo}/whoami",
     operation_id = "whoami",
-    params(("repo" = String, Path, description = "The repository")),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
     responses(
         (status = 200, description = "The caller's rights", body = Rights),
         (status = 401, description = "The token is invalid or expired", body = ApiError),
@@ -653,7 +655,7 @@ async fn events(
 )]
 async fn whoami(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
 ) -> Result<Json<Rights>, HttpError> {
     call(repos, repo, caller, OriginService::whoami)
@@ -665,9 +667,9 @@ async fn whoami(
 /// rights. The server signs it, and verifies it later without storing it.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{repo}/tokens",
+    path = "/api/v1/repos/{namespace}/{repo}/tokens",
     operation_id = "issue_token",
-    params(("repo" = String, Path, description = "The repository whose policy the scope is checked against")),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository whose policy the scope is checked against")),
     request_body = TokenRequest,
     responses(
         (status = 200, description = "The token", body = IssuedToken),
@@ -677,7 +679,7 @@ async fn whoami(
 )]
 async fn issue_token(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
     Json(request): Json<TokenRequest>,
 ) -> Result<Json<IssuedToken>, HttpError> {
@@ -692,9 +694,9 @@ async fn issue_token(
 /// acceptance's. Entries withheld from the caller keep their place.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{repo}/tree",
+    path = "/api/v1/repos/{namespace}/{repo}/tree",
     operation_id = "tree",
-    params(("repo" = String, Path, description = "The repository"), BrowseQuery),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), BrowseQuery),
     responses(
         (status = 200, description = "The directory's entries", body = Listing),
         (status = 400, description = "The path is a file, or the record has no snapshot", body = ApiError),
@@ -704,7 +706,7 @@ async fn issue_token(
 )]
 async fn tree(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
     Query(query): Query<BrowseQuery>,
 ) -> Result<Json<Listing>, HttpError> {
@@ -718,9 +720,9 @@ async fn tree(
 /// Reads a file of a snapshot, found the way `tree` finds a directory.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{repo}/file",
+    path = "/api/v1/repos/{namespace}/{repo}/file",
     operation_id = "file",
-    params(("repo" = String, Path, description = "The repository"), BrowseQuery),
+    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), BrowseQuery),
     responses(
         (status = 200, description = "The file's content", content_type = "application/octet-stream", body = Binary),
         (status = 400, description = "The path is a directory, or the record has no snapshot", body = ApiError),
@@ -730,7 +732,7 @@ async fn tree(
 )]
 async fn file(
     repos: Repos,
-    Path(repo): Path<RepoName>,
+    Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
     Query(query): Query<BrowseQuery>,
 ) -> Result<Response, HttpError> {

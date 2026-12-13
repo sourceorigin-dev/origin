@@ -79,7 +79,10 @@ impl Server {
         for (name, policy) in [("demo", open), ("strict", strict)] {
             let service = OriginService::create(dir.path().join(name), node.clone(), &policy)
                 .expect("`OriginService::create()` succeeds");
-            repositories.insert(name.parse().expect("`parse()` succeeds"), service);
+            repositories.insert(
+                format!("team/{name}").parse().expect("`parse()` succeeds"),
+                service,
+            );
         }
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -93,10 +96,10 @@ impl Server {
         Self {
             _dir: dir,
             base: format!("http://{address}"),
-            demo: client.repo("demo".parse().expect("the text parses")),
-            strict: client.repo("strict".parse().expect("the text parses")),
-            ci: ci.repo("strict".parse().expect("the text parses")),
-            anonymous: anonymous.repo("strict".parse().expect("the text parses")),
+            demo: client.repo("team/demo".parse().expect("the text parses")),
+            strict: client.repo("team/strict".parse().expect("the text parses")),
+            ci: ci.repo("team/strict".parse().expect("the text parses")),
+            anonymous: anonymous.repo("team/strict".parse().expect("the text parses")),
             client,
         }
     }
@@ -257,11 +260,11 @@ async fn hosts_several_repositories() {
     let server = Server::start().await;
     let names: Vec<_> = server.client.repos().await.expect("`repos()` succeeds");
     let names: Vec<_> = names.iter().map(|repo| repo.name.as_str()).collect();
-    assert_eq!(names, ["demo", "strict"]);
+    assert_eq!(names, ["team/demo", "team/strict"]);
 
     let missing = server
         .client
-        .repo(RepoName::new("missing").expect("`RepoName::new()` succeeds"));
+        .repo(RepoName::new("team/missing").expect("`RepoName::new()` succeeds"));
     assert_eq!(
         code(missing.targets().await.expect_err("`targets()` fails")),
         ErrorCode::NotFound
@@ -949,7 +952,7 @@ async fn promotes_results_by_input_digest() {
     );
     let anonymous = Client::new(&server.base)
         .expect("the client initializes")
-        .repo("demo".parse().expect("the text parses"));
+        .repo("team/demo".parse().expect("the text parses"));
     assert_eq!(
         code(
             anonymous
@@ -1091,7 +1094,7 @@ async fn tells_callers_what_they_may_do_and_issues_narrower_tokens() {
     let agent = Client::new(&server.base)
         .expect("the client initializes")
         .with_token(issued.token)
-        .repo("strict".parse().expect("the text parses"));
+        .repo("team/strict".parse().expect("the text parses"));
     let rights = agent.whoami().await.expect("the server answers");
     assert!(rights.paths.writes(&path("src/lib.rs")));
     assert!(!rights.paths.reads(&path("README.md")));
@@ -1365,7 +1368,7 @@ fn review(subject: RevisionId) -> EncodedObject {
 async fn refuses_malformed_requests_as_api_errors() {
     let server = Server::start().await;
     let http = reqwest::Client::new();
-    let repo = format!("{}/api/v1/repos/demo", server.base);
+    let repo = format!("{}/api/v1/repos/team/demo", server.base);
     for request in [
         http.get(format!("{repo}/events?wait=soon")),
         http.post(format!("{repo}/changes/inventory"))

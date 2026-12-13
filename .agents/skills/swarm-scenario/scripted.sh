@@ -9,7 +9,7 @@ ROOT=$(git rev-parse --show-toplevel)
 S=$ROOT/.agents/skills/swarm-scenario/swarm
 export RUN PORT=${PORT:-7978}
 RUN=$(mktemp -d -t origin-swarm.XXXXXX)
-URL=http://127.0.0.1:$PORT/demo
+URL=http://127.0.0.1:$PORT/team/demo
 ORIGIN=$ROOT/target/release/origin
 LEAD=$RUN/bin/lead
 
@@ -68,7 +68,7 @@ node = "hosted"
 key = "node.key"
 
 [repos]
-demo = "repos/demo"
+"team/demo" = "repos/demo"
 
 [tokens]
 "user:lead" = "lead-secret"

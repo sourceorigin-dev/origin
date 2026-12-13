@@ -6,7 +6,7 @@
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! let client = Client::new("https://origin.example.com")?.with_token("a long random secret");
-//! let repo = client.repo(RepoName::new("demo")?);
+//! let repo = client.repo(RepoName::new("team/demo")?);
 //! for target in repo.targets().await? {
 //!     println!("{} is at #{}", target.name, target.head.seq);
 //! }
@@ -244,13 +244,14 @@ impl Repo {
     ///
     /// Fails if the server URL or repository name is invalid.
     pub fn split_url(url: &str) -> Result<(&str, RepoName), Error> {
-        let server = Client::server_url(url)?;
-        let (base, name) = url
-            .trim_end_matches('/')
+        Client::server_url(url)?;
+        let url = url.trim_end_matches('/');
+        let (base, _) = url
             .rsplit_once('/')
-            .filter(|_| !server.path().trim_matches('/').is_empty())
-            .ok_or(Error::InvalidUrl("missing repository name"))?;
-        let repo = RepoName::new(name)?;
+            .and_then(|(parent, _)| parent.rsplit_once('/'))
+            .filter(|(base, _)| base.contains("://"))
+            .ok_or(Error::InvalidUrl("expected /<namespace>/<repo>"))?;
+        let repo = RepoName::new(&url[base.len() + 1..])?;
         Ok((base.trim_end_matches('/'), repo))
     }
 

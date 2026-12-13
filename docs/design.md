@@ -630,7 +630,7 @@ Events are delivered at least once, and consumers deduplicate by record id.
   unless given `--local`.
 - **In server mode,** the server dispatches each event to the users
   subscribed to it, filtered by what each user may read. Subscribers
-  long-poll: `GET /api/v1/repos/<repo>/events?cursor=...&wait=30s` answers
+  long-poll: `GET /api/v1/repos/<namespace>/<repo>/events?cursor=...&wait=30s` answers
   as soon as there are events after the cursor, with a JSON batch and the
   next cursor.
   - Without a cursor, only new events come. `wait` is capped at 60 s.
@@ -933,10 +933,10 @@ keys, come later.
 
 ## Remote transport
 
-`origin clone https://origin.example.com/team/demo` uses the SDK at
-`https://origin.example.com/team`. The last segment names the repository,
-so requests go to `/team/api/v1/repos/demo/...`. A proxy serving that prefix
-strips `/team` before forwarding to Origin. The token lookup uses the full
+`origin clone https://origin.example.com/proxy/team/demo` uses the SDK at
+`https://origin.example.com/proxy`. The last two segments name the repository,
+so requests go to `/proxy/api/v1/repos/team/demo/...`. A proxy serving that
+prefix strips `/proxy` before forwarding to Origin. The token lookup uses the full
 server URL, including the scheme and prefix. Local paths use the service
 in-process without a token.
 

@@ -74,7 +74,7 @@ impl Hosted {
             Box::new(tokens),
         ));
         repositories.insert(
-            "demo".parse().expect("the text parses"),
+            "team/demo".parse().expect("the text parses"),
             OriginService::open(root, node.clone()).expect("the repository opens"),
         );
         let url = runtime.block_on(async {
@@ -83,7 +83,7 @@ impl Hosted {
                 .expect("the port is bound");
             let address = listener.local_addr().expect("the listener has an address");
             tokio::spawn(async move { axum::serve(listener, Api::router(repositories)).await });
-            format!("http://{address}/demo")
+            format!("http://{address}/team/demo")
         });
         let url = RemoteUrl::parse(&url).expect("the url parses");
         let state = || State::new(&dir.path().join("state"), &url).expect("the state opens");

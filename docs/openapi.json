@@ -58,11 +58,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/changes/inventory": {
+    "/api/v1/repos/{namespace}/{repo}/changes/inventory": {
       "post": {
         "summary": "Lists what the repository holds of some changes: their revisions,\nheads and statements, by id.",
         "operationId": "inventory",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -110,11 +119,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/changes/{change}/revisions": {
+    "/api/v1/repos/{namespace}/{repo}/changes/{change}/revisions": {
       "get": {
         "summary": "Lists the revisions of a change, and its heads.",
         "operationId": "revisions",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -158,11 +176,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/events": {
+    "/api/v1/repos/{namespace}/{repo}/events": {
       "get": {
         "summary": "Reads the events after a cursor, waiting up to `wait` for some to arrive (a\nlong-poll). Pass the page's `next` as the next request's cursor. While too\nmany long-polls are waiting on the server, a request first waits for one of\nthem to end, and that time counts toward `wait`.",
         "operationId": "events",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -265,11 +292,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/file": {
+    "/api/v1/repos/{namespace}/{repo}/file": {
       "get": {
         "summary": "Reads a file of a snapshot, found the way `tree` finds a directory.",
         "operationId": "file",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -342,11 +378,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/land": {
+    "/api/v1/repos/{namespace}/{repo}/land": {
       "post": {
         "summary": "Submits a change, or a target's tip, to a target's landing queue, which this\nserver runs.",
         "operationId": "land",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -411,11 +456,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/landings": {
+    "/api/v1/repos/{namespace}/{repo}/landings": {
       "get": {
         "summary": "Lists the landings waiting, and why.",
         "operationId": "landings",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -453,11 +507,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/log": {
+    "/api/v1/repos/{namespace}/{repo}/log": {
       "get": {
         "summary": "Lists the acceptances of a target, oldest first.",
         "operationId": "log",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -526,11 +589,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/promote": {
+    "/api/v1/repos/{namespace}/{repo}/promote": {
       "post": {
         "summary": "Promotes results to a record from the records on the same target with the\nsame input digest, as statements this server issues, and retries the\nlandings waiting for them.",
         "operationId": "promote",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -588,11 +660,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/records": {
+    "/api/v1/repos/{namespace}/{repo}/records": {
       "put": {
         "summary": "Puts a batch of objects as a pack: snapshots, revisions and statements. Each\nmay only need objects that the batch or the repository has, of the right\nkinds. With `expect`, puts them only if the changes it names still have the\nheads it gives when the records are published.",
         "operationId": "put_records",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -667,11 +748,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/records/fetch": {
+    "/api/v1/repos/{namespace}/{repo}/records/fetch": {
       "post": {
         "summary": "Fetches records by id as a pack, each with the attachment it carries.",
         "operationId": "fetch_records",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -734,11 +824,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/snapshots/fetch": {
+    "/api/v1/repos/{namespace}/{repo}/snapshots/fetch": {
       "post": {
         "summary": "Fetches the objects of a snapshot that the caller lacks, as a pack. This is\nthe only way trees and blobs leave a repository.",
         "operationId": "fetch_snapshot",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -791,11 +890,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/statements": {
+    "/api/v1/repos/{namespace}/{repo}/statements": {
       "get": {
         "summary": "Lists the statements about a record, in the order the repository\nreceived them.",
         "operationId": "statements",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -842,11 +950,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/targets": {
+    "/api/v1/repos/{namespace}/{repo}/targets": {
       "get": {
         "summary": "Lists the targets, with their tips, authorities and requirements.",
         "operationId": "targets",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -887,6 +1004,15 @@
         "summary": "Creates a target at the tip of another, with this server as its authority.",
         "operationId": "create_target",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -941,11 +1067,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/tokens": {
+    "/api/v1/repos/{namespace}/{repo}/tokens": {
       "post": {
         "summary": "Issues a token that acts for the caller, with a scope narrowing their\nrights. The server signs it, and verifies it later without storing it.",
         "operationId": "issue_token",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -1000,11 +1135,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/tree": {
+    "/api/v1/repos/{namespace}/{repo}/tree": {
       "get": {
         "summary": "Lists a directory of a snapshot: a target's tip, or a revision's or an\nacceptance's. Entries withheld from the caller keep their place.",
         "operationId": "tree",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -1077,11 +1221,20 @@
         }
       }
     },
-    "/api/v1/repos/{repo}/whoami": {
+    "/api/v1/repos/{namespace}/{repo}/whoami": {
       "get": {
         "summary": "Tells the caller who they are and what they may do in the repository.",
         "operationId": "whoami",
         "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "description": "The namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "repo",
             "in": "path",
@@ -2124,8 +2277,8 @@
       },
       "RepoName": {
         "type": "string",
-        "description": "The name of a repository on a server: ASCII letters, digits, `.`, `_`\nand `-`, not starting with `.`.",
-        "example": "origin"
+        "description": "A repository address, `namespace/repo`. Each part uses ASCII letters,\ndigits, `.`, `_` and `-` and must start with a character other than `.`.",
+        "example": "team/origin"
       },
       "RepoPath": {
         "type": "string",
