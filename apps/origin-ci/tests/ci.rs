@@ -521,6 +521,7 @@ fn workers_outlive_the_server_and_lose_no_check() {
     let runner = User::anonymous("ci");
     let (mut child, lines) = worker(&server, &runner);
 
+    // wall-clock: the server stays down long enough for the worker to lose it, which nothing signals.
     server.restart(|| thread::sleep(Duration::from_millis(500)));
     alice.write("src/lib.rs", "fn b() {}\n");
     let waiting = land(&alice, "Change the library");
@@ -548,8 +549,10 @@ fn workers_outlive_the_server_and_lose_no_check() {
             asked.elapsed() < Duration::from_secs(60),
             "the check never ran again"
         );
+        // wall-clock: polls the check's log, which a process outside the test writes.
         thread::sleep(Duration::from_millis(20));
     }
+    // wall-clock: the server stays down long enough for the worker to lose it, which nothing signals.
     server.restart(|| thread::sleep(Duration::from_secs(2)));
     let ran = outcome(&lines);
     assert!(ran.starts_with("ci.test pass in "), "{ran}");
@@ -573,6 +576,7 @@ fn alive(pid: &str) -> bool {
 #[expect(clippy::panic, reason = "A test helper fails by panicking.")]
 fn written(path: &Path) -> String {
     for _ in 0..3000 {
+        // wall-clock: polls the file, which a process outside the test writes.
         match fs::read_to_string(path) {
             Ok(text) if text.ends_with('\n') => return text.trim_end().to_owned(),
             _ => thread::sleep(Duration::from_millis(20)),
@@ -588,6 +592,7 @@ fn gone(pid: &str) {
         if !alive(pid) {
             return;
         }
+        // wall-clock: polls the process, whose exit nothing signals to the test.
         thread::sleep(Duration::from_millis(20));
     }
     panic!("process {pid} still runs");

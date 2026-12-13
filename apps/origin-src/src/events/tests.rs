@@ -268,6 +268,7 @@ fn waiting_returns_as_soon_as_an_event_arrives() {
     );
     thread::scope(|scope| {
         scope.spawn(|| {
+            // wall-clock: long enough for the wait to have started, which nothing signals.
             thread::sleep(Events::<Native>::POLL * 2);
             repo.change_on_main(1, &[("a", "a")]);
         });

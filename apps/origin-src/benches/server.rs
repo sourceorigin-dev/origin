@@ -276,6 +276,7 @@ fn long_poll_wakeup_from_another_process(bencher: Bencher<'_, '_>) {
                     .await
                     .expect("`events(&query)` succeeds")
             });
+            // wall-clock: long enough for the poll to be waiting.
             std::thread::sleep(Duration::from_millis(20));
             (
                 poll,

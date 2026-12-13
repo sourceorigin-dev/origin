@@ -21,6 +21,7 @@ fn landings_wait_for_collection() {
             done.send(repo.land(1))
                 .expect("`send(repo.land(1))` succeeds");
         });
+        // wall-clock: long enough for the landing to have finished, were it not waiting.
         thread::sleep(std::time::Duration::from_millis(100));
         assert!(landed.try_recv().is_err(), "the landing waits");
         drop(collecting);
@@ -65,6 +66,7 @@ fn collection_applies_a_policy_landed_while_it_waits() {
                 .expect("`drop_expired_payloads(retention, later)` succeeds");
             done.send(dropped).expect("`send(dropped)` succeeds");
         });
+        // wall-clock: long enough for collection to have finished, were it not waiting.
         thread::sleep(std::time::Duration::from_millis(100));
         assert!(collected.try_recv().is_err(), "collection waits");
         let tip = Base::Acceptance(repo.tip(&TargetName::POLICY).acceptance);

@@ -335,6 +335,7 @@ mod suite {
         while alive() {
             tries += 1;
             assert!(tries < 100, "the sleep it started still runs");
+            // wall-clock: polls the process, whose exit nothing signals to the test.
             thread::sleep(Duration::from_millis(10));
         }
         platform
@@ -392,6 +393,7 @@ mod suite {
         while !free() {
             tries += 1;
             assert!(tries < 100, "the sleep it started still holds it");
+            // wall-clock: polls the lock, whose release nothing signals to the test.
             thread::sleep(Duration::from_millis(10));
         }
     }

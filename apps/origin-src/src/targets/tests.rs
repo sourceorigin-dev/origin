@@ -183,6 +183,7 @@ fn policy_heads_wait_for_collection() {
             done.send(land(&store, &TargetName::POLICY, 1))
                 .expect("`send(land(&store, &TargetName::POLICY, 1))` succeeds");
         });
+        // wall-clock: long enough for the policy to have landed, were it not waiting.
         thread::sleep(std::time::Duration::from_millis(100));
         assert!(landed.try_recv().is_err(), "the policy waits");
         drop(collecting);
