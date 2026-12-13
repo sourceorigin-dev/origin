@@ -196,18 +196,25 @@ impl OriginService {
         Ok(Self::new(store, node))
     }
 
-    /// Returns the first signed policy acceptance's ID. This service caches
-    /// the ID after successful verification.
+    /// Reads the first policy acceptance's ID and verifies its signature
+    /// the first time this service sees it.
     ///
     /// # Errors
     ///
-    /// Fails if the first policy cannot be read or verified.
+    /// Fails if the first policy cannot be read or verified, or its ID changed.
     pub fn genesis(&self) -> Result<AcceptanceId, Unverified> {
-        if let Some(id) = self.genesis.get() {
-            return Ok(*id);
+        let actual = self
+            .store
+            .acceptance_at(TargetName::POLICY.id(), 0)?
+            .ok_or(Unverified::NoPolicy)?;
+        if self.genesis.get().is_none() {
+            Policy::verify_genesis(&self.store, actual)?;
         }
-        let id = Policy::genesis(&self.store)?;
-        Ok(*self.genesis.get_or_init(|| id))
+        let expected = *self.genesis.get_or_init(|| actual);
+        if actual != expected {
+            return Err(Unverified::Genesis { expected, actual });
+        }
+        Ok(actual)
     }
 
     /// The repository's storage.

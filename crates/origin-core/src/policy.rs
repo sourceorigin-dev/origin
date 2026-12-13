@@ -134,17 +134,16 @@ impl Policy {
         acceptance.verify(key).map_err(Unverified::Signature)
     }
 
-    /// Returns the signed first policy acceptance's ID.
+    /// Verifies the first policy acceptance and its signature.
     ///
     /// # Errors
     ///
-    /// Fails if the store lacks the start of the policy chain, the first
-    /// acceptance is invalid or its policy cannot be read.
-    pub fn genesis<P: Platform>(store: &Store<P>) -> Result<AcceptanceId, Unverified> {
+    /// Fails if the acceptance is invalid or its policy cannot be read.
+    pub(crate) fn verify_genesis<P: Platform>(
+        store: &Store<P>,
+        id: AcceptanceId,
+    ) -> Result<(), Unverified> {
         let target = TargetName::POLICY;
-        let id = store
-            .acceptance_at(target.id(), 0)?
-            .ok_or(Unverified::NoPolicy)?;
         let acceptance = store.get(id)?;
         let body = acceptance.body();
         if body.target != target.id() || body.seq != 0 || body.prev.is_some() {
@@ -152,8 +151,7 @@ impl Policy {
         }
         Self::governing(id, body)?;
         let policy = Self::of_snapshot(store, body.state)?.ok_or(Unverified::NoPolicy)?;
-        policy.verify(&target, &acceptance)?;
-        Ok(id)
+        policy.verify(&target, &acceptance)
     }
 
     /// Returns the policy in force, from the head of the `policy` target,
@@ -759,6 +757,14 @@ pub enum PolicyError {
 /// Why an acceptance doesn't verify.
 #[derive(Debug, thiserror::Error)]
 pub enum Unverified {
+    /// The repository's first policy acceptance changed.
+    #[error("expected genesis {expected}, found {actual}")]
+    Genesis {
+        /// The first acceptance this service verified.
+        expected: AcceptanceId,
+        /// The first acceptance now on disk.
+        actual: AcceptanceId,
+    },
     /// The repository could not supply the acceptance.
     #[error(transparent)]
     Store(#[from] StoreError),

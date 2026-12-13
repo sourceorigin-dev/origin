@@ -537,6 +537,10 @@ renames. Keep blocking store opens off the async executor. Before
 retrying queued work, verify the pin with `OriginService::genesis` and
 check that the repository is active. The router compares the pin with
 the verified ID on the open service before serving or listing a repository.
+The service rereads that ID from the policy log each time and caches the
+signature check. Stop serving a store before replacing its directory and
+open a new service afterwards. A lookup cannot protect an in-flight call
+from a directory swap.
 
 - Active repositories use the caller's ordinary rights.
 - Read-only repositories allow reads, including fetches that use POST.
