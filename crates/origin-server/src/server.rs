@@ -1,112 +1,112 @@
 //! Repository hosting, background compaction and event long-poll limits.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use origin_core::service::{Caller, Node, OriginService, ServiceError};
+use origin_core::service::OriginService;
 use origin_core::store::Store;
-use origin_shared::Period;
-use origin_shared::api::{EventsQuery, RepoName, RepoSummary};
+use origin_shared::api::{EventsQuery, RepoName};
+use origin_shared::{AcceptanceId, Period};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::HostFuture;
 use crate::auth::Credentials;
 
-/// The repositories a server hosts, each served by the server's node and kept
-/// open while the server runs, with the credentials that identify callers and
-/// the slots event long-polls wait in.
-#[derive(Debug)]
-pub struct Repositories {
-    repos: BTreeMap<RepoName, OriginService>,
-    credentials: Credentials,
-    polls: Arc<Semaphore>,
+/// The operations a host currently permits on a repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepoState {
+    /// Allow operations under the repository's policy.
+    Active,
+    /// Allow reads only.
+    ReadOnly,
+    /// Hide the repository from all callers.
+    Suspended,
 }
 
-impl Repositories {
-    /// How often [`Repositories::compact_in_background`] checks.
+/// One live catalog answer. Reuse the open service by stable ID across
+/// renames. Supply the catalog's current state and pin on every lookup.
+#[derive(Clone, Debug)]
+pub struct Repository {
+    /// The host's stable identifier, independent of the route.
+    pub id: Arc<str>,
+    /// The expected first policy acceptance.
+    pub genesis: AcceptanceId,
+    /// Current hosting state.
+    pub state: RepoState,
+    /// The open repository, shared by concurrent requests and event readers.
+    pub service: Arc<OriginService>,
+}
+
+/// A failed catalog operation. The server logs the cause and returns HTTP 503.
+pub type CatalogError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Resolves current names and hosting state. The router never caches an answer.
+pub trait RepoCatalog: Send + Sync {
+    /// Looks up `name`, returning `None` if it is absent.
+    fn resolve<'a>(
+        &'a self,
+        name: &'a RepoName,
+    ) -> HostFuture<'a, Result<Option<Repository>, CatalogError>>;
+
+    /// Lists candidates by name. The server filters them by state and policy.
+    fn list(&self) -> HostFuture<'_, Result<BTreeMap<RepoName, Repository>, CatalogError>>;
+}
+
+/// A fixed set of open repositories, as used by `origin serve`.
+#[derive(Default)]
+pub struct StaticCatalog {
+    repos: BTreeMap<RepoName, Repository>,
+}
+
+impl RepoCatalog for StaticCatalog {
+    fn resolve<'a>(
+        &'a self,
+        name: &'a RepoName,
+    ) -> HostFuture<'a, Result<Option<Repository>, CatalogError>> {
+        Box::pin(async move { Ok(self.repos.get(name).cloned()) })
+    }
+
+    fn list(&self) -> HostFuture<'_, Result<BTreeMap<RepoName, Repository>, CatalogError>> {
+        Box::pin(async { Ok(self.repos.clone()) })
+    }
+}
+
+impl StaticCatalog {
     const COMPACT_EVERY: Duration = Duration::from_mins(1);
 
-    /// How many event long-polls may wait at once. Each holds a thread of the
-    /// blocking pool, which has 512, so the rest stay free for other calls.
-    const MAX_POLLS: usize = 256;
-
-    /// Creates a server with no repositories yet, whose callers `credentials`
-    /// identifies.
-    #[must_use]
-    pub fn new(credentials: Credentials) -> Self {
-        Self {
-            repos: BTreeMap::new(),
-            credentials,
-            polls: Arc::new(Semaphore::new(Self::MAX_POLLS)),
-        }
-    }
-
-    /// If `query` waits, takes one of the [`Repositories::MAX_POLLS`] slots for
-    /// event long-polls, which the poll holds until it ends. If none is free, waits
-    /// for one without holding a thread, for at most as long as `query` would wait
-    /// for events, and shortens that wait by as much. Returns `None` if `query`
-    /// doesn't wait, or if no slot freed up in time: then its wait is zero, so the
-    /// poll answers at once.
-    pub async fn poll(&self, query: &mut EventsQuery) -> Option<OwnedSemaphorePermit> {
-        let wait = query.wait?.duration().min(OriginService::MAX_WAIT);
-        if wait.is_zero() {
-            return None;
-        }
-        if let Ok(permit) = Arc::clone(&self.polls).try_acquire_owned() {
-            return Some(permit);
-        }
-        let start = Instant::now();
-        let permit = tokio::time::timeout(wait, Arc::clone(&self.polls).acquire_owned()).await;
-        let left = wait.saturating_sub(start.elapsed());
-        query.wait = Some(Period::from_secs(left.as_secs()));
-        permit.ok().and_then(Result::ok)
-    }
-
-    /// Opens the repositories at the given paths, served by `node`, and
-    /// retries the landings waiting for evidence in each (see
-    /// [`OriginService::resume_waiting`]).
+    /// Verifies the first policy acceptance and hosts `service` as `name`.
     ///
     /// # Errors
     ///
-    /// Fails if one has no repository, or its waiting landings cannot be
-    /// read.
-    pub fn open(
-        repos: BTreeMap<RepoName, PathBuf>,
-        node: &Node,
-        credentials: Credentials,
-    ) -> Result<Self, OpenError> {
-        let mut repositories = Self::new(credentials);
-        for (name, path) in repos {
-            let service = OriginService::open(path, node.clone()).map_err(|source| OpenError {
-                name: name.clone(),
-                source,
-            })?;
-            service.resume_waiting().map_err(|source| OpenError {
-                name: name.clone(),
-                source,
-            })?;
-            repositories.insert(name, service);
-        }
-        Ok(repositories)
+    /// Fails if the first acceptance or its policy cannot be read or verified.
+    pub fn insert(
+        &mut self,
+        name: RepoName,
+        service: OriginService,
+    ) -> Result<(), origin_core::policy::Unverified> {
+        let genesis = service.genesis()?;
+        self.repos.insert(
+            name,
+            Repository {
+                id: service.store().root().to_string_lossy().into(),
+                genesis,
+                state: RepoState::Active,
+                service: Arc::new(service),
+            },
+        );
+        Ok(())
     }
 
-    /// Returns the credentials that identify the server's callers.
-    #[must_use]
-    pub fn credentials(&self) -> &Credentials {
-        &self.credentials
-    }
-
-    /// Starts a thread that compacts each repository once enough loose objects pile
-    /// up in it (see [`Store::compact_if_due`]), checking every
-    /// [`Repositories::COMPACT_EVERY`] for as long as the process runs. A failed
-    /// compaction loses nothing: it is logged, and the next check tries again.
+    /// Starts a thread that calls [`Store::compact_if_due`] on each store
+    /// every minute for the life of the process. It logs failures and
+    /// retries on the next pass.
     pub fn compact_in_background(&self) {
         let stores: Vec<(RepoName, Store)> = self
             .repos
             .iter()
-            .map(|(name, service)| (name.clone(), service.store().clone()))
+            .map(|(name, entry)| (name.clone(), entry.service.store().clone()))
             .collect();
         thread::spawn(move || {
             loop {
@@ -130,46 +130,47 @@ impl Repositories {
             }
         });
     }
-
-    /// Hosts `service` as `name`.
-    pub fn insert(&mut self, name: RepoName, service: OriginService) {
-        self.repos.insert(name, service);
-    }
-
-    /// Lists the repositories the caller sees, by name.
-    ///
-    /// # Errors
-    ///
-    /// Fails if a repository's policy cannot be read.
-    pub fn list(&self, caller: &Caller) -> Result<Vec<RepoSummary>, ServiceError> {
-        let mut seen = Vec::new();
-        for (name, service) in &self.repos {
-            if service.sees_repository(caller)? {
-                seen.push(RepoSummary { name: name.clone() });
-            }
-        }
-        Ok(seen)
-    }
-
-    /// Returns the repository `name`, if the caller sees it. A repository the
-    /// caller doesn't see is treated as if it didn't exist.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the server hosts no repository by that name that the caller sees,
-    /// or if its policy cannot be read.
-    pub fn get(&self, caller: &Caller, name: &RepoName) -> Result<&OriginService, ServiceError> {
-        match self.repos.get(name) {
-            Some(service) if service.sees_repository(caller)? => Ok(service),
-            _ => Err(ServiceError::UnknownRepository(name.clone())),
-        }
-    }
 }
 
-/// A configured repository could not be opened.
-#[derive(Debug, thiserror::Error)]
-#[error("cannot serve repository `{name}`")]
-pub struct OpenError {
-    name: RepoName,
-    source: ServiceError,
+/// The catalog and credentials shared by requests, with a bound on event waits.
+pub struct Repositories {
+    pub(crate) catalog: Box<dyn RepoCatalog>,
+    pub(crate) credentials: Credentials,
+    polls: Arc<Semaphore>,
+}
+
+impl Repositories {
+    /// Maximum number of event long-polls that may wait concurrently.
+    const MAX_POLLS: usize = 256;
+
+    /// Serves repositories from `catalog` to callers identified by `credentials`.
+    #[must_use]
+    pub fn new(catalog: impl RepoCatalog + 'static, credentials: Credentials) -> Self {
+        Self {
+            catalog: Box::new(catalog),
+            credentials,
+            polls: Arc::new(Semaphore::new(Self::MAX_POLLS)),
+        }
+    }
+
+    /// If `query` waits, takes one of the [`Repositories::MAX_POLLS`] slots for
+    /// event long-polls, which the poll holds until it ends. If none is free, waits
+    /// for one without holding a thread, for at most as long as `query` would wait
+    /// for events, and shortens that wait by as much. Returns `None` if `query`
+    /// doesn't wait, or if no slot freed up in time: then its wait is zero, so the
+    /// poll answers at once.
+    pub(crate) async fn poll(&self, query: &mut EventsQuery) -> Option<OwnedSemaphorePermit> {
+        let wait = query.wait?.duration().min(OriginService::MAX_WAIT);
+        if wait.is_zero() {
+            return None;
+        }
+        if let Ok(permit) = Arc::clone(&self.polls).try_acquire_owned() {
+            return Some(permit);
+        }
+        let start = Instant::now();
+        let permit = tokio::time::timeout(wait, Arc::clone(&self.polls).acquire_owned()).await;
+        let left = wait.saturating_sub(start.elapsed());
+        query.wait = Some(Period::from_secs(left.as_secs()));
+        permit.ok().and_then(Result::ok)
+    }
 }

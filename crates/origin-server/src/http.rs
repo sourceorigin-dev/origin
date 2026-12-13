@@ -30,7 +30,7 @@ use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::server::Repositories;
+use crate::server::{CatalogError, RepoState, Repositories, Repository};
 use origin_core::service::{Caller, OriginService, ServiceError};
 
 #[derive(OpenApi)]
@@ -96,19 +96,22 @@ struct Authenticated(Caller);
 impl FromRequestParts<Arc<Repositories>> for Authenticated {
     type Rejection = HttpError;
 
-    fn from_request_parts(
+    async fn from_request_parts(
         parts: &mut Parts,
         repositories: &Arc<Repositories>,
-    ) -> impl Future<Output = Result<Self, HttpError>> + Send {
+    ) -> Result<Self, HttpError> {
         let authorization = parts
             .headers
             .get(header::AUTHORIZATION)
             .map(|value| value.to_str().map_err(|_| InvalidToken::Malformed))
-            .transpose();
-        let caller = authorization
-            .and_then(|authorization| repositories.credentials().caller(authorization))
-            .map_err(HttpError::Unauthorized);
-        std::future::ready(caller.map(Self))
+            .transpose()
+            .map_err(HttpError::Unauthorized)?;
+        repositories
+            .credentials
+            .caller(authorization)
+            .await
+            .map(Self)
+            .map_err(HttpError::Unauthorized)
     }
 }
 
@@ -162,23 +165,71 @@ impl<T: Serialize> IntoResponse for Json<T> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Access {
+    Read,
+    Write,
+    IssueToken,
+}
+
+impl Repository {
+    fn visible(&self, caller: &Caller) -> Result<bool, HttpError> {
+        if self.state == RepoState::Suspended {
+            return Ok(false);
+        }
+        let actual = self
+            .service
+            .genesis()
+            .map_err(|error| HttpError::Catalog(error.into()))?;
+        if actual != self.genesis {
+            return Err(HttpError::Catalog(
+                format!(
+                    "repository {} expected genesis {}, found {actual}",
+                    self.id, self.genesis
+                )
+                .into(),
+            ));
+        }
+        Ok(self.service.sees_repository(caller)?)
+    }
+}
+
 /// Runs `call` on the service of repository `repo`, on the blocking thread
 /// pool: service calls do synchronous file system work, event long-polls wait,
 /// and encoding or decoding a pack takes CPU time, all of which would hold up
 /// the async workers. `call` fails with a [`ServiceError`], or with an
 /// [`HttpError`] if it does more than call the service.
-async fn call<T: Send + 'static, E: From<ServiceError> + Into<HttpError> + Send + 'static>(
+async fn call<T: Send + 'static, E: Into<HttpError>>(
     State(repositories): Repos,
     repo: (String, String),
     caller: Caller,
+    access: Access,
     call: impl FnOnce(&OriginService, &Caller) -> Result<T, E> + Send + 'static,
 ) -> Result<T, HttpError> {
     let repo = RepoName::new(format!("{}/{}", repo.0, repo.1))
         .map_err(|error| HttpError::Rejected(StatusCode::BAD_REQUEST, error.to_string()))?;
-    tokio::task::spawn_blocking(move || call(repositories.get(&caller, &repo)?, &caller))
+    let Some(entry) = repositories
+        .catalog
+        .resolve(&repo)
         .await
-        .map_err(|error| HttpError::Panicked(error.to_string()))?
-        .map_err(Into::into)
+        .map_err(HttpError::Catalog)?
+    else {
+        return Err(ServiceError::UnknownRepository(repo).into());
+    };
+    tokio::task::spawn_blocking(move || {
+        if !entry.visible(&caller)? {
+            return Err(ServiceError::UnknownRepository(repo).into());
+        }
+        if !matches!(access, Access::Read) && entry.state == RepoState::ReadOnly {
+            return Err(HttpError::Forbidden("repository is read-only"));
+        }
+        if matches!(access, Access::IssueToken) && !repositories.credentials.issues_tokens() {
+            return Err(HttpError::Forbidden("node-signed tokens are disabled"));
+        }
+        call(&entry.service, &caller).map_err(Into::into)
+    })
+    .await
+    .map_err(|error| HttpError::Panicked(error.to_string()))?
 }
 
 /// A failed request, rendered as an [`ApiError`].
@@ -192,6 +243,10 @@ pub enum HttpError {
     /// axum rejected the request's path, query or body, with this status. It is the
     /// client's error, unless a route doesn't match its handler.
     Rejected(StatusCode, String),
+    /// The host has disabled the operation.
+    Forbidden(&'static str),
+    /// The catalog or its backing store is unavailable.
+    Catalog(CatalogError),
     /// The service panicked.
     Panicked(String),
 }
@@ -211,6 +266,14 @@ impl IntoResponse for HttpError {
             }
             Self::Service(error) => (error.code(), error.to_string()),
             Self::Pack(error) => (ErrorCode::BadRequest, format!("invalid pack: {error}")),
+            Self::Forbidden(message) => (ErrorCode::Forbidden, message.to_owned()),
+            Self::Catalog(error) => {
+                tracing::error!(?error, "catalog lookup failed");
+                (
+                    ErrorCode::Unavailable,
+                    "repository catalog temporarily unavailable".to_owned(),
+                )
+            }
             Self::Unauthorized(error) => (ErrorCode::Unauthorized, error.to_string()),
             Self::Rejected(status, message) if status.is_server_error() => {
                 tracing::error!(%message, "request rejected");
@@ -229,6 +292,7 @@ impl IntoResponse for HttpError {
             ErrorCode::Expired => StatusCode::GONE,
             ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
             ErrorCode::Forbidden => StatusCode::FORBIDDEN,
+            ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, Json(ApiError { code, message })).into_response()
@@ -264,11 +328,22 @@ async fn list_repos(
     State(repositories): Repos,
     Authenticated(caller): Authenticated,
 ) -> Result<Json<Vec<RepoSummary>>, HttpError> {
-    tokio::task::spawn_blocking(move || repositories.list(&caller))
+    let entries = repositories
+        .catalog
+        .list()
         .await
-        .map_err(|error| HttpError::Panicked(error.to_string()))?
-        .map(Json)
-        .map_err(HttpError::Service)
+        .map_err(HttpError::Catalog)?;
+    tokio::task::spawn_blocking(move || {
+        let mut seen = Vec::new();
+        for (name, entry) in entries {
+            if entry.visible(&caller)? {
+                seen.push(RepoSummary { name });
+            }
+        }
+        Ok(Json(seen))
+    })
+    .await
+    .map_err(|error| HttpError::Panicked(error.to_string()))?
 }
 
 /// One part of a fetch, as a response: its encoded pack, with the [`MORE`]
@@ -321,7 +396,7 @@ async fn fetch_records(
     Authenticated(caller): Authenticated,
     Json(request): Json<FetchRecords>,
 ) -> Result<PackResponse, HttpError> {
-    call(repos, repo, caller, move |service, caller| {
+    call(repos, repo, caller, Access::Read, move |service, caller| {
         service
             .records(caller, &request.ids)
             .map(PackResponse::from)
@@ -348,7 +423,7 @@ async fn fetch_snapshot(
     Authenticated(caller): Authenticated,
     Json(request): Json<FetchSnapshot>,
 ) -> Result<PackResponse, HttpError> {
-    call(repos, repo, caller, move |service, caller| {
+    call(repos, repo, caller, Access::Read, move |service, caller| {
         service.snapshot(caller, &request).map(PackResponse::from)
     })
     .await
@@ -378,10 +453,16 @@ async fn put_records(
     Authenticated(caller): Authenticated,
     body: Bytes,
 ) -> Result<Json<Stored>, HttpError> {
-    call(repos, repo, caller, move |service, caller| {
-        let pack = Pack::decode(&body).map_err(HttpError::Pack)?;
-        Ok::<_, HttpError>(service.push(caller, pack, &query.expect.0)?)
-    })
+    call(
+        repos,
+        repo,
+        caller,
+        Access::Write,
+        move |service, caller| {
+            let pack = Pack::decode(&body).map_err(HttpError::Pack)?;
+            Ok::<_, HttpError>(service.push(caller, pack, &query.expect.0)?)
+        },
+    )
     .await
     .map(Json)
 }
@@ -405,7 +486,7 @@ async fn inventory(
     Authenticated(caller): Authenticated,
     Json(request): Json<InventoryRequest>,
 ) -> Result<Json<Vec<Inventory>>, HttpError> {
-    call(repos, repo, caller, move |service, caller| {
+    call(repos, repo, caller, Access::Read, move |service, caller| {
         service.inventory(caller, &request)
     })
     .await
@@ -430,7 +511,7 @@ async fn statements(
     Authenticated(caller): Authenticated,
     Query(query): Query<StatementsQuery>,
 ) -> Result<Json<Vec<Annotation>>, HttpError> {
-    call(repos, repo, caller, move |service, caller| {
+    call(repos, repo, caller, Access::Read, move |service, caller| {
         service.statements(caller, query.subject)
     })
     .await
@@ -458,9 +539,13 @@ async fn promote(
     Authenticated(caller): Authenticated,
     Json(request): Json<PromoteRequest>,
 ) -> Result<Json<Vec<Annotation>>, HttpError> {
-    call(repos, repo, caller, move |service, caller| {
-        service.promote(caller, request.subject)
-    })
+    call(
+        repos,
+        repo,
+        caller,
+        Access::Write,
+        move |service, caller| service.promote(caller, request.subject),
+    )
     .await
     .map(Json)
 }
@@ -484,9 +569,13 @@ async fn revisions(
     Path((namespace, repo, change)): Path<(String, String, ChangeId)>,
     Authenticated(caller): Authenticated,
 ) -> Result<Json<Revisions>, HttpError> {
-    call(repos, (namespace, repo), caller, move |service, caller| {
-        service.revisions(caller, change)
-    })
+    call(
+        repos,
+        (namespace, repo),
+        caller,
+        Access::Read,
+        move |service, caller| service.revisions(caller, change),
+    )
     .await
     .map(Json)
 }
@@ -507,7 +596,7 @@ async fn targets(
     Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
 ) -> Result<Json<Vec<TargetInfo>>, HttpError> {
-    call(repos, repo, caller, OriginService::targets)
+    call(repos, repo, caller, Access::Read, OriginService::targets)
         .await
         .map(Json)
 }
@@ -531,9 +620,13 @@ async fn create_target(
     Authenticated(caller): Authenticated,
     Json(request): Json<NewTarget>,
 ) -> Result<Json<Head>, HttpError> {
-    call(repos, repo, caller, move |service, caller| {
-        service.create_target(caller, &request)
-    })
+    call(
+        repos,
+        repo,
+        caller,
+        Access::Write,
+        move |service, caller| service.create_target(caller, &request),
+    )
     .await
     .map(Json)
 }
@@ -555,7 +648,7 @@ async fn log(
     Authenticated(caller): Authenticated,
     Query(query): Query<LogQuery>,
 ) -> Result<Json<Vec<LogEntry>>, HttpError> {
-    call(repos, repo, caller, move |service, caller| {
+    call(repos, repo, caller, Access::Read, move |service, caller| {
         service.log(caller, &query)
     })
     .await
@@ -583,9 +676,13 @@ async fn land(
     Authenticated(caller): Authenticated,
     Json(request): Json<LandRequest>,
 ) -> Result<Json<Landings>, HttpError> {
-    call(repos, repo, caller, move |service, caller| {
-        service.land(caller, &request)
-    })
+    call(
+        repos,
+        repo,
+        caller,
+        Access::Write,
+        move |service, caller| service.land(caller, &request),
+    )
     .await
     .map(Json)
 }
@@ -606,7 +703,7 @@ async fn landings(
     Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
 ) -> Result<Json<Vec<Pending>>, HttpError> {
-    call(repos, repo, caller, OriginService::landings)
+    call(repos, repo, caller, Access::Read, OriginService::landings)
         .await
         .map(Json)
 }
@@ -633,10 +730,16 @@ async fn events(
     Query(mut query): Query<EventsQuery>,
 ) -> Result<Json<Page>, HttpError> {
     let permit = repositories.poll(&mut query).await;
-    call(State(repositories), repo, caller, move |service, caller| {
-        let _permit = permit;
-        service.events(caller, &query)
-    })
+    call(
+        State(repositories),
+        repo,
+        caller,
+        Access::Read,
+        move |service, caller| {
+            let _permit = permit;
+            service.events(caller, &query)
+        },
+    )
     .await
     .map(Json)
 }
@@ -658,7 +761,7 @@ async fn whoami(
     Path(repo): Path<(String, String)>,
     Authenticated(caller): Authenticated,
 ) -> Result<Json<Rights>, HttpError> {
-    call(repos, repo, caller, OriginService::whoami)
+    call(repos, repo, caller, Access::Read, OriginService::whoami)
         .await
         .map(Json)
 }
@@ -683,9 +786,13 @@ async fn issue_token(
     Authenticated(caller): Authenticated,
     Json(request): Json<TokenRequest>,
 ) -> Result<Json<IssuedToken>, HttpError> {
-    call(repos, repo, caller, move |service, caller| {
-        service.issue_token(caller, &request)
-    })
+    call(
+        repos,
+        repo,
+        caller,
+        Access::IssueToken,
+        move |service, caller| service.issue_token(caller, &request),
+    )
     .await
     .map(Json)
 }
@@ -710,7 +817,7 @@ async fn tree(
     Authenticated(caller): Authenticated,
     Query(query): Query<BrowseQuery>,
 ) -> Result<Json<Listing>, HttpError> {
-    call(repos, repo, caller, move |service, caller| {
+    call(repos, repo, caller, Access::Read, move |service, caller| {
         service.tree(caller, &query)
     })
     .await
@@ -736,7 +843,7 @@ async fn file(
     Authenticated(caller): Authenticated,
     Query(query): Query<BrowseQuery>,
 ) -> Result<Response, HttpError> {
-    let content = call(repos, repo, caller, move |service, caller| {
+    let content = call(repos, repo, caller, Access::Read, move |service, caller| {
         service.file(caller, &query)
     })
     .await?;

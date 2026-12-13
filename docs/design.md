@@ -515,6 +515,43 @@ Common workflows:
   `origin land <change> --onto release/v3` rebases it into a new revision of
   the same change, so its history shows every target it reached.
 
+## Hosting repositories
+
+Use `origin-server` to serve the same HTTP API as `origin serve`.
+Pass a `RepoCatalog` and `Credentials` to `Repositories::new`, then serve
+`Api::router(repositories)` on the host's runtime. The host installs the
+tracing subscriber. The stock CLI supplies a static TOML catalog, a node
+key and static bearer tokens. It opens and verifies each store, retries
+waiting landings and starts background compaction.
+
+The SDK appends `/api/v1/repos/<namespace>/<repo>/<operation>` to the server
+base. Both name components follow the rules in [the server
+configuration](https://github.com/sourceorigin-dev/origin/blob/main/README.md#serving).
+`GET /api/v1/repos` lists the repositories the caller can read.
+
+For a changing catalog, resolve the name on each request. Return the
+stable catalog ID, current state, expected first policy acceptance ID
+and an `Arc<OriginService>`. Reuse open handles by stable ID across
+renames. Keep blocking store opens off the async executor. Before
+retrying queued work, verify the pin with `OriginService::genesis` and
+check that the repository is active. The router compares the pin with
+the verified ID on the open service on every lookup, including listings.
+
+- Active repositories use the caller's ordinary rights.
+- Read-only repositories allow reads, including fetches that use POST.
+  They refuse pushes, promotions, landings, target creation and token
+  issuance with HTTP 403.
+- Suspended repositories disappear from listings and return HTTP 404.
+- A failed lookup or a mismatched pin returns HTTP 503. Clients can retry.
+  The router keeps no previous catalog answer.
+
+An async `Authenticator` returns a `Caller::Principal`. Supply a `Scope`
+to narrow the principal's policy rights and set an expiry. Use
+`Credentials::external` to disable issuance and acceptance of the
+server's own signed tokens. Requests without credentials are anonymous.
+The HTTP handlers and in-process remotes both call the same
+`origin-core` service, which checks permissions and runs the queue.
+
 ## The landing queue
 
 The service behind every API call, `OriginService`, lives as long as its
@@ -637,6 +674,13 @@ Events are delivered at least once, and consumers deduplicate by record id.
   - A cursor the log no longer holds gets 410, and the client starts over.
   - So does a cursor from another op log (it carries a random generation),
     for example after the remote was replaced.
+
+A host can attach an `EventSink` with `OriginService::with_event_sink`.
+Its synchronous notification should only wake a consumer. Read the
+durable events from a saved cursor at startup, on wakeup and periodically
+to catch writes from other processes and missed notifications. Save the
+next cursor after processing the batch. Handle duplicates and reconcile
+with repository state if the cursor expires.
 
 A cursor belongs to one node. Two nodes may deliver the same events in a
 different order.

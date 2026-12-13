@@ -255,6 +255,7 @@ impl RemoteError {
     pub fn is_unreachable(&self) -> bool {
         match self {
             Self::Http(origin_client::Error::Transport(_)) => true,
+            Self::Http(origin_client::Error::Api(error)) => error.code == ErrorCode::Unavailable,
             Self::Http(origin_client::Error::Status(status)) => *status >= 500,
             _ => false,
         }

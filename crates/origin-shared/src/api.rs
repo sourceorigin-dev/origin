@@ -566,6 +566,8 @@ pub enum ErrorCode {
     Unauthorized,
     /// The caller may not do this.
     Forbidden,
+    /// The repository catalog is temporarily unavailable.
+    Unavailable,
     /// The server failed.
     Internal,
 }

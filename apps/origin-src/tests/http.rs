@@ -3,9 +3,17 @@
 
 #![expect(clippy::expect_used, reason = "Test helpers fail by panicking.")]
 
+use origin_core::events::EventSink;
+use origin_core::permissions::{Caller, Scope};
+use origin_server::HostFuture;
+use origin_server::auth::Authenticator;
+use origin_server::server::{CatalogError, RepoCatalog, RepoState, Repository};
+use origin_shared::access::{InvalidToken, Token};
 use std::collections::BTreeMap;
 use std::slice;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 use origin_client::{Client, Error, Repo};
 use origin_shared::api::{
@@ -24,7 +32,7 @@ use origin_shared::{
 use origin_src::auth::{Credentials, StaticTokens};
 use origin_src::http::Api;
 use origin_src::policy::Policy;
-use origin_src::server::Repositories;
+use origin_src::server::{Repositories, StaticCatalog};
 use origin_src::service::{Node, OriginService};
 
 /// A server hosting two repositories: `demo`, whose policy requires nothing,
@@ -50,6 +58,15 @@ struct Server {
 impl Server {
     const TOKENS: &str = "\"user:ada\" = \"ada-token\"\n\"user:ci\" = \"ci-token\"\n";
 
+    async fn serve(repositories: Repositories) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("`tokio::net::TcpListener::bind()` succeeds");
+        let address = listener.local_addr().expect("`local_addr()` succeeds");
+        tokio::spawn(async move { axum::serve(listener, Api::router(repositories)).await });
+        format!("http://{address}")
+    }
+
     async fn start() -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory is created");
         let node = Node::new(
@@ -72,30 +89,29 @@ impl Server {
             node.key().expect("the node key is valid").public()
         );
         let tokens: StaticTokens = toml::from_str(Self::TOKENS).expect("the TOML parses");
-        let mut repositories = Repositories::new(Credentials::new(
+        let credentials = Credentials::new(
             node.key().expect("the node key is valid").public(),
             Box::new(tokens),
-        ));
+        );
+        let mut catalog = StaticCatalog::default();
         for (name, policy) in [("demo", open), ("strict", strict)] {
             let service = OriginService::create(dir.path().join(name), node.clone(), &policy)
                 .expect("`OriginService::create()` succeeds");
-            repositories.insert(
-                format!("team/{name}").parse().expect("`parse()` succeeds"),
-                service,
-            );
+            catalog
+                .insert(
+                    format!("team/{name}").parse().expect("`parse()` succeeds"),
+                    service,
+                )
+                .expect("the repository verifies");
         }
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("`tokio::net::TcpListener::bind()` succeeds");
-        let address = listener.local_addr().expect("`local_addr()` succeeds");
-        tokio::spawn(async move { axum::serve(listener, Api::router(repositories)).await });
-        let anonymous = Client::new(&format!("http://{address}")).expect("the client initializes");
+        let base = Self::serve(Repositories::new(catalog, credentials)).await;
+        let anonymous = Client::new(&base).expect("the client initializes");
         let client = anonymous.clone().with_token("ada-token");
         let ci = anonymous.clone().with_token("ci-token");
         Self {
             _dir: dir,
-            base: format!("http://{address}"),
+            base,
             demo: client.repo("team/demo".parse().expect("the text parses")),
             strict: client.repo("team/strict".parse().expect("the text parses")),
             ci: ci.repo("team/strict".parse().expect("the text parses")),
@@ -253,6 +269,144 @@ fn code(error: Error) -> ErrorCode {
         Error::Api(error) => error.code,
         error => panic!("expected an API error, got {error}"),
     }
+}
+
+struct Identity;
+
+impl Authenticator for Identity {
+    fn authenticate<'a>(&'a self, token: &'a str) -> HostFuture<'a, Result<Caller, InvalidToken>> {
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            Ok(Caller::Principal {
+                principal: "user:ada".parse().expect("the principal parses"),
+                scope: Some(Scope {
+                    capabilities: ["read /", "land *"]
+                        .map(|cap| cap.parse().expect("the capability parses"))
+                        .into(),
+                    expires: if token == "ada-token" {
+                        Token::now() + 60
+                    } else {
+                        0
+                    },
+                }),
+            })
+        })
+    }
+}
+
+struct LiveCatalog(watch::Receiver<Option<(RepoName, Repository)>>);
+
+impl RepoCatalog for LiveCatalog {
+    fn resolve<'a>(
+        &'a self,
+        name: &'a RepoName,
+    ) -> HostFuture<'a, Result<Option<Repository>, CatalogError>> {
+        Box::pin(async move { Ok(self.list().await?.remove(name)) })
+    }
+
+    fn list(&self) -> HostFuture<'_, Result<BTreeMap<RepoName, Repository>, CatalogError>> {
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            let entry = self.0.borrow().clone().ok_or("catalog offline")?;
+            Ok(BTreeMap::from([entry]))
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Wake(tokio::sync::mpsc::Sender<()>);
+
+impl EventSink for Wake {
+    fn notify(&self) {
+        self.0.try_send(()).expect("the host receives the wakeup");
+    }
+}
+
+#[tokio::test]
+async fn the_catalog_can_rename_and_suspend_an_open_repository() {
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
+    let key = NodeKey::from_bytes(&[7; 32]);
+    let credentials = Credentials::external(Box::new(Identity));
+    let node = Node::new("hosted".parse().expect("the node name parses"), key);
+    let policy = Policy::initial(
+        &node.name,
+        &node.key().expect("the key is loaded").public(),
+        None,
+    );
+    let (wake, mut reader) = tokio::sync::mpsc::channel(1);
+    let service = OriginService::create(dir.path().join("store"), node, &policy)
+        .expect("the repository is created")
+        .with_event_sink(Wake(wake));
+    let mut entry = Repository {
+        id: "42".into(),
+        genesis: service.genesis().expect("genesis verifies"),
+        state: RepoState::Active,
+        service: Arc::new(service),
+    };
+    let original = RepoName::new("one/demo").expect("the name parses");
+    let (catalog, live) = watch::channel(Some((original.clone(), entry.clone())));
+    let base = Server::serve(Repositories::new(LiveCatalog(live), credentials)).await;
+    let client = Client::new(&base)
+        .expect("the client initializes")
+        .with_token("ada-token");
+    let expired = Client::new(&base)
+        .expect("the client initializes")
+        .with_token("expired");
+    assert_eq!(
+        code(expired.repos().await.expect_err("the scope expired")),
+        ErrorCode::Unauthorized
+    );
+    let old = client.repo(original);
+    let rights = old.whoami().await.expect("the host identifies the caller");
+    assert!(!rights.paths.writes(&RepoPath::root()));
+    let other = main_head(&old).await;
+    let new = client.repo(RepoName::new("two/demo").expect("the name parses"));
+    let update =
+        |entry: &Repository| catalog.send_replace(Some((new.name().clone(), entry.clone())));
+    entry.state = RepoState::ReadOnly;
+    update(&entry);
+    assert_eq!(
+        code(old.targets().await.expect_err("the old route is gone")),
+        ErrorCode::NotFound
+    );
+    assert_eq!(main_head(&new).await, other);
+    let target = NewTarget {
+        name: "release".parse().expect("the name parses"),
+        from: TargetName::MAIN,
+    };
+    assert_eq!(
+        code(
+            new.create_target(&target)
+                .await
+                .expect_err("writes are disabled")
+        ),
+        ErrorCode::Forbidden
+    );
+    entry.state = RepoState::Active;
+    update(&entry);
+    new.create_target(&target)
+        .await
+        .expect("the same write now succeeds");
+    reader.try_recv().expect("a mutation wakes the host");
+    entry.state = RepoState::Suspended;
+    update(&entry);
+    assert_eq!(client.repos().await.expect("listing succeeds"), []);
+    assert_eq!(
+        code(new.targets().await.expect_err("suspended")),
+        ErrorCode::NotFound
+    );
+    entry.state = RepoState::Active;
+    entry.genesis = other;
+    update(&entry);
+    assert_eq!(
+        code(new.targets().await.expect_err("wrong store")),
+        ErrorCode::Unavailable
+    );
+    catalog.send_replace(None);
+    assert_eq!(
+        code(new.targets().await.expect_err("offline")),
+        ErrorCode::Unavailable
+    );
 }
 
 #[tokio::test]

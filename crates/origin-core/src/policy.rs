@@ -42,11 +42,12 @@ use std::time::Duration;
 
 use origin_platform::Platform;
 use origin_shared::access::{Capability, Level, PathAccess, Rights, Targets};
+use origin_shared::object::BadSignature;
 use origin_shared::policy::{KindPattern, Principals, Requirement};
 use origin_shared::{
-    AcceptanceBody, AcceptanceId, EncodedObject, EntryKind, EntryName, InvalidName, InvalidPeriod,
-    Kind, NodePublicKey, Period, Principal, PrincipalName, Record, RepoPath, Statement, TargetName,
-    Tree, TreeEntry, TreeId,
+    Acceptance, AcceptanceBody, AcceptanceId, EncodedObject, EntryKind, EntryName, InvalidName,
+    InvalidPeriod, Kind, NodePublicKey, Period, Principal, PrincipalName, Record, RepoPath,
+    Statement, TargetName, Tree, TreeEntry, TreeId,
 };
 use serde::Deserialize;
 
@@ -119,6 +120,42 @@ impl Policy {
         }
     }
 
+    /// Checks the signature on an acceptance against this policy's authority
+    /// for `target`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the authority or its key is missing or the signature is invalid.
+    pub fn verify(&self, target: &TargetName, acceptance: &Acceptance) -> Result<(), Unverified> {
+        let authority = self.authority(target).ok_or(Unverified::NoAuthority)?;
+        let key = self
+            .node_key(authority)
+            .ok_or_else(|| Unverified::NoKey(authority.clone()))?;
+        acceptance.verify(key).map_err(Unverified::Signature)
+    }
+
+    /// Returns the signed first policy acceptance's ID.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the store lacks the start of the policy chain, the first
+    /// acceptance is invalid or its policy cannot be read.
+    pub fn genesis<P: Platform>(store: &Store<P>) -> Result<AcceptanceId, Unverified> {
+        let target = TargetName::POLICY;
+        let id = store
+            .acceptance_at(target.id(), 0)?
+            .ok_or(Unverified::NoPolicy)?;
+        let acceptance = store.get(id)?;
+        let body = acceptance.body();
+        if body.target != target.id() || body.seq != 0 || body.prev.is_some() {
+            return Err(Unverified::Id(id));
+        }
+        Self::governing(id, body)?;
+        let policy = Self::of_snapshot(store, body.state)?.ok_or(Unverified::NoPolicy)?;
+        policy.verify(&target, &acceptance)?;
+        Ok(id)
+    }
+
     /// Returns the policy in force, from the head of the `policy` target,
     /// with the acceptance that holds it.
     ///
@@ -177,6 +214,10 @@ impl Policy {
 
     /// Builds a snapshot holding only `policy`, as its `policy.toml`, and
     /// returns the file and the tree.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the fixed name `policy.toml` is no longer a valid tree entry.
     #[expect(clippy::expect_used, reason = "`policy.toml` is a valid name.")]
     #[must_use]
     pub fn snapshot(policy: &str) -> (EncodedObject, EncodedObject) {
@@ -713,6 +754,38 @@ pub enum PolicyError {
     /// policy.
     #[error("acceptance #{0} names no policy")]
     Unnamed(u64),
+}
+
+/// Why an acceptance doesn't verify.
+#[derive(Debug, thiserror::Error)]
+pub enum Unverified {
+    /// The repository could not supply the acceptance.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// It doesn't match its id, or belongs to another target.
+    #[error("it isn't acceptance {0} of the target")]
+    Id(AcceptanceId),
+    /// It doesn't follow the acceptance before it.
+    #[error("it doesn't follow the acceptance before it")]
+    Order,
+    /// It names no policy, or a policy other than the one governing it.
+    #[error("it names the wrong policy")]
+    Policy(#[from] PolicyError),
+    /// The policy it names isn't on the chain of `policy`.
+    #[error("its policy {} isn't on the chain of `policy`", .0.short())]
+    OffChain(AcceptanceId),
+    /// Its policy has no `policy.toml`.
+    #[error("its policy has no policy.toml")]
+    NoPolicy,
+    /// Its policy names no authority for the target.
+    #[error("its policy names no authority for the target")]
+    NoAuthority,
+    /// Its policy lists no key for the authority.
+    #[error("its policy lists no key for node:{0}")]
+    NoKey(PrincipalName),
+    /// The authority didn't sign it.
+    #[error("its authority didn't sign it")]
+    Signature(#[source] BadSignature),
 }
 
 #[cfg(test)]

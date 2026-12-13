@@ -1,6 +1,5 @@
-//! Authenticates callers of the HTTP API by their bearer token: either a
-//! scoped, short-lived token the server signed (see [`Token`]), or a static one
-//! from its configuration, which an [`Authenticator`] checks.
+//! Authenticates HTTP callers through the host's [`Authenticator`] and,
+//! optionally, scoped tokens signed by the server.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -12,12 +11,13 @@ use serde::Deserialize;
 use origin_core::permissions::Scope;
 use origin_core::service::Caller;
 
-/// Maps static credentials to principals. The server configuration's tokens are
-/// one implementation; external identity providers can be others.
-pub trait Authenticator: Send + Sync + fmt::Debug {
-    /// Returns the principal a bearer token belongs to, or `None` if it belongs to
-    /// no one.
-    fn authenticate(&self, token: &str) -> Option<Principal>;
+use crate::HostFuture;
+
+/// Checks bearer tokens and returns the principal, scope and expiry they grant.
+pub trait Authenticator: Send + Sync {
+    /// Returns a [`Caller::Principal`] or rejects the token. Include a
+    /// [`Scope`] for tokens with limited rights or an expiry.
+    fn authenticate<'a>(&'a self, token: &'a str) -> HostFuture<'a, Result<Caller, InvalidToken>>;
 }
 
 /// Static tokens, from the server configuration:
@@ -37,30 +37,51 @@ impl fmt::Debug for StaticTokens {
 }
 
 impl Authenticator for StaticTokens {
-    fn authenticate(&self, token: &str) -> Option<Principal> {
-        // INVARIANT: hashes compare in constant time, so response times don't reveal how much of a token matched.
-        let token = blake3::hash(token.as_bytes());
-        self.0
-            .iter()
-            .find(|(_, known)| blake3::hash(known.as_bytes()) == token)
-            .map(|(principal, _)| principal.clone())
+    fn authenticate<'a>(&'a self, token: &'a str) -> HostFuture<'a, Result<Caller, InvalidToken>> {
+        Box::pin(async move {
+            // INVARIANT: hashes compare in constant time, so response times don't reveal how much of a token matched.
+            let token = blake3::hash(token.as_bytes());
+            self.0
+                .iter()
+                .find(|(_, known)| blake3::hash(known.as_bytes()) == token)
+                .map(|(principal, _)| Caller::Principal {
+                    principal: principal.clone(),
+                    scope: None,
+                })
+                .ok_or(InvalidToken::Unknown)
+        })
     }
 }
 
 /// How a server identifies its callers: its node's public key, which verifies
-/// the tokens it signed, and its static credentials.
-#[derive(Debug)]
+/// the tokens it signed, and the host authenticator.
 pub struct Credentials {
-    key: NodePublicKey,
+    key: Option<NodePublicKey>,
     authenticator: Box<dyn Authenticator>,
 }
 
 impl Credentials {
     /// Creates the credentials for callers of the node whose public key is `key`;
-    /// `authenticator` checks their static credentials.
+    /// `authenticator` checks other bearer tokens.
     #[must_use]
     pub fn new(key: NodePublicKey, authenticator: Box<dyn Authenticator>) -> Self {
-        Self { key, authenticator }
+        Self {
+            key: Some(key),
+            authenticator,
+        }
+    }
+
+    /// Uses only the host authenticator and disables node-signed tokens.
+    #[must_use]
+    pub fn external(authenticator: Box<dyn Authenticator>) -> Self {
+        Self {
+            key: None,
+            authenticator,
+        }
+    }
+
+    pub(crate) fn issues_tokens(&self) -> bool {
+        self.key.is_some()
     }
 
     /// Returns the caller an `Authorization` header's value stands for, or an
@@ -69,7 +90,7 @@ impl Credentials {
     /// # Errors
     ///
     /// Fails if the value isn't a bearer token, or the token isn't valid.
-    pub fn caller(&self, authorization: Option<&str>) -> Result<Caller, InvalidToken> {
+    pub async fn caller(&self, authorization: Option<&str>) -> Result<Caller, InvalidToken> {
         let Some(authorization) = authorization else {
             return Ok(Caller::Anonymous);
         };
@@ -77,7 +98,7 @@ impl Credentials {
             .strip_prefix("Bearer ")
             .ok_or(InvalidToken::Malformed)?;
         if Token::is_signed(token) {
-            let token = Token::verify(token, &self.key)?;
+            let token = Token::verify(token, self.key.as_ref().ok_or(InvalidToken::Unknown)?)?;
             return Ok(Caller::Principal {
                 principal: token.principal,
                 scope: Some(Scope {
@@ -86,14 +107,17 @@ impl Credentials {
                 }),
             });
         }
-        let principal = self
-            .authenticator
-            .authenticate(token)
-            .ok_or(InvalidToken::Unknown)?;
-        Ok(Caller::Principal {
-            principal,
-            scope: None,
-        })
+        let caller = self.authenticator.authenticate(token).await?;
+        if !matches!(caller, Caller::Principal { .. }) {
+            return Err(InvalidToken::Unknown);
+        }
+        if caller
+            .expires()
+            .is_some_and(|expires| expires <= Token::now())
+        {
+            return Err(InvalidToken::Expired);
+        }
+        Ok(caller)
     }
 }
 
@@ -105,8 +129,8 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn tells_callers_apart_by_token() {
+    #[tokio::test]
+    async fn tells_callers_apart_by_token() {
         let tokens: StaticTokens =
             toml::from_str("\"user:alice\" = \"a-secret\"\n\"node:ci\" = \"c-secret\"\n")
                 .expect("the text parses");
@@ -118,19 +142,22 @@ mod tests {
         );
         let signed = token.sign(&key);
         let credentials = Credentials::new(key.public(), Box::new(tokens));
-        let caller = |header: Option<&str>| credentials.caller(header);
-        let principal = |caller: Caller| caller.principal().map(ToString::to_string);
-
-        assert_eq!(caller(None), Ok(Caller::Anonymous));
-        assert_eq!(
-            principal(caller(Some("Bearer a-secret")).expect("the token is known")).as_deref(),
-            Some("user:alice")
-        );
-        assert_eq!(
-            principal(caller(Some("Bearer c-secret")).expect("the token is known")).as_deref(),
-            Some("node:ci")
-        );
-        let Ok(Caller::Principal { principal, scope }) = caller(Some(&format!("Bearer {signed}")))
+        assert_eq!(credentials.caller(None).await, Ok(Caller::Anonymous));
+        for (bearer, expected) in [
+            ("Bearer a-secret", "user:alice"),
+            ("Bearer c-secret", "node:ci"),
+        ] {
+            let caller = credentials
+                .caller(Some(bearer))
+                .await
+                .expect("the token is known");
+            assert_eq!(
+                caller.principal().expect("authenticated").to_string(),
+                expected
+            );
+        }
+        let Ok(Caller::Principal { principal, scope }) =
+            credentials.caller(Some(&format!("Bearer {signed}"))).await
         else {
             panic!("a signed token");
         };
@@ -138,7 +165,10 @@ mod tests {
         let scope = scope.expect("the scope exists");
         assert_eq!(scope.capabilities[0].to_string(), "write src");
         assert_eq!(scope.expires, token.expires, "it carries its expiry");
-        assert!(caller(Some("Bearer a-secre")).is_err());
-        assert!(caller(Some("a-secret")).is_err(), "not a bearer token");
+        assert!(credentials.caller(Some("Bearer a-secre")).await.is_err());
+        assert!(
+            credentials.caller(Some("a-secret")).await.is_err(),
+            "not a bearer token"
+        );
     }
 }

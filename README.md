@@ -289,6 +289,20 @@ key = "node.key"         # its secret key, created if missing
 "user:alice" = "a long random secret"
 ```
 
+Clone the configured repository with `origin clone http://127.0.0.1:7878/team/demo`.
+The default directory is `demo`. A server name has exactly two parts,
+`<namespace>/<repo>`. Each accepts ASCII letters, digits, dots, underscores
+and hyphens. Neither may start with a dot. To move from a single name,
+change the key in `[repos]` and run `origin remote <new-url>` in each clone.
+The directory on the server can stay where it is.
+
+To check the store on every start, use
+`"team/demo" = { path = "repos/demo", genesis = "<id>" }` in `[repos]`.
+Copy the full first policy acceptance ID printed by `origin repo create`.
+The server verifies the signature and refuses a different ID before
+resuming that repository's queue. Repositories created with identical
+initial policies and keys can share that ID in this prototype.
+
 For HTTPS, keep `origin serve` on loopback and put a reverse proxy in
 front of it. Configure the proxy to terminate TLS with a certificate your
 clients trust and forward `/api/v1/` to `http://127.0.0.1:7878`, preserving

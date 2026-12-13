@@ -33,6 +33,13 @@ pub struct Events<'a, P = Native> {
     wakeup: Option<&'a Wakeup>,
 }
 
+/// Receives a hint to read the repository's durable event stream.
+pub trait EventSink: Send + Sync + std::fmt::Debug {
+    /// Signals that events may be available. Return promptly without calling
+    /// back into the service. Notifications may coalesce or repeat.
+    fn notify(&self);
+}
+
 /// Wakes the readers in this process that wait for events as soon as the
 /// process writes, instead of at their next poll of the op log. Writes from
 /// other processes are still seen only at the next poll.
@@ -41,6 +48,7 @@ pub struct Wakeup {
     /// How many writes this process has made.
     writes: Mutex<u64>,
     written: Condvar,
+    pub(crate) sink: Option<Box<dyn EventSink>>,
 }
 
 impl Wakeup {
@@ -48,6 +56,9 @@ impl Wakeup {
     pub fn notify(&self) {
         *self.writes.lock() += 1;
         self.written.notify_all();
+        if let Some(sink) = &self.sink {
+            sink.notify();
+        }
     }
 
     /// How many writes this process has made so far.

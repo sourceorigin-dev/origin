@@ -44,6 +44,10 @@ impl std::fmt::Debug for Tokens {
 
 /// Writes the keys of `secrets` as a list, never their values: the debug
 /// output of a map of tokens.
+///
+/// # Errors
+///
+/// Fails if the formatter cannot write the keys.
 pub fn debug_keys<K: std::fmt::Debug>(
     secrets: &BTreeMap<K, String>,
     f: &mut std::fmt::Formatter<'_>,
