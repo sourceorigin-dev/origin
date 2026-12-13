@@ -652,7 +652,7 @@ impl<'a, P: Platform> OpLog<'a, P> {
     ///
     /// # Errors
     ///
-    /// Fails like [`OpLog::settled`] and [`OpLog::after`].
+    /// Fails like [`OpLog::settled`], or if the log cannot be read.
     pub fn unsettled(&self) -> Result<Vec<Entry>, StoreError> {
         loop {
             match self.after(self.settled()?) {
