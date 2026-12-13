@@ -58,6 +58,16 @@ impl RepoPath {
         self.0.split('/').filter(|component| !component.is_empty())
     }
 
+    /// This path, then each directory above it, innermost first, the root
+    /// excluded: `a/b` gives `a/b`, then `a`. The root gives nothing.
+    pub fn ancestors(&self) -> impl Iterator<Item = RepoPath> + '_ {
+        (!self.is_root()).then(|| self.clone()).into_iter().chain(
+            self.0
+                .rmatch_indices('/')
+                .map(|(index, _)| Self(self.0[..index].to_owned())),
+        )
+    }
+
     /// Whether `self` is `ancestor` or inside it, comparing whole components:
     /// `src/lib` is inside `src` but not inside `sr`.
     #[must_use]

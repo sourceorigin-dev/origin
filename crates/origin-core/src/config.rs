@@ -2,11 +2,11 @@
 //! `$ORIGIN_CONFIG_DIR`, or else in `origin` under `$XDG_CONFIG_HOME` or
 //! `~/.config`:
 //!
-//! - `config.toml`: `user = "alice"`, who authors revisions (by default
-//!   `$USER`); `node = "laptop"`, this node's name (by default the
-//!   user's); and `[tokens]`, the token to send each server, by its URL:
+//! - `config.toml`: optional stable IDs `user` and `node`, and `[tokens]`,
+//!   the token to send each server, by its URL:
 //!   `"https://origin.example.com" = "a long random secret"`. `$ORIGIN_TOKEN`
 //!   overrides them.
+//! - `principal`: the random local ID used without an explicit user.
 //! - `node.key`: this node's secret ed25519 key, created by the first
 //!   `origin init`, readable only by its owner.
 
@@ -28,6 +28,7 @@ use serde::Deserialize;
 pub struct UserConfig {
     dir: PathBuf,
     user: PrincipalName,
+    signed_in: Option<Principal>,
     node: PrincipalName,
     tokens: Tokens,
 }
@@ -73,6 +74,7 @@ impl UserConfig {
             dir,
             node: user.clone(),
             user,
+            signed_in: None,
             tokens: Tokens::default(),
         }
     }
@@ -82,7 +84,7 @@ impl UserConfig {
     /// # Errors
     ///
     /// Fails if there's no configuration directory, `config.toml` cannot be
-    /// read or is invalid, or no user name is set.
+    /// read or is invalid, or the local ID cannot be loaded.
     pub fn load() -> Result<Self, ConfigError> {
         let dir = env::var_os("ORIGIN_CONFIG_DIR")
             .map(PathBuf::from)
@@ -104,11 +106,12 @@ impl UserConfig {
                 source,
             })
         };
-        let user = file
-            .user
-            .or_else(|| env::var("USER").ok())
-            .ok_or_else(|| ConfigError::NoUser(path.clone()))
-            .and_then(name)?;
+        let user = if let Some(user) = file.user {
+            name(user)?
+        } else {
+            let bytes = KeyFile(dir.join("principal")).load_bytes()?;
+            name(origin_shared::Digest::from_bytes(bytes).to_hex())?
+        };
         let node = file
             .node
             .map(name)
@@ -123,6 +126,7 @@ impl UserConfig {
         Ok(Self {
             dir,
             user,
+            signed_in: None,
             node,
             tokens: Tokens(tokens),
         })
@@ -140,7 +144,24 @@ impl UserConfig {
     /// The user, who authors revisions and issues statements.
     #[must_use]
     pub fn user(&self) -> Principal {
+        self.signed_in.clone().unwrap_or_else(|| self.local_user())
+    }
+
+    /// Returns the local principal used before signing in.
+    #[must_use]
+    pub fn local_user(&self) -> Principal {
         Principal::User(self.user.clone())
+    }
+
+    /// Reports whether a remote has identified the current user.
+    #[must_use]
+    pub fn is_signed_in(&self) -> bool {
+        self.signed_in.is_some()
+    }
+
+    /// Uses the remote's principal for new records, or the local user when anonymous.
+    pub fn sign_in(&mut self, principal: Option<Principal>) {
+        self.signed_in = principal;
     }
 
     /// This node's name.
@@ -217,6 +238,10 @@ impl KeyFile {
     /// Fails if the key cannot be read, is malformed, or cannot be generated and
     /// saved.
     pub fn load(&self) -> Result<NodeKey, ConfigError> {
+        self.load_bytes().map(|seed| NodeKey::from_bytes(&seed))
+    }
+
+    fn load_bytes(&self) -> Result<[u8; Self::KEY_LEN], ConfigError> {
         match self.read() {
             Err(ConfigError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
                 self.create()
@@ -225,7 +250,7 @@ impl KeyFile {
         }
     }
 
-    fn read(&self) -> Result<NodeKey, ConfigError> {
+    fn read(&self) -> Result<[u8; Self::KEY_LEN], ConfigError> {
         let path = &self.0;
         let bytes = fs::read(path).map_err(|source| ConfigError::Io {
             path: path.clone(),
@@ -233,20 +258,21 @@ impl KeyFile {
         })?;
         let secret = <[u8; Self::KEY_LEN]>::try_from(bytes.as_slice())
             .map_err(|_| ConfigError::MalformedKey(path.clone()))?;
-        Ok(NodeKey::from_bytes(&secret))
+        Ok(secret)
     }
 
     /// Generates a key and saves it. The key is written and synced under a
     /// temporary name, then linked into place. If another process saved a
     /// key first, the link fails and that key is returned instead.
-    fn create(&self) -> Result<NodeKey, ConfigError> {
+    fn create(&self) -> Result<[u8; Self::KEY_LEN], ConfigError> {
         let io_error = |path: &Path| {
             let path = path.to_owned();
             move |source| ConfigError::Io { path, source }
         };
         let dir = self.0.parent().unwrap_or(Path::new("."));
         fs::create_dir_all(dir).map_err(io_error(dir))?;
-        let key = NodeKey::generate().map_err(ConfigError::Random)?;
+        let mut key = [0; Self::KEY_LEN];
+        getrandom::fill(&mut key).map_err(ConfigError::Random)?;
         let name = self.0.file_name().unwrap_or_default().to_string_lossy();
         let temp = dir.join(format!(".{name}-{}", process::id()));
         let _ = fs::remove_file(&temp);
@@ -256,7 +282,7 @@ impl KeyFile {
             .mode(0o600)
             .open(&temp)
             .and_then(|mut file| {
-                file.write_all(&key.to_bytes())?;
+                file.write_all(&key)?;
                 Native::default().sync_file(&file)
             })
             .and_then(|()| fs::hard_link(&temp, &self.0));
@@ -283,10 +309,7 @@ mod tests {
             .expect("the leftover temporary key is written");
 
         let key = file.load().expect("`load()` succeeds");
-        assert_eq!(
-            file.read().expect("`read()` succeeds").to_bytes(),
-            key.to_bytes()
-        );
+        assert_eq!(file.read().expect("`read()` succeeds"), key.to_bytes());
     }
 }
 
@@ -296,9 +319,6 @@ pub enum ConfigError {
     /// Neither `ORIGIN_CONFIG_DIR`, `XDG_CONFIG_HOME` nor `HOME` is set.
     #[error("cannot find the configuration directory: set ORIGIN_CONFIG_DIR or HOME")]
     NoDir,
-    /// No user name is configured.
-    #[error("who are you? Add `user = \"<name>\"` to {}", .0.display())]
-    NoUser(PathBuf),
     /// A file cannot be read or written.
     #[error("cannot access {}", path.display())]
     Io {
@@ -324,9 +344,9 @@ pub enum ConfigError {
         source: InvalidName,
     },
     /// A key file doesn't hold a valid key.
-    #[error("{} is not a node key", .0.display())]
+    #[error("{} is not a node key or principal ID", .0.display())]
     MalformedKey(PathBuf),
     /// The operating system cannot supply randomness to generate a key.
-    #[error("cannot generate a node key")]
+    #[error("cannot generate a node key or principal ID")]
     Random(#[source] getrandom::Error),
 }

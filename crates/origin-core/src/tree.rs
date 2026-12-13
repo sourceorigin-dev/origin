@@ -741,6 +741,29 @@ impl Scope<'_> {
 }
 
 impl<P: Platform> Store<P> {
+    /// Lists objects missing from the store that `snapshot` holds at
+    /// paths where `reference` has a different entry or none. An empty
+    /// `paths` covers the whole snapshot. Otherwise, only changes at or
+    /// under those paths are included.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the store cannot read a required tree or its packs.
+    pub fn missing_changes(
+        &self,
+        snapshot: TreeId,
+        reference: TreeId,
+        paths: &[RepoPath],
+    ) -> Result<Vec<Placed>, StoreError> {
+        let mut missing = Vec::new();
+        for placed in self.added(snapshot, &[reference], paths, None)? {
+            if !self.contains(placed.entry.id)? {
+                missing.push(placed);
+            }
+        }
+        Ok(missing)
+    }
+
     /// Returns the objects of `snapshot` that none of the snapshots `have` holds
     /// at the same path, parents before children: what someone holding `have`
     /// lacks. With `paths`, only the objects under them, and the trees leading
