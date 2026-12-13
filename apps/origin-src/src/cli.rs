@@ -502,7 +502,7 @@ enum WorkspacesCommand {
     },
     /// List the workspaces and their changes.
     List,
-    /// Remove a workspace, keeping its work as a revision of its change.
+    /// Record the draft and remove the workspace. Ignored files are deleted without being saved.
     Rm {
         /// The workspace's path.
         path: PathBuf,

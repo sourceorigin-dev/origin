@@ -231,6 +231,44 @@ remote, then moves the working copy:
 In every case it merges the edits made meanwhile, with conflict markers where
 they collide. No other command checks files out on its own.
 
+### Ignore files
+
+To keep build output and local settings out of a snapshot, put Git ignore
+patterns in `.gitignore` or `.originignore` before recording a change.
+This example goes in the workspace root's `.gitignore`.
+
+```gitignore
+target/
+node_modules/
+.env
+*.log
+```
+
+To include one log in Origin, put `!/example.log` in
+`tests/.originignore`. Run `origin status` to check the draft.
+`tests/example.log` is included, while other new logs are skipped.
+
+Each directory inherits the rules above it, then applies its own
+`.gitignore`, then its `.originignore`. The last matching rule wins.
+Patterns are case-sensitive. A leading `/` anchors a pattern to the
+directory containing the rule.
+A trailing `/` matches only directories. To include a new file under an
+excluded directory, include its parent directories too. Origin reads
+regular ignore files in this workspace only. The files themselves follow
+the same rules as other files.
+
+Rules apply to new files. Edits and deletions of files in the workspace's
+recorded revision still count, even inside excluded directories. A draft
+seen only by `status` or `diff` doesn't make a new file tracked. Adding
+a rule cannot remove a file from earlier revisions.
+
+Switching changes can change the rules. If `origin edit` checks out a
+change without the rule for `.env`, the local file stays on disk and
+appears in the next draft. Check `origin status` before recording that
+draft, even when switching back. Use separate workspaces to keep local
+files apart. If a local file blocks checkout, Origin leaves it in place.
+Move it aside before trying again.
+
 ## Statements
 
 Statements are the one mechanism behind every annotation. Core knows nothing
@@ -1139,8 +1177,9 @@ and `workspace rm`, which opens the workspace it removes.
 Creating a workspace registers it and checks out its files, and only then
 writes its `.origin/workspace`. So a crash never leaves partial files that a
 command would record, only a workspace that `origin workspace rm` removes.
-Removing a workspace records its draft first, so its work stays a revision of
-its change.
+Removing a workspace records its draft first. Move any ignored files you
+need elsewhere before running `origin workspace rm`. It deletes the whole
+directory and ignored files are absent from the draft.
 
 The working copy is always on a revision of the current change. Every command
 that reads the working copy snapshots its files first. The files it finds are
