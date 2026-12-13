@@ -1113,11 +1113,12 @@ it fetches it from the remote, skipping what the working copy already holds.
 Syncing never changes files under a running workspace: `pull` is a fetch, then
 a move of the working copy.
 
-`.origin/remote-cursor` keeps the remote's event cursor as of the last fetch,
-and the generation of the op log it belongs to, so the next fetch only compares
-the changes that moved since. Whenever this repository learns of a change, it
-brings everything the remote has of it, so the changes it knows are complete as
-of that cursor.
+Origin saves the remote's event cursor and log generation with each user's
+cached rights. The next fetch only compares changes that moved since that
+cursor. A fetch also brings the history of any change it discovers through
+a dependency. If local storage fails during a fetch, Origin clears the cursor
+so the next fetch checks all known changes, including dependencies that
+still need a divergence notice.
 
 - **`clone`** fetches the tips of `policy` and one target (`main` by
   default), with the changes that tip landed, then its snapshot. Older

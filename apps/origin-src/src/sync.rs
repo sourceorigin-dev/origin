@@ -1092,9 +1092,8 @@ impl<'a> Sync<'a> {
     /// Fails if the remote or the store fails.
     pub fn fetch_changes(&self, changes: &[ChangeId]) -> Result<Fetched, SyncError> {
         let mut fetched = Fetched::default();
-        let mut asked: HashSet<ChangeId> = changes.iter().copied().collect();
+        let mut asked: BTreeSet<ChangeId> = changes.iter().copied().collect();
         let mut next: Vec<ChangeId> = asked.iter().copied().collect();
-        let mut revised = BTreeSet::new();
         let _held = self.store.hold_objects()?;
         while !next.is_empty() {
             let inventories = self.remote.inventory(&InventoryRequest {
@@ -1114,7 +1113,6 @@ impl<'a> Sync<'a> {
             held.commit()?;
             for change in Self::revised(&records)? {
                 fetched.revisions += 1;
-                revised.insert(change);
                 if asked.insert(change) {
                     next.push(change);
                 }
@@ -1125,9 +1123,9 @@ impl<'a> Sync<'a> {
                 .count();
             self.write(records)?;
         }
-        if !revised.is_empty() {
+        if !asked.is_empty() {
             let mut annotations = Annotations::open(self.store)?;
-            for change in revised {
+            for change in asked {
                 annotations.flag_divergence(change, self.node.clone())?;
             }
         }

@@ -186,10 +186,9 @@ impl ServerConfig {
                 .resume_waiting()
                 .with_context(|| format!("cannot read the landings waiting in `{name}`"))?;
         }
-        anyhow::ensure!(
-            pins.is_empty(),
-            "genesis configured for an unknown repository"
-        );
+        if let Some(name) = pins.keys().next() {
+            anyhow::bail!("genesis configured for unknown repository `{name}`");
+        }
         catalog.compact_in_background();
         let repositories = Repositories::new(catalog, credentials);
         let runtime = tokio::runtime::Builder::new_multi_thread()

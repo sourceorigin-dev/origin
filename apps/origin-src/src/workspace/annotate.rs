@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use origin_shared::api::Annotation;
 use origin_shared::{
-    AttachmentId, EncodedObject, Inputs, Kind, Principal, RecordId, Revision, RevisionId,
+    AttachmentId, ChangeId, EncodedObject, Inputs, Kind, Principal, RecordId, RevisionId,
     Statement, StatementId, Verdict,
 };
 
@@ -100,20 +100,20 @@ impl Workspace {
         Principal::Node(self.config.node().clone())
     }
 
-    /// Issues a `core.divergent` statement if saving `revision` made its change
-    /// diverge, as `index`, which has `revision`, shows. The statement is the same
-    /// for the same heads, so calling this again writes nothing.
+    /// If `index` shows `change` has diverged, rechecks under the supersession
+    /// lock. If the change is still divergent, ensures this node has flagged
+    /// its current heads. Issuing a flag takes the shared collection lock.
+    /// Propagates locking, index and statement errors.
     pub(super) fn flag_divergence(
         &self,
         index: &Index,
-        revision: RevisionId,
+        change: ChangeId,
     ) -> Result<(), WorkspaceError> {
-        let revision: Revision = self.store.get(revision)?;
-        if revision.predecessors.is_empty() || !index.is_divergent(revision.change) {
+        if !index.is_divergent(change) {
             return Ok(());
         }
         Annotations::new(&self.store, index.clone())
-            .flag_divergence(revision.change, self.node_principal())?;
+            .flag_divergence(change, self.node_principal())?;
         Ok(())
     }
 

@@ -606,14 +606,11 @@ impl Workspace {
     }
 
     /// Returns the snapshot and shared collection lock from [`Self::record`].
-    /// If a draft was saved and its change is divergent, flags it under the
-    /// supersession lock. Propagates recording and flagging errors.
+    /// Flags a divergent change under the supersession lock even if the draft
+    /// was already saved. Propagates recording and flagging errors.
     fn save_draft(&mut self) -> Result<WorkingCopy, WorkspaceError> {
-        let before = self.revision;
         let working_copy = self.record()?;
-        if working_copy.id != before {
-            self.flag_divergence(&working_copy.index, working_copy.id)?;
-        }
+        self.flag_divergence(&working_copy.index, working_copy.revision.change)?;
         Ok(working_copy)
     }
 
@@ -651,7 +648,7 @@ impl Workspace {
         self.switch_to(working_copy, id, revision, &layers, why)?;
         working_copy.index.add(layers.iter().flatten())?;
         if why == Why::Command {
-            self.flag_divergence(&working_copy.index, id)?;
+            self.flag_divergence(&working_copy.index, revision.change)?;
         }
         Ok(id)
     }

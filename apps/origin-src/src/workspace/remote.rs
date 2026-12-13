@@ -25,7 +25,7 @@ use crate::index::Index;
 use crate::oplog::{Actor, Why};
 use crate::remote::{Remote, RemoteError, RemoteUrl};
 use crate::store::Store;
-use crate::sync::{Advanced, Cursor, Fetch, Pushed, Sync};
+use crate::sync::{Advanced, Cursor, Fetch, Pushed, Sync, SyncError};
 
 impl Workspace {
     /// The file in the repository's `.origin` that names its remote.
@@ -34,7 +34,7 @@ impl Workspace {
     /// `origin clone <url> [<path>] [--target <target>]`: creates a repository in
     /// `path`, which defaults to the last component of `url`. The clone follows
     /// `policy` and `target` and starts a change on the target's tip. Only that
-    /// snapshot is fetched.
+    /// tip and the policy history are fetched.
     ///
     /// # Errors
     ///
@@ -191,9 +191,9 @@ impl Workspace {
         fs::write(&path, text).map_err(|source| WorkspaceError::io(&path, source))
     }
 
-    /// Forgets the remote's event cursor as of the user's last fetch, so the next
-    /// fetch compares every change. Used for a new remote, or once the user can see
-    /// more of it.
+    /// Removes the user's fetch cursor, if present, so the next fetch compares
+    /// every known change. Fails if the cursor path cannot be determined or
+    /// an existing cursor cannot be removed.
     pub(super) fn forget_cursor(&self) -> Result<(), WorkspaceError> {
         let Some(path) = Self::user_file(&self.store, &self.config, "cursor")? else {
             return Ok(());
@@ -318,11 +318,17 @@ impl Workspace {
             }
         }
         let since = self.cursor();
+        let result = self.sync(remote).fetch(targets, changes, since.as_ref());
+        if matches!(result, Err(SyncError::Store(_)))
+            && let Err(error) = self.forget_cursor()
+        {
+            eprintln!("warning: cannot reset the fetch cursor: {error}");
+        }
         let Fetch {
             advanced,
             fetched,
             cursor,
-        } = self.sync(remote).fetch(targets, changes, since.as_ref())?;
+        } = result?;
         if since.as_ref() != Some(&cursor) {
             self.save_cursor(&cursor)?;
         }
