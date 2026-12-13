@@ -176,7 +176,9 @@ impl Index {
             ..Self::default()
         };
         let mut later = HashSet::new();
-        for logged in store.oplog().after(applied)?.entries {
+        // INVARIANT: settled is read again after the scan: every record it found was logged before being published, and retention may have deleted the entries after `applied` meanwhile.
+        let settled = store.oplog().settled()?;
+        for logged in store.oplog().after(settled)?.entries {
             if let Effect::Wrote(written) = logged.effect {
                 later.extend(written.iter().map(Entry::record));
             }

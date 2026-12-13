@@ -463,25 +463,38 @@ impl<'a, P: Platform> OpLog<'a, P> {
 
     /// The first sequence number of each segment, oldest first.
     fn segments(&self) -> Result<Vec<u64>, StoreError> {
-        let dir = self.dir();
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(source) => return Err(StoreError::io(&dir, source)),
-        };
-        let mut segments = Vec::new();
-        for entry in entries {
-            let name = entry
-                .map_err(|source| StoreError::io(&dir, source))?
-                .file_name();
-            segments.extend(
-                name.to_str()
-                    .filter(|name| name.len() == 16)
-                    .and_then(|name| u64::from_str_radix(name, 16).ok()),
-            );
-        }
+        let mut segments = Self::numbered(&self.dir(), |name| {
+            Some(name)
+                .filter(|name| name.len() == 16)
+                .and_then(|name| u64::from_str_radix(name, 16).ok())
+        })?;
         segments.sort_unstable();
         Ok(segments)
+    }
+
+    /// The first sequence number of each writer that has a lock file: still
+    /// writing, or crashed and not synced yet. In no particular order.
+    fn writers(&self) -> Result<Vec<u64>, StoreError> {
+        Self::numbered(&self.dir().join(Self::WRITERS), |name| name.parse().ok())
+    }
+
+    /// The numbers `parse` reads from the names of the files in `dir`, in no
+    /// particular order, skipping the names it returns `None` for. A missing
+    /// `dir` has none.
+    fn numbered(dir: &Path, parse: impl Fn(&str) -> Option<u64>) -> Result<Vec<u64>, StoreError> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => return Err(StoreError::io(dir, source)),
+        };
+        let mut numbers = Vec::new();
+        for entry in entries {
+            let name = entry
+                .map_err(|source| StoreError::io(dir, source))?
+                .file_name();
+            numbers.extend(name.to_str().and_then(&parse));
+        }
+        Ok(numbers)
     }
 
     /// Reads the entries of the segment starting at `first`, or returns `None`
@@ -636,20 +649,8 @@ impl<'a, P: Platform> OpLog<'a, P> {
     pub fn settled(&self) -> Result<u64, StoreError> {
         // INVARIANT: the last sequence is read first: a writer's lock file exists, locked, before its first entry does.
         let last = self.last_seq()?;
-        let dir = self.dir().join(Self::WRITERS);
-        let names = match fs::read_dir(&dir) {
-            Ok(names) => names,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(last),
-            Err(source) => return Err(StoreError::io(&dir, source)),
-        };
         let mut settled = last;
-        for name in names {
-            let name = name
-                .map_err(|source| StoreError::io(&dir, source))?
-                .file_name();
-            let Some(first) = name.to_str().and_then(|name| name.parse::<u64>().ok()) else {
-                continue;
-            };
+        for first in self.writers()? {
             if first > last {
                 continue;
             }
@@ -857,7 +858,8 @@ impl<'a, P: Platform> OpLog<'a, P> {
     }
 
     /// Creates the segment starting at `first`, holding only its header,
-    /// durably, and deletes the oldest of `segments` beyond the cap. The
+    /// durably, and deletes the oldest of `segments` beyond the cap, except
+    /// those holding entries of a writer that still has its lock file. The
     /// segment is published whole, so readers never see one shorter than its
     /// header; a crash leaves only a temporary file, which is swept. Fails if
     /// the segment already exists: only appenders holding the appending lock
@@ -879,7 +881,12 @@ impl<'a, P: Platform> OpLog<'a, P> {
             .open(&path)
             .map_err(io_error)?;
         let excess = (segments.len() + 1).saturating_sub(Self::SEGMENTS);
-        for &old in &segments[..excess] {
+        let unheld = self.writers()?.into_iter().min().map_or(excess, |oldest| {
+            segments
+                .partition_point(|&start| start <= oldest)
+                .saturating_sub(1)
+        });
+        for &old in &segments[..excess.min(unheld)] {
             let _ = fs::remove_file(self.segment(old));
         }
         Ok(Segment { path, file })
@@ -1227,6 +1234,33 @@ mod tests {
                 .count(),
             0,
             "done writers leave nothing behind"
+        );
+    }
+
+    #[test]
+    fn retention_keeps_the_segments_of_writers_still_writing() {
+        let (_dir, store) = store();
+        let oplog = store.oplog();
+        let (seq, writing) = oplog
+            .append_in_progress(&wrote(0))
+            .expect("`append_in_progress(&wrote(0))` succeeds");
+        for i in 1..100 {
+            log(&store, &wrote(i));
+        }
+        let settled = oplog.settled().expect("`settled()` succeeds");
+        assert_eq!(settled, seq - 1);
+        let read = oplog.after(settled).expect("`after(settled)` succeeds");
+        assert_eq!(read.entries[0].seq, seq, "readers still find its entries");
+
+        drop(writing);
+        oplog.settled().expect("`settled()` succeeds");
+        for i in 0..20 {
+            log(&store, &wrote(i));
+        }
+        assert_eq!(
+            oplog.segments().expect("`segments()` succeeds").len(),
+            OpLog::<Native>::SEGMENTS,
+            "once it settles, retention deletes them"
         );
     }
 
