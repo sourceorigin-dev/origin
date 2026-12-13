@@ -230,8 +230,8 @@ impl FromRequestParts<Arc<Repositories>> for RepoRequest {
 }
 
 impl RepoRequest {
-    /// Resolves the repository after reading the body or waiting for a poll
-    /// slot, then checks access and runs the service call on the blocking pool.
+    /// Runs `call` on the blocking pool if the caller has the requested access.
+    /// Returns an HTTP error if lookup fails, access is denied or the call fails.
     async fn call<T: Send + 'static, E: Into<HttpError>>(
         self,
         access: Access,

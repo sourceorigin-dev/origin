@@ -208,7 +208,8 @@ impl Workspace {
             .transpose()
     }
 
-    /// Reads the key for cached rights even if the remote needs a new URL.
+    /// Returns the stored remote address without parsing it, or `None` if
+    /// absent. Fails if the file cannot be read.
     pub(super) fn saved_remote(store: &Store) -> Result<Option<String>, WorkspaceError> {
         let path = store.root().join(Self::REMOTE);
         match fs::read_to_string(&path) {

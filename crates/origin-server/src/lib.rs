@@ -7,7 +7,8 @@ pub mod server;
 /// A host operation that can borrow its adapter and the request until it finishes.
 pub type HostFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// An unavailable catalog or authentication provider. The server logs the cause and returns HTTP 503.
+/// A repository, catalog or authentication provider is unavailable. The
+/// server logs the cause and returns HTTP 503 if the request fails.
 #[derive(Debug, thiserror::Error)]
 #[error("host unavailable")]
 pub struct HostError(#[source] Box<dyn std::error::Error + Send + Sync>);
