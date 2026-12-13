@@ -487,6 +487,7 @@ async fn fetch_snapshot(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The objects are durable", body = Stored),
         (status = 400, description = "The pack is invalid, holds an acceptance, or needs objects the repository doesn't have, or has as another kind", body = ApiError),
+        (status = 403, description = "The repository is read-only or the caller cannot write these records", body = ApiError),
         (status = 404, description = "The repository does not exist", body = ApiError),
         (status = 409, description = "A change of `expect` has other heads now", body = ApiError)
     )
@@ -565,7 +566,7 @@ async fn statements(
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The statements promoted: none if nothing matched", body = Vec<Annotation>),
-        (status = 403, description = "The caller isn't signed in", body = ApiError),
+        (status = 403, description = "The repository is read-only or the caller isn't signed in", body = ApiError),
         (status = 404, description = "The repository or the record does not exist", body = ApiError)
     )
 )]
@@ -639,6 +640,7 @@ async fn targets(repo: RepoRequest) -> Result<Json<Vec<TargetInfo>>, HttpError> 
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The new target's first acceptance", body = Head),
+        (status = 403, description = "The repository is read-only or the caller cannot create the target", body = ApiError),
         (status = 404, description = "The repository or the target to start from does not exist", body = ApiError),
         (status = 409, description = "The name is taken, or this server wouldn't order the target", body = ApiError)
     )
@@ -689,6 +691,7 @@ async fn log(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "How each landing went: landed, unchanged, or waiting for evidence or a conflict's resolution", body = Landings),
         (status = 400, description = "A target was proposed without a target to land on", body = ApiError),
+        (status = 403, description = "The repository is read-only or the caller cannot land on the target", body = ApiError),
         (status = 404, description = "The repository, the change or a target does not exist", body = ApiError),
         (status = 409, description = "The change diverged or was abandoned, or this server doesn't order the target", body = ApiError)
     )
@@ -790,7 +793,7 @@ async fn whoami(repo: RepoRequest) -> Result<Json<Rights>, HttpError> {
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The token", body = IssuedToken),
-        (status = 403, description = "The caller isn't signed in, or the scope reaches beyond their rights", body = ApiError),
+        (status = 403, description = "The repository is read-only, node-signed tokens are disabled, the caller isn't signed in or the scope exceeds their rights", body = ApiError),
         (status = 404, description = "The repository does not exist", body = ApiError)
     )
 )]

@@ -483,6 +483,16 @@
               }
             }
           },
+          "403": {
+            "description": "The repository is read-only or the caller cannot land on the target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository, the change or a target does not exist",
             "content": {
@@ -718,7 +728,7 @@
             }
           },
           "403": {
-            "description": "The caller isn't signed in",
+            "description": "The repository is read-only or the caller isn't signed in",
             "content": {
               "application/json": {
                 "schema": {
@@ -807,6 +817,16 @@
           },
           "400": {
             "description": "The pack is invalid, holds an acceptance, or needs objects the repository doesn't have, or has as another kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository is read-only or the caller cannot write these records",
             "content": {
               "application/json": {
                 "schema": {
@@ -1184,6 +1204,16 @@
               }
             }
           },
+          "403": {
+            "description": "The repository is read-only or the caller cannot create the target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository or the target to start from does not exist",
             "content": {
@@ -1263,7 +1293,7 @@
             }
           },
           "403": {
-            "description": "The caller isn't signed in, or the scope reaches beyond their rights",
+            "description": "The repository is read-only, node-signed tokens are disabled, the caller isn't signed in or the scope exceeds their rights",
             "content": {
               "application/json": {
                 "schema": {
