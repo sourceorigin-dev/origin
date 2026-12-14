@@ -1452,9 +1452,12 @@ entry. `origin op log` shows operations, and `origin undo` takes them back.
 
 A segment is a file of frames, one entry per frame. Entries are appended to the
 last segment until it is full, then to a new one. The log keeps the latest
-16 MiB of entries and deletes older segments; a cursor older than that has
-expired. So has a cursor from another log, such as the one a restored
-repository had: the log's generation (`OpLog::generation`) tells logs apart.
+16 MiB of entries and deletes older segments, but keeps every segment from the
+one holding the first entry of the oldest writer still writing, since that
+writer still syncs them and readers stop before them. A cursor has expired
+once the entry after it is deleted. So has a cursor from another log, such as
+the one a restored repository had: the log's generation (`OpLog::generation`)
+tells logs apart.
 
 **Writing.** A write appends its entries (`Store::commit_logged`) just before
 it commits, and they are synced together with its files
@@ -1470,13 +1473,14 @@ it.
 lock (`OpLog::settled`). Every entry before it is durable, and its write is as
 published as it will ever be. Otherwise a power loss could drop an entry a
 reader had seen, and the next entry would reuse its sequence number. A writer
-that crashed leaves its lock file unlocked: readers then sync the segments
-holding its entries, remove the file, and take the entries' effects as
-whatever was published, so a crashed writer holds nothing back. A crash can
-leave a write unpublished or partly published: some or none of a batch's
-records, an acceptance the target's head never moved to (the next landing on
-the target publishes it), a waiting landing that wasn't kept, or a working
-copy that didn't move (the workspace module finishes such a move).
+that crashed leaves its lock file unlocked: readers, or an appender about to
+delete old segments, then sync the segments holding its entries, remove the
+file, and take the entries' effects as whatever was published, so a crashed
+writer holds nothing back. A crash can leave a write unpublished or partly
+published: some or none of a batch's records, an acceptance the target's head
+never moved to (the next landing on the target publishes it), a waiting
+landing that wasn't kept, or a working copy that didn't move (the workspace
+module finishes such a move).
 
 **Damage.** A crash during an append leaves part of a frame at the end of the
 last segment. It never was an entry: readers skip it, and the next append cuts
@@ -1523,9 +1527,10 @@ caught up again from the op log. The index is rebuilt if the op log no longer
 has the entries it needs, or if `index/log` is damaged other than by a
 partial last frame.
 
-A rebuild holds `index/lock` exclusively and starts from the op log's last
-settled entry, so it misses no record. It keeps the arrival order the old log
-knew, and puts other records after them.
+A rebuild holds `index/lock` exclusively and starts from the op log entry
+settled last before it scans the store, so it misses no record. Records of
+entries still unsettled once the scan ends are kept in memory only. It keeps
+the arrival order the old log knew, and puts other records after them.
 
 The directory also holds `index/supersession`, a separate lock: issuing a
 statement that supersedes holds it to read an issuer's current statement and
