@@ -1527,9 +1527,10 @@ caught up again from the op log. The index is rebuilt if the op log no longer
 has the entries it needs, or if `index/log` is damaged other than by a
 partial last frame.
 
-A rebuild holds `index/lock` exclusively and starts from the op log's last
-settled entry, so it misses no record. It keeps the arrival order the old log
-knew, and puts other records after them.
+A rebuild holds `index/lock` exclusively and starts from the op log entry
+settled last before it scans the store, so it misses no record. Records of
+entries still unsettled once the scan ends are kept in memory only. It keeps
+the arrival order the old log knew, and puts other records after them.
 
 The directory also holds `index/supersession`, a separate lock: issuing a
 statement that supersedes holds it to read an issuer's current statement and
