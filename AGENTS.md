@@ -71,6 +71,11 @@ T3 Code: agents land overlapping work through a server and a CI worker
 while processes are killed. `bash .agents/skills/swarm-scenario/scripted.sh`
 is its dry run, with scripted edits in place of the agents.
 
+## Review worktrees
+
+In a disposable review worktree, set `CARGO_INCREMENTAL=0` for Cargo and
+`just` commands. Leave incremental builds enabled for ongoing development.
+
 ## Validation
 
 `just check-changed` runs CI's quick checks on what a change reaches;
