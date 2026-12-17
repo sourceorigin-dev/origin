@@ -542,6 +542,12 @@ signature check. Stop serving a store before replacing its directory and
 open a new service afterwards. A lookup cannot protect an in-flight call
 from a directory swap.
 
+Keep a worker's address bound to one repository for the worker's lifetime.
+Before reassigning a name, stop its workers, drain outstanding requests
+and retire the old credentials. Start fresh workers for the new repository.
+A catalog pin checks one request at a time. It cannot bind an earlier
+check definition, event cursor or CI result to a later request.
+
 - Active repositories use the caller's ordinary rights.
 - Read-only repositories allow reads, including fetches that use POST.
   They report read-only rights in `whoami` and refuse pushes, promotions,
@@ -558,9 +564,10 @@ from a directory swap.
 An async `Authenticator` returns a `Caller::Principal`. Supply a `Scope`
 to narrow the principal's policy rights and set an expiry. Reject a bad
 token with `AuthError::Invalid` (401) and report a temporary provider
-failure with `AuthError::Unavailable` (503). Use
-`Credentials::external` to disable issuance and acceptance of the
-server's own signed tokens. Requests without credentials are anonymous.
+failure with `AuthError::Unavailable` (503). With
+`Credentials::external`, the host checks every bearer token, including
+those starting with `origin1.`, and the server cannot issue tokens.
+Requests without credentials are anonymous.
 The HTTP handlers and in-process remotes both call the same
 `origin-core` service, which checks permissions and runs the queue.
 
@@ -1273,6 +1280,9 @@ Each clone and fetch saves the user's rights on the remote in the repository's
 are and their token's scope. So users, or tokens of one user, whose
 workspaces share the repository never check their work against each other's
 rights, and a new token with the same scope keeps what the old one knew.
+For a saved single-name address, offline reads still check the token
+configured for the old server prefix. New token keys include the server
+base. Pushes and event cursors use only the current address format.
 Until a user syncs, they get the rights of whoever cloned the repository.
 - The paths a user may not read are withheld: their content never reaches the
   repository, they are never in the working copy, and snapshots keep them as

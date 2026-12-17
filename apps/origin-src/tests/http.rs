@@ -286,7 +286,7 @@ impl Authenticator for Identity {
                     capabilities: ["read /", "land *"]
                         .map(|cap| cap.parse().expect("the capability parses"))
                         .into(),
-                    expires: if token == "ada-token" {
+                    expires: if token == "origin1.external" {
                         Token::now() + 60
                     } else {
                         0
@@ -358,7 +358,7 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
     let (catalog, live) = watch::channel(Some((original.clone(), entry.clone())));
     let base = Server::serve(Repositories::new(LiveCatalog(live), credentials)).await;
     let anonymous = Client::new(&base).expect("the client initializes");
-    let client = anonymous.clone().with_token("ada-token");
+    let client = anonymous.clone().with_token("origin1.external");
     let offline = anonymous.clone().with_token("offline");
     assert_eq!(
         code(offline.repos().await.expect_err("the provider is offline")),

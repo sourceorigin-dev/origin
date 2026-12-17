@@ -82,7 +82,7 @@ impl Credentials {
         }
     }
 
-    /// Uses only the host authenticator and disables node-signed tokens.
+    /// Sends every bearer token to the host authenticator and disables issuance.
     #[must_use]
     pub fn external(authenticator: Box<dyn Authenticator>) -> Self {
         Self {
@@ -108,8 +108,10 @@ impl Credentials {
         let token = authorization
             .strip_prefix("Bearer ")
             .ok_or(InvalidToken::Malformed)?;
-        if Token::is_signed(token) {
-            let token = Token::verify(token, self.key.as_ref().ok_or(InvalidToken::Unknown)?)?;
+        if let Some(key) = &self.key
+            && Token::is_signed(token)
+        {
+            let token = Token::verify(token, key)?;
             return Ok(Caller::Principal {
                 principal: token.principal,
                 scope: Some(Scope {

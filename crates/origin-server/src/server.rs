@@ -40,6 +40,8 @@ pub struct Repository {
 }
 
 /// Resolves current names and hosting state. The router never caches an answer.
+/// Keep a name bound to the same repository while a worker uses it. Stop
+/// workers and drain their requests before assigning that name to another store.
 pub trait RepoCatalog: Send + Sync {
     /// Looks up `name` for `caller`, returning `None` if absent or hidden.
     fn resolve<'a>(
