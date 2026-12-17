@@ -9,8 +9,8 @@ use crate::{ObjectId, TreeId};
 names! {
     /// The name of an entry in a tree: one path component. It isn't empty,
     /// `.` or `..`, and contains no `/` or NUL byte. Names of repository
-    /// metadata directories are reserved, compared case-insensitively so they
-    /// can't slip in on case-insensitive file systems.
+    /// metadata directories are reserved, as [`EntryName::is_reserved`]
+    /// says.
     EntryName("file name");
 }
 
@@ -25,13 +25,48 @@ impl EntryName {
             && !Self::is_reserved(name)
     }
 
-    /// Whether a name is reserved for repository metadata. Working copies
-    /// skip such names, and trees cannot contain them.
+    /// Whether a name is reserved for repository metadata: `.origin` or
+    /// `.git`, ignoring ASCII case and Unicode's default-ignorable code
+    /// points, such as U+200D ZERO WIDTH JOINER. Working copies skip such
+    /// names, and trees cannot contain them.
     #[must_use]
     pub fn is_reserved(name: &str) -> bool {
+        if name.is_ascii() {
+            return Self::RESERVED
+                .iter()
+                .any(|reserved| name.eq_ignore_ascii_case(reserved));
+        }
+        let visible = name
+            .chars()
+            .filter(|&point| !Self::is_ignorable(point))
+            .map(|point| point.to_ascii_lowercase());
         Self::RESERVED
             .iter()
-            .any(|reserved| name.eq_ignore_ascii_case(reserved))
+            .any(|reserved| visible.clone().eq(reserved.chars()))
+    }
+
+    /// Whether `point` is one of Unicode's default-ignorable code points.
+    fn is_ignorable(point: char) -> bool {
+        matches!(
+            point,
+            '\u{AD}'
+                | '\u{34F}'
+                | '\u{61C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFF8}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
     }
 }
 
@@ -246,10 +281,20 @@ mod tests {
 
     #[test]
     fn entry_names_are_validated() {
-        for invalid in ["", ".", "..", "a/b", "nul\0", ".origin", ".GIT"] {
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "nul\0",
+            ".origin",
+            ".GIT",
+            ".ori\u{200D}gin",
+            "\u{FEFF}.Git",
+        ] {
             assert!(EntryName::new(invalid).is_err(), "{invalid:?}");
         }
-        for valid in ["a", ".hidden", "...", "日本", ".originals"] {
+        for valid in ["a", ".hidden", "...", "日本", ".originals", ".gi\u{0307}t"] {
             assert!(EntryName::new(valid).is_ok(), "{valid:?}");
         }
     }
