@@ -129,7 +129,13 @@ impl ServerConfig {
         let node = self.node()?;
         let policy = Policy::initial(&node.name, &node.key()?.public(), admin);
         let service = OriginService::create(root.to_owned(), node, &policy)?;
-        println!("Genesis {}", service.genesis()?);
+        match service.genesis() {
+            Ok(id) => println!("Genesis {id}"),
+            Err(error) => eprintln!(
+                "warning: created the repository but could not verify its genesis: {}",
+                origin_core::ErrorChain(&error)
+            ),
+        }
         println!(
             "Created a repository in {}: node:{} is the authority of `policy` and `main`",
             root.display(),
