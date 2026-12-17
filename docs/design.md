@@ -522,7 +522,11 @@ Pass a `RepoCatalog` and `Credentials` to `Repositories::new`, then serve
 `Api::router(repositories)` on the host's runtime. The host installs the
 tracing subscriber. The stock CLI supplies a static TOML catalog, a node
 key and static bearer tokens. It opens and verifies each store, retries
-waiting landings and starts background compaction.
+waiting landings and starts background compaction. A plain path in the
+static catalog pins the first policy acceptance at startup if the log
+includes it. For a shallow clone whose policy log begins after sequence
+zero, the operator trusts the path. Explicit pins still require sequence
+zero.
 
 The SDK appends `/api/v1/repos/<name>/<operation>` to the server base.
 The name can be bare (`demo`) or namespaced (`team/demo`). Both routes
@@ -532,12 +536,13 @@ form falls back to the other. See [the server configuration](https://github.com/
 
 For a changing catalog, resolve the name on each request. Both catalog
 methods receive the caller so hosts can limit which stores they open.
-Return the stable catalog ID, current state, first policy acceptance ID
-and an `Arc<OriginService>`. Reuse open handles by stable ID across
-renames. Keep blocking store opens off the async executor. Before
-retrying queued work, verify the pin with `OriginService::genesis` and
-check that the repository is active. The router compares the pin with
-the verified ID on the open service before serving or listing a repository.
+Pass the stable catalog ID, first policy acceptance ID, current state
+and an `Arc<OriginService>` to `Repository::new`. Reuse open handles by
+stable ID across renames. Keep blocking store opens off the async
+executor. Before retrying queued work, verify the pin with
+`OriginService::genesis` and check that the repository is active. The
+router compares the pin with the verified ID on the open service before
+serving or listing a repository.
 The service rereads that ID from the policy log each time and caches the
 signature check. Stop serving a store before replacing its directory and
 open a new service afterwards. A lookup cannot protect an in-flight call

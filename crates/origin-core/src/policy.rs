@@ -757,10 +757,13 @@ pub enum PolicyError {
 /// Why an acceptance doesn't verify.
 #[derive(Debug, thiserror::Error)]
 pub enum Unverified {
+    /// The policy log lacks the first acceptance.
+    #[error("the policy log does not include the genesis acceptance")]
+    Shallow,
     /// The repository's first policy acceptance changed.
     #[error("expected genesis {expected}, found {actual}")]
     Genesis {
-        /// The first acceptance this service verified.
+        /// The configured or previously verified first acceptance.
         expected: AcceptanceId,
         /// The first acceptance now on disk.
         actual: AcceptanceId,

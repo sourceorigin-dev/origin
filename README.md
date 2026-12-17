@@ -308,8 +308,10 @@ To check the store on every start, use
 `"team/demo" = { path = "repos/demo", genesis = "<id>" }` in `[repos]`.
 Copy the full first policy acceptance ID printed by `origin repo create`.
 The server verifies the signature and refuses a different ID before
-resuming that repository's queue. Repositories created with identical
-initial policies and keys can share that ID in this prototype.
+resuming that repository's queue. A shallow clone whose policy log starts
+after sequence zero can only be served by its plain path, without a pin.
+Repositories created with identical initial policies and keys can share
+that ID in this prototype.
 
 For HTTPS, keep `origin serve` on loopback and put a reverse proxy in
 front of it. Configure the proxy to terminate TLS with a certificate your

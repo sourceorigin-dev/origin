@@ -192,18 +192,11 @@ impl ServerConfig {
             };
             let service = OriginService::open(path, node.clone())
                 .with_context(|| format!("cannot serve repository `{name}`"))?;
-            let actual = service
-                .genesis()
-                .with_context(|| format!("cannot verify repository `{name}`"))?;
-            if let Some(expected) = expected
-                && expected != actual
-            {
-                anyhow::bail!("repository `{name}` expected genesis {expected}, found {actual}");
-            }
-            service
+            catalog
+                .insert(name.clone(), service, expected)
+                .with_context(|| format!("cannot verify repository `{name}`"))?
                 .resume_waiting()
                 .with_context(|| format!("cannot read the landings waiting in `{name}`"))?;
-            catalog.insert(name, service)?;
         }
         catalog.compact_in_background();
         let repositories = Repositories::new(catalog, credentials);

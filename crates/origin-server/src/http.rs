@@ -218,11 +218,14 @@ impl Repository {
         {
             return Ok(false);
         }
+        let Some(expected) = self.genesis else {
+            return Ok(true);
+        };
         let actual = self.service.genesis().map_err(HostError::new)?;
-        if actual != self.genesis {
+        if actual != expected {
             return Err(HostError::new(format!(
-                "repository {} expected genesis {}, found {actual}",
-                self.id, self.genesis
+                "repository {} expected genesis {expected}, found {actual}",
+                self.id
             )));
         }
         Ok(true)

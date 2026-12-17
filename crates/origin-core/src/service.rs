@@ -203,10 +203,13 @@ impl OriginService {
     ///
     /// Fails if the first policy cannot be read or verified, or its ID changed.
     pub fn genesis(&self) -> Result<AcceptanceId, Unverified> {
-        let actual = self
-            .store
-            .acceptance_at(TargetName::POLICY.id(), 0)?
-            .ok_or(Unverified::NoPolicy)?;
+        let policy = TargetName::POLICY.id();
+        let Some(actual) = self.store.acceptance_at(policy, 0)? else {
+            if self.store.held(policy)?.is_some_and(|log| *log.start() > 0) {
+                return Err(Unverified::Shallow);
+            }
+            return Err(Unverified::NoPolicy);
+        };
         if self.genesis.get().is_none() {
             Policy::verify_genesis(&self.store, actual)?;
         }

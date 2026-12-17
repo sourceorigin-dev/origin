@@ -123,6 +123,7 @@ impl Hosted {
             .insert(
                 "team/demo".parse().expect("the text parses"),
                 self.service(),
+                None,
             )
             .expect("the repository verifies");
         let url = runtime.block_on(async {

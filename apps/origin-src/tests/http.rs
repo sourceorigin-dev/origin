@@ -36,7 +36,7 @@ use origin_src::server::{Repositories, StaticCatalog};
 use origin_src::service::{Node, OriginService};
 
 /// A server hosting two repositories: `demo`, whose policy requires nothing,
-/// and `strict`. In `strict`, `main` requires a passing `ci.test` from
+/// and `team/demo`. In `team/demo`, `main` requires a passing `ci.test` from
 /// `user:ci`, only `user:ci` may issue `ci.*` statements, `secrets` is
 /// withheld from everyone except `user:ada`, and only `user:ada` may land.
 /// The server's node, `hosted`, orders both. `user:ada` and `user:ci` have
@@ -46,12 +46,13 @@ struct Server {
     /// The server's base URL.
     base: String,
     client: Client,
-    /// `demo` and `strict`, accessed as `user:ada`.
+    /// `demo`, accessed as `user:ada`.
     demo: Repo,
+    /// `team/demo`, accessed as `user:ada`.
     strict: Repo,
-    /// `strict`, accessed as `user:ci`.
+    /// `team/demo`, accessed as `user:ci`.
     ci: Repo,
-    /// `strict`, accessed anonymously.
+    /// `team/demo`, accessed anonymously.
     anonymous: Repo,
 }
 
@@ -98,7 +99,7 @@ impl Server {
             let service = OriginService::create(dir.path().join(name), node.clone(), &policy)
                 .expect("`OriginService::create()` succeeds");
             catalog
-                .insert(name.parse().expect("`parse()` succeeds"), service)
+                .insert(name.parse().expect("`parse()` succeeds"), service, None)
                 .expect("the repository verifies");
         }
 
@@ -345,12 +346,12 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
     let service = OriginService::create(dir.path().join("store"), node, &policy)
         .expect("the repository is created")
         .with_event_sink(Wake(wake));
-    let mut entry = Repository {
-        id: "42".into(),
-        genesis: service.genesis().expect("genesis verifies"),
-        state: RepoState::Active,
-        service: Arc::new(service),
-    };
+    let mut entry = Repository::new(
+        "42",
+        service.genesis().expect("genesis verifies"),
+        RepoState::Active,
+        Arc::new(service),
+    );
     let original = RepoName::new("one/demo").expect("the name parses");
     let (catalog, live) = watch::channel(Some((original.clone(), entry.clone())));
     let base = Server::serve(Repositories::new(LiveCatalog(live), credentials)).await;
@@ -408,9 +409,12 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
         code(new.targets().await.expect_err("suspended")),
         ErrorCode::NotFound
     );
-    entry.state = RepoState::Active;
-    entry.genesis = other;
-    update(&entry);
+    update(&Repository::new(
+        "42",
+        other,
+        RepoState::Active,
+        entry.service,
+    ));
     assert_eq!(
         code(new.targets().await.expect_err("wrong store")),
         ErrorCode::Unavailable

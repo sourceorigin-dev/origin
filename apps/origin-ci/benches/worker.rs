@@ -78,6 +78,7 @@ impl Hosted {
             .insert(
                 "team/demo".parse().expect("the text parses"),
                 OriginService::open(root, node.clone()).expect("the repository opens"),
+                None,
             )
             .expect("the repository verifies");
         let url = runtime.block_on(async {
