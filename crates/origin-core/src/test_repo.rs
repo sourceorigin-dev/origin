@@ -1,4 +1,10 @@
-//! Test repositories and snapshots shared by the queue and sync tests.
+//! Test repositories and snapshots. Enable `test-support` in dev-dependencies.
+
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "Invalid fixtures and failed setup must fail the test."
+)]
 
 use std::collections::BTreeMap;
 
@@ -14,16 +20,19 @@ use crate::annotations::Annotations;
 use crate::queue::Queue;
 use crate::store::Store;
 
-/// A test repository whose `policy` and `main` targets the node `queue`
-/// orders. `Repo::new` adds `extra` to its `policy.toml`.
-pub(crate) struct Repo {
+/// A temporary repository where `node:queue` orders the `policy` target.
+pub struct Repo {
     _dir: tempfile::TempDir,
-    pub(crate) store: Store,
+    /// The temporary store, removed when the repository is dropped.
+    pub store: Store,
     pub(crate) key: NodeKey,
 }
 
 impl Repo {
-    pub(crate) fn new(extra: &str) -> Self {
+    /// Creates a repository with `extra` appended to `policy.toml`. Panics if setup
+    /// fails or the policy doesn't give `node:queue` authority over `policy` and `main`.
+    #[must_use]
+    pub fn new(extra: &str) -> Self {
         let dir = tempfile::tempdir().expect("`tempfile::tempdir()` succeeds");
         let store = Store::new(dir.path().join(".origin"), Native::default());
         store.init().expect("`init()` succeeds");
@@ -60,7 +69,9 @@ impl Repo {
         build(&self.store, files)
     }
 
-    pub(crate) fn queue(&self) -> Queue<'_> {
+    /// Returns the landing queue for this repository.
+    #[must_use]
+    pub fn queue(&self) -> Queue<'_> {
         Queue::new(
             &self.store,
             &self.key,
@@ -68,7 +79,9 @@ impl Repo {
         )
     }
 
-    pub(crate) fn tip(&self, target: &TargetName) -> Head {
+    /// Returns the head of `target`. Panics if the head is missing or unreadable.
+    #[must_use]
+    pub fn tip(&self, target: &TargetName) -> Head {
         self.store
             .head(target)
             .expect("`head(target)` succeeds")
@@ -81,44 +94,6 @@ impl Repo {
             .expect("`get(self.tip(target).acceptance)` succeeds")
             .body()
             .state
-    }
-
-    /// Writes a revision of `change` with `files`, made on `base`.
-    pub(crate) fn revision(
-        &self,
-        change: u8,
-        predecessors: &[RevisionId],
-        base: Base,
-        files: &[(&str, &str)],
-    ) -> RevisionId {
-        let encoded = Revision {
-            change: ChangeId::from_bytes([change; 16]),
-            predecessors: predecessors.to_vec(),
-            base,
-            deps: Vec::new(),
-            snapshot: self.files(files),
-            description: AttachmentId::from(EncodedObject::attachment(b"").id()),
-            author: "user:ada".parse().expect("the text parses"),
-        }
-        .encode();
-        self.store
-            .write_all(std::slice::from_ref(&encoded))
-            .expect("`write_all(std::slice::from_ref(&encoded))` succeeds");
-        encoded.id().into()
-    }
-
-    /// Writes a revision of the new change `change` on the tip of `main`,
-    /// adding `files` to `main`'s files.
-    pub(crate) fn change_on_main(&self, change: u8, files: &[(&str, &str)]) -> RevisionId {
-        let base = Base::Acceptance(self.tip(&TargetName::MAIN).acceptance);
-        let mut all = self.main_files();
-        all.extend(
-            files
-                .iter()
-                .map(|&(path, content)| (path.to_owned(), content.to_owned())),
-        );
-        let all: Vec<_> = all.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
-        self.revision(change, &[], base, &all)
     }
 
     /// Returns the files of `main`'s tip, with their contents.
@@ -142,7 +117,70 @@ impl Repo {
             .collect()
     }
 
-    pub(crate) fn land(&self, change: u8) -> Vec<Landing> {
+    /// Opens the repository's annotations. Panics if the index cannot be opened.
+    #[must_use]
+    pub fn annotations(&self) -> Annotations<'_> {
+        Annotations::open(&self.store).expect("`Annotations::open(&self.store)` succeeds")
+    }
+}
+
+/// Changes and landings a test can write while readers hold the store open.
+pub trait WriteRepo {
+    /// Writes a revision of `change` with `files`, made on `base`.
+    fn revision(
+        &self,
+        change: u8,
+        predecessors: &[RevisionId],
+        base: Base,
+        files: &[(&str, &str)],
+    ) -> RevisionId;
+
+    /// Writes a revision of the new change `change` on the tip of `main`,
+    /// adding `files` to `main`'s files.
+    fn change_on_main(&self, change: u8, files: &[(&str, &str)]) -> RevisionId;
+
+    /// Tries to land the stack ending at `change` on `main`. Returns the outcomes
+    /// through the first pending change. Panics on a queue error.
+    fn land(&self, change: u8) -> Vec<Landing>;
+}
+
+impl WriteRepo for Repo {
+    fn revision(
+        &self,
+        change: u8,
+        predecessors: &[RevisionId],
+        base: Base,
+        files: &[(&str, &str)],
+    ) -> RevisionId {
+        let encoded = Revision {
+            change: ChangeId::from_bytes([change; 16]),
+            predecessors: predecessors.to_vec(),
+            base,
+            deps: Vec::new(),
+            snapshot: self.files(files),
+            description: AttachmentId::from(EncodedObject::attachment(b"").id()),
+            author: "user:ada".parse().expect("the text parses"),
+        }
+        .encode();
+        self.store
+            .write_all(std::slice::from_ref(&encoded))
+            .expect("`write_all(std::slice::from_ref(&encoded))` succeeds");
+        encoded.id().into()
+    }
+
+    fn change_on_main(&self, change: u8, files: &[(&str, &str)]) -> RevisionId {
+        let base = Base::Acceptance(self.tip(&TargetName::MAIN).acceptance);
+        let mut all = self.main_files();
+        all.extend(
+            files
+                .iter()
+                .map(|&(path, content)| (path.to_owned(), content.to_owned())),
+        );
+        let all: Vec<_> = all.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+        self.revision(change, &[], base, &all)
+    }
+
+    fn land(&self, change: u8) -> Vec<Landing> {
         self.queue()
             .land_change(
                 &mut self.annotations(),
@@ -151,15 +189,12 @@ impl Repo {
             )
             .expect("`land_change` succeeds")
     }
-
-    pub(crate) fn annotations(&self) -> Annotations<'_> {
-        Annotations::open(&self.store).expect("`Annotations::open(&self.store)` succeeds")
-    }
 }
 
 /// Returns a passing `ci.test` result about `subject` from `issuer`, whose
 /// inputs are `src`.
-pub(crate) fn ci_test(subject: RevisionId, issuer: &str) -> Statement {
+#[must_use]
+pub fn ci_test(subject: RevisionId, issuer: &str) -> Statement {
     Statement {
         subject: RecordId::Revision(subject),
         kind: Kind::new("ci.test").expect("`Kind::new()` succeeds"),
@@ -245,7 +280,11 @@ pub(crate) fn file(content: &str) -> TreeEntry {
     }
 }
 
-pub(crate) fn build(store: &Store, files: &[(&str, &str)]) -> TreeId {
+/// Writes trees for `(path, content)` pairs and returns the root ID. The caller
+/// stores the blobs. Panics on an invalid path component, a file used as a
+/// parent directory or a failed write.
+#[must_use]
+pub fn build(store: &Store, files: &[(&str, &str)]) -> TreeId {
     let mut builder = TreeBuilder::default();
     for (path, content) in files {
         builder.insert(path, file(content));

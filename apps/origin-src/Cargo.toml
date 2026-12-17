@@ -38,6 +38,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 divan.workspace = true
+origin-core = { workspace = true, features = ["test-support"] }
 # The benchmarks build their working trees with the fixtures.
 origin-src = { workspace = true, features = ["fixture"] }
 # Requests the SDK never sends, to test how the server refuses them.

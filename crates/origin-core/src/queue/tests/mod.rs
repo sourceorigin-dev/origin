@@ -19,7 +19,7 @@ use crate::annotations::Annotations;
 use crate::conflict::Conflicts;
 use crate::permissions::{Caller, Scope};
 use crate::policy::{Policy, PolicyError};
-pub(crate) use crate::test_repo::{Repo, ci_test};
+use crate::test_repo::{Repo, WriteRepo, ci_test};
 
 fn change(id: u8) -> Proposal {
     Proposal::Change(ChangeId::from_bytes([id; 16]))

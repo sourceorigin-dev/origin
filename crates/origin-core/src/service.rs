@@ -1845,13 +1845,13 @@ mod tests {
 
     use super::*;
     use crate::permissions::Scope;
-    use crate::queue::tests::{Repo, ci_test};
+    use crate::test_repo::{Repo, WriteRepo, ci_test};
 
     /// Landings hold indexes while they wait for the push lock, so a call holding
     /// it gets one even when every other index is taken.
     #[test]
     fn a_call_holding_the_push_lock_never_waits_for_an_index() {
-        let repo = crate::queue::tests::Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
+        let repo = Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
         let node = Node::new(
             "queue".parse().expect("the text parses"),
             NodeKey::from_bytes(&[7; 32]),
@@ -1897,7 +1897,7 @@ mod tests {
     /// Returns a service of `repo`, and the objects that put a revision with a
     /// conflict: its description, the conflict's payload, the revision and the
     /// conflict.
-    fn conflicted(repo: &crate::queue::tests::Repo) -> (OriginService, [EncodedObject; 4]) {
+    fn conflicted(repo: &Repo) -> (OriginService, [EncodedObject; 4]) {
         let node = Node::new(
             "queue".parse().expect("the text parses"),
             NodeKey::from_bytes(&[7; 32]),
@@ -1926,7 +1926,7 @@ mod tests {
 
     #[test]
     fn pushes_publish_statements_before_the_revisions_they_are_about() {
-        let repo = crate::queue::tests::Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
+        let repo = Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
         let (service, objects) = conflicted(&repo);
         let [_, _, revision, conflict] = objects.clone();
         let subject = RecordId::Revision(revision.id().into());
@@ -1959,7 +1959,7 @@ mod tests {
 
     #[test]
     fn conflicts_come_with_the_list_they_carry() {
-        let repo = crate::queue::tests::Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
+        let repo = Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
         let (service, [description, payload, revision, conflict]) = conflicted(&repo);
         let without = vec![description, revision, conflict.clone()];
         let refused = service.put_records(

@@ -6,7 +6,7 @@ use origin_shared::{Base, ChangeId, ObjectId, RecordId, TargetName};
 use super::*;
 use crate::annotations::Annotations;
 use crate::index::Index;
-use crate::queue::tests::{Repo, ci_test};
+use crate::test_repo::{Repo, WriteRepo, ci_test};
 
 /// A repository where landing on `main` requires a `ci.test` pass from
 /// `node:ci`.

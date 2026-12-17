@@ -13,7 +13,3 @@ pub mod server;
 pub mod sync;
 pub mod workspace;
 pub mod worktree;
-
-#[cfg(test)]
-#[path = "../../../crates/origin-core/src/test_repo.rs"]
-mod test_repo;

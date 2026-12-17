@@ -895,9 +895,9 @@ impl Walk<'_> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    pub(crate) use crate::test_repo::{build, file};
+    use crate::test_repo::{build, file};
     use origin_platform::Native;
 
     #[test]
@@ -1188,8 +1188,8 @@ mod withheld_tests {
     use origin_platform::Native;
     use origin_shared::access::{Level, PathAccess};
 
-    use super::tests::build;
     use super::*;
+    use crate::test_repo::build;
 
     fn path(path: &str) -> RepoPath {
         RepoPath::new(path).expect("the path is valid")

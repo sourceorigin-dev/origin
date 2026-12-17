@@ -17,10 +17,10 @@ pub mod queue;
 pub mod service;
 pub mod store;
 pub mod targets;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_repo;
 pub mod tree;
-
-#[cfg(test)]
-mod test_repo;
 
 /// Displays an error followed by each of its causes.
 pub struct ErrorChain<'a>(pub &'a dyn Error);
