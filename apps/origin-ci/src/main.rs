@@ -73,7 +73,9 @@ enum Command {
     /// the worker's user and can read anything it can, the token included. So
     /// run the worker as a user of its own, with a token scoped as above.
     Worker {
-        /// An HTTPS or HTTP URL ending in `/<namespace>/<repo>`, or a local path.
+        /// A local path or an HTTP or HTTPS URL ending in `/<repo>` or
+        /// `/<namespace>/<repo>`. For a bare name behind a proxy prefix,
+        /// use `/<prefix>//<repo>`.
         /// By default, this repository's remote.
         #[arg(long)]
         remote: Option<String>,

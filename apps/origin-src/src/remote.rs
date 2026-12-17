@@ -121,8 +121,8 @@ impl Remote {
         Self::open(url, Node::of(config), url.token(config))
     }
 
-    /// Opens the remote at `url`: an HTTPS or HTTP URL whose last two segments
-    /// name the repository, called with `token` if there is one, or the path of a
+    /// Opens the remote at `url`: an HTTPS or HTTP repository URL, called
+    /// with `token` if there is one, or the path of a
     /// repository, which `node` serves in-process, to its owner.
     ///
     /// # Errors
@@ -217,7 +217,17 @@ impl RemoteUrl {
 impl fmt::Display for RemoteUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Http { base, repo } => write!(f, "{base}/{repo}"),
+            Self::Http { base, repo } => {
+                let prefixed = base
+                    .split_once("://")
+                    .is_some_and(|(_, host)| host.contains('/'));
+                let separator = if prefixed && repo.as_str() == repo.leaf() {
+                    "//"
+                } else {
+                    "/"
+                };
+                write!(f, "{base}{separator}{repo}")
+            }
             Self::Path(path) => write!(f, "{}", path.display()),
         }
     }
@@ -278,22 +288,37 @@ mod tests {
 
     #[test]
     fn parses_urls() {
-        let url = RemoteUrl::parse("http://localhost:7878/team/demo/").expect("the text parses");
-        assert_eq!(
-            url,
-            RemoteUrl::Http {
-                base: "http://localhost:7878".to_owned(),
-                repo: RepoName::new("team/demo").expect("the name is valid"),
-            }
-        );
-        assert_eq!(url.to_string(), "http://localhost:7878/team/demo");
-        assert_eq!(url.name().as_deref(), Some("demo"));
+        for (base, name, url) in [
+            (
+                "http://localhost:7878",
+                "demo",
+                "http://localhost:7878/demo",
+            ),
+            (
+                "http://localhost:7878",
+                "team/demo",
+                "http://localhost:7878/team/demo",
+            ),
+            ("https://host/proxy", "demo", "https://host/proxy//demo"),
+        ] {
+            let remote = RemoteUrl::parse(&format!("{url}/")).expect("the text parses");
+            assert_eq!(
+                remote,
+                RemoteUrl::Http {
+                    base: base.to_owned(),
+                    repo: RepoName::new(name).expect("the name is valid"),
+                }
+            );
+            assert_eq!(remote.to_string(), url);
+            assert_eq!(remote.name().as_deref(), Some("demo"));
+        }
         for invalid in [
             "http://localhost",
             "https://localhost//",
-            "http://localhost/demo",
             "http://localhost/team/.hidden",
             "https://localhost//demo",
+            "https://localhost/proxy///demo",
+            "https://localhost//team/demo",
             "https:///team/demo",
             "https://:443/team/demo",
             "https://user@localhost/team/demo",

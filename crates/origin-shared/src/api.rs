@@ -17,7 +17,7 @@ use crate::{
     TreeId,
 };
 
-/// A repository address, `namespace/repo`. Each part uses ASCII letters,
+/// A repository name, `repo` or `namespace/repo`. Each part uses ASCII letters,
 /// digits, `.`, `_` and `-` and must start with a character other than `.`.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(try_from = "String", into = "String")]
@@ -29,9 +29,21 @@ impl RepoName {
     ///
     /// # Errors
     ///
-    /// Fails unless both parts are present and valid.
-    pub fn new(name: impl Into<String>) -> Result<Self, InvalidRepoName> {
-        let name = name.into();
+    /// Fails if the name or its optional namespace is invalid.
+    pub fn new(name: impl AsRef<str>) -> Result<Self, InvalidRepoName> {
+        let name = name.as_ref();
+        match name.split_once('/') {
+            Some((namespace, repo)) => Self::from_parts(Some(namespace), repo),
+            None => Self::from_parts(None, name),
+        }
+    }
+
+    /// Builds a name from separate, decoded URL segments.
+    ///
+    /// # Errors
+    ///
+    /// Fails if either segment is invalid, including if it contains a slash.
+    pub fn from_parts(namespace: Option<&str>, repo: &str) -> Result<Self, InvalidRepoName> {
         let valid = |part: &str| {
             !part.is_empty()
                 && !part.starts_with('.')
@@ -39,10 +51,8 @@ impl RepoName {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
         };
-        if name
-            .split_once('/')
-            .is_some_and(|(namespace, repo)| valid(namespace) && valid(repo))
-        {
+        let name = namespace.map_or_else(|| repo.to_owned(), |ns| format!("{ns}/{repo}"));
+        if valid(repo) && namespace.is_none_or(valid) {
             Ok(Self(name))
         } else {
             Err(InvalidRepoName(name))
@@ -99,7 +109,7 @@ impl fmt::Debug for RepoName {
 /// A repository name that [`RepoName::new`] rejected.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "invalid repository name {0:?}, expected <namespace>/<repo> with ASCII letters, digits, dots, underscores or hyphens and no leading dot in either part"
+    "invalid repository name {0:?}, expected <repo> or <namespace>/<repo> with ASCII letters, digits, dots, underscores or hyphens and no leading dot in either part"
 )]
 pub struct InvalidRepoName(pub String);
 
@@ -580,14 +590,21 @@ mod tests {
 
     #[test]
     fn repo_names_are_validated() {
-        for valid in ["team/origin", "A.b/my-repo.v2", "a_b/-c"] {
+        for valid in [
+            "origin",
+            "my-repo.v2",
+            "team/origin",
+            "A.b/my-repo.v2",
+            "a_b/-c",
+        ] {
             assert!(RepoName::new(valid).is_ok(), "{valid:?}");
         }
         for invalid in [
             "",
-            "repo",
+            ".hidden",
             "/repo",
             "a/",
+            "a//b",
             ".hidden/b",
             "a/.hidden",
             "a/b/c",

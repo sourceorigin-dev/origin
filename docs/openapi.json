@@ -71,12 +71,11 @@
     "/api/v1/repos/{namespace}/{repo}/changes/inventory": {
       "post": {
         "summary": "Lists what the repository holds of some changes: their revisions,\nheads and statements, by id.",
-        "operationId": "inventory",
+        "operationId": "inventory_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -142,12 +141,11 @@
     "/api/v1/repos/{namespace}/{repo}/changes/{change}/revisions": {
       "get": {
         "summary": "Lists the revisions of a change, and its heads.",
-        "operationId": "revisions",
+        "operationId": "revisions_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -209,12 +207,11 @@
     "/api/v1/repos/{namespace}/{repo}/events": {
       "get": {
         "summary": "Reads the events after a cursor, waiting up to `wait` for some to arrive (a\nlong-poll). Pass the page's `next` as the next request's cursor. While too\nmany long-polls are waiting on the server, a request first waits for one of\nthem to end, and that time counts toward `wait`.",
-        "operationId": "events",
+        "operationId": "events_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -335,12 +332,11 @@
     "/api/v1/repos/{namespace}/{repo}/file": {
       "get": {
         "summary": "Reads a file of a snapshot, found the way `tree` finds a directory.",
-        "operationId": "file",
+        "operationId": "file_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -431,12 +427,11 @@
     "/api/v1/repos/{namespace}/{repo}/land": {
       "post": {
         "summary": "Submits a change, or a target's tip, to a target's landing queue, which this\nserver runs.",
-        "operationId": "land",
+        "operationId": "land_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -529,12 +524,11 @@
     "/api/v1/repos/{namespace}/{repo}/landings": {
       "get": {
         "summary": "Lists the landings waiting, and why.",
-        "operationId": "landings",
+        "operationId": "landings_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -590,12 +584,11 @@
     "/api/v1/repos/{namespace}/{repo}/log": {
       "get": {
         "summary": "Lists the acceptances of a target, oldest first.",
-        "operationId": "log",
+        "operationId": "log_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -682,12 +675,11 @@
     "/api/v1/repos/{namespace}/{repo}/promote": {
       "post": {
         "summary": "Promotes results to a record from the records on the same target with the\nsame input digest, as statements this server issues, and retries the\nlandings waiting for them.",
-        "operationId": "promote",
+        "operationId": "promote_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -763,12 +755,11 @@
     "/api/v1/repos/{namespace}/{repo}/records": {
       "put": {
         "summary": "Puts a batch of objects as a pack: snapshots, revisions and statements. Each\nmay only need objects that the batch or the repository has, of the right\nkinds. With `expect`, puts them only if the changes it names still have the\nheads it gives when the records are published.",
-        "operationId": "put_records",
+        "operationId": "put_records_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -871,12 +862,11 @@
     "/api/v1/repos/{namespace}/{repo}/records/fetch": {
       "post": {
         "summary": "Fetches records by id as a pack, each with the attachment it carries.",
-        "operationId": "fetch_records",
+        "operationId": "fetch_records_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -957,12 +947,11 @@
     "/api/v1/repos/{namespace}/{repo}/snapshots/fetch": {
       "post": {
         "summary": "Fetches the objects of a snapshot that the caller lacks, as a pack. This is\nthe only way trees and blobs leave a repository.",
-        "operationId": "fetch_snapshot",
+        "operationId": "fetch_snapshot_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -1033,12 +1022,11 @@
     "/api/v1/repos/{namespace}/{repo}/statements": {
       "get": {
         "summary": "Lists the statements about a record, in the order the repository\nreceived them.",
-        "operationId": "statements",
+        "operationId": "statements_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -1103,12 +1091,11 @@
     "/api/v1/repos/{namespace}/{repo}/targets": {
       "get": {
         "summary": "Lists the targets, with their tips, authorities and requirements.",
-        "operationId": "targets",
+        "operationId": "targets_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -1162,12 +1149,11 @@
       },
       "post": {
         "summary": "Creates a target at the tip of another, with this server as its authority.",
-        "operationId": "create_target",
+        "operationId": "create_target_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -1250,12 +1236,11 @@
     "/api/v1/repos/{namespace}/{repo}/tokens": {
       "post": {
         "summary": "Issues a token that acts for the caller, with a scope narrowing their\nrights. The server signs it, and verifies it later without storing it.",
-        "operationId": "issue_token",
+        "operationId": "issue_token_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -1328,12 +1313,11 @@
     "/api/v1/repos/{namespace}/{repo}/tree": {
       "get": {
         "summary": "Lists a directory of a snapshot: a target's tip, or a revision's or an\nacceptance's. Entries withheld from the caller keep their place.",
-        "operationId": "tree",
+        "operationId": "tree_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
@@ -1424,17 +1408,1284 @@
     "/api/v1/repos/{namespace}/{repo}/whoami": {
       "get": {
         "summary": "Tells the caller who they are and what they may do in the repository.",
-        "operationId": "whoami",
+        "operationId": "whoami_namespaced",
         "parameters": [
           {
             "name": "namespace",
             "in": "path",
-            "description": "The namespace",
             "required": true,
             "schema": {
               "type": "string"
             }
           },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rights"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/changes/inventory": {
+      "post": {
+        "summary": "Lists what the repository holds of some changes: their revisions,\nheads and statements, by id.",
+        "operationId": "inventory",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InventoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "An inventory for each change, in the order asked: empty for a change the repository never heard of",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Inventory"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/changes/{change}/revisions": {
+      "get": {
+        "summary": "Lists the revisions of a change, and its heads.",
+        "operationId": "revisions",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "change",
+            "in": "path",
+            "description": "The change's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The revisions, in the order the repository received them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Revisions"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository or the change does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/events": {
+      "get": {
+        "summary": "Reads the events after a cursor, waiting up to `wait` for some to arrive (a\nlong-poll). Pass the page's `next` as the next request's cursor. While too\nmany long-polls are waiting on the server, a request first waits for one of\nthem to end, and that time counts toward `wait`.",
+        "operationId": "events",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The cursor to read after: the `next` of the previous page. Defaults to\nthe end of the stream, so only new events are returned.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "generation",
+            "in": "query",
+            "description": "The generation of the op log the cursor belongs to, as its page gave it.\nA cursor from another generation, such as from before the repository was\nrestored, has expired.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "description": "How long to wait for events, such as `30s`. Without it, the server\nanswers at once, possibly with no events.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Roughly how many events to return. All the events of one op log entry are\nreturned together, so a page can exceed it.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only return events with these names or statement kinds, comma-separated,\nsuch as `check.requested,ci.*`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subject",
+            "in": "query",
+            "description": "Only return events whose subject starts with one of these,\ncomma-separated, such as a revision id prefix, `change:3fa2` or `main`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The events, oldest first, and the next cursor: empty if none came in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The server no longer keeps the events after the cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/file": {
+      "get": {
+        "summary": "Reads a file of a snapshot, found the way `tree` finds a directory.",
+        "operationId": "file",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "description": "The snapshot: a target, such as `main`, or `revision:<id>` or\n`acceptance:<id>`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The directory or file. Defaults to the root.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file's content",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path is a directory, or the record has no snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not read the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository, the target, the record or the path does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/land": {
+      "post": {
+        "summary": "Submits a change, or a target's tip, to a target's landing queue, which this\nserver runs.",
+        "operationId": "land",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LandRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How each landing went: landed, unchanged, or waiting for evidence or a conflict's resolution",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Landings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A target was proposed without a target to land on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository is read-only or the caller cannot land on the target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository, the change or a target does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The change diverged or was abandoned, or this server doesn't order the target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/landings": {
+      "get": {
+        "summary": "Lists the landings waiting, and why.",
+        "operationId": "landings",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The waiting landings, by target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Pending"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/log": {
+      "get": {
+        "summary": "Lists the acceptances of a target, oldest first.",
+        "operationId": "log",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "description": "The target.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "The position of the first acceptance to return. Defaults to 0, the\nfirst. A node whose chain starts later returns from where it starts.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most acceptances to return. Defaults to all.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The acceptances from `since` on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LogEntry"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository or the target does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/promote": {
+      "post": {
+        "summary": "Promotes results to a record from the records on the same target with the\nsame input digest, as statements this server issues, and retries the\nlandings waiting for them.",
+        "operationId": "promote",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The statements promoted: none if nothing matched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Annotation"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository is read-only or the caller isn't signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository or the record does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/records": {
+      "put": {
+        "summary": "Puts a batch of objects as a pack: snapshots, revisions and statements. Each\nmay only need objects that the batch or the repository has, of the right\nkinds. With `expect`, puts them only if the changes it names still have the\nheads it gives when the records are published.",
+        "operationId": "put_records",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expect",
+            "in": "query",
+            "description": "The heads of the changes as the caller saw them, comma-separated. Each is\n`<change>=<head>+<head>`, or `<change>=` for a change the repository\ndidn't have. The batch is refused if any change's heads differ now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The objects, as a pack",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "$ref": "#/components/schemas/Binary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The objects are durable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stored"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The pack is invalid, holds an acceptance, or needs objects the repository doesn't have, or has as another kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository is read-only or the caller cannot write these records",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A change of `expect` has other heads now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/records/fetch": {
+      "post": {
+        "summary": "Fetches records by id as a pack, each with the attachment it carries.",
+        "operationId": "fetch_records",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FetchRecords"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The records, in the order asked, each followed by its description or payload if the repository has it, as a pack: each object a 32-byte id, a little-endian u64 length and the object's encoding. At most 64 MiB, but for a record alone",
+            "headers": {
+              "origin-more": {
+                "schema": {
+                  "type": "boolean"
+                },
+                "description": "Present if the pack stopped short: ask again for the records after the last it holds"
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An object is a blob, a tree or an attachment, which only leave by walking a snapshot or with the record carrying them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository or a record does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/snapshots/fetch": {
+      "post": {
+        "summary": "Fetches the objects of a snapshot that the caller lacks, as a pack. This is\nthe only way trees and blobs leave a repository.",
+        "operationId": "fetch_snapshot",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FetchSnapshot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The trees and blobs, parents before children, as a pack, of at most 64 MiB, but for an object alone",
+            "headers": {
+              "origin-more": {
+                "schema": {
+                  "type": "boolean"
+                },
+                "description": "Present if the pack stopped short: ask again, skipping the objects it holds"
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository or the snapshot does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/statements": {
+      "get": {
+        "summary": "Lists the statements about a record, in the order the repository\nreceived them.",
+        "operationId": "statements",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subject",
+            "in": "query",
+            "description": "The record, such as `revision:<id>`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The statements",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Annotation"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/targets": {
+      "get": {
+        "summary": "Lists the targets, with their tips, authorities and requirements.",
+        "operationId": "targets",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The targets, by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TargetInfo"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Creates a target at the tip of another, with this server as its authority.",
+        "operationId": "create_target",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewTarget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The new target's first acceptance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Head"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository is read-only or the caller cannot create the target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository or the target to start from does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name is taken, or this server wouldn't order the target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/tokens": {
+      "post": {
+        "summary": "Issues a token that acts for the caller, with a scope narrowing their\nrights. The server signs it, and verifies it later without storing it.",
+        "operationId": "issue_token",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository whose policy the scope is checked against",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedToken"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository is read-only, node-signed tokens are disabled, the caller isn't signed in or the scope exceeds their rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/tree": {
+      "get": {
+        "summary": "Lists a directory of a snapshot: a target's tip, or a revision's or an\nacceptance's. Entries withheld from the caller keep their place.",
+        "operationId": "tree",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "description": "The snapshot: a target, such as `main`, or `revision:<id>` or\n`acceptance:<id>`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The directory or file. Defaults to the root.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The directory's entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Listing"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path is a file, or the record has no snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller reads nothing under the path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository, the target, the record or the path does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/whoami": {
+      "get": {
+        "summary": "Tells the caller who they are and what they may do in the repository.",
+        "operationId": "whoami",
+        "parameters": [
           {
             "name": "repo",
             "in": "path",
@@ -2488,7 +3739,7 @@
       },
       "RepoName": {
         "type": "string",
-        "description": "A repository address, `namespace/repo`. Each part uses ASCII letters,\ndigits, `.`, `_` and `-` and must start with a character other than `.`.",
+        "description": "A repository name, `repo` or `namespace/repo`. Each part uses ASCII letters,\ndigits, `.`, `_` and `-` and must start with a character other than `.`.",
         "example": "team/origin"
       },
       "RepoPath": {

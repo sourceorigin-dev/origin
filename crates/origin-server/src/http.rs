@@ -26,8 +26,9 @@ use origin_shared::event::Page;
 use origin_shared::landing::Pending;
 use origin_shared::pack::{Pack, PackError, Part};
 use serde::{Deserialize, Serialize};
-use utoipa::OpenApi;
-use utoipa_axum::router::OpenApiRouter;
+use utoipa::openapi::path::Parameter;
+use utoipa::{OpenApi, PartialSchema};
+use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouter};
 use utoipa_axum::routes;
 
 use crate::HostError;
@@ -57,26 +58,56 @@ impl Api {
     /// larger than that needs a request this large.
     const MAX_REQUEST: usize = 1 << 30;
 
+    /// Returns both address forms with the same handlers. Namespaced routes
+    /// append `_namespaced` to the original OpenAPI operation IDs.
+    fn repo_routes(
+        mut routes: UtoipaMethodRouter<Arc<Repositories>>,
+    ) -> UtoipaMethodRouter<Arc<Repositories>> {
+        let paths = &mut routes.1.paths;
+        for (path, mut item) in paths.clone() {
+            for op in [&mut item.get, &mut item.put, &mut item.post]
+                .into_iter()
+                .flatten()
+            {
+                let mut namespace = Parameter::new("namespace");
+                namespace.schema = Some(String::schema());
+                op.parameters
+                    .get_or_insert_default()
+                    .insert(0, namespace.into());
+                if let Some(id) = &mut op.operation_id {
+                    id.push_str("_namespaced");
+                }
+            }
+            paths.insert(path.replace("{repo}", "{namespace}/{repo}"), item);
+        }
+        routes
+    }
+
     fn documented() -> OpenApiRouter<Arc<Repositories>> {
-        OpenApiRouter::with_openapi(ApiDoc::openapi())
+        let mut router = OpenApiRouter::with_openapi(ApiDoc::openapi())
             .routes(routes!(list_repos))
-            .routes(routes!(fetch_records))
-            .routes(routes!(fetch_snapshot))
-            .routes(routes!(put_records))
-            .routes(routes!(inventory))
-            .routes(routes!(statements))
-            .routes(routes!(promote))
-            .routes(routes!(revisions))
-            .routes(routes!(targets, create_target))
-            .routes(routes!(log))
-            .routes(routes!(land))
-            .routes(routes!(landings))
-            .routes(routes!(events))
-            .routes(routes!(whoami))
-            .routes(routes!(issue_token))
-            .routes(routes!(tree))
-            .routes(routes!(file))
-            .routes(routes!(openapi_document))
+            .routes(routes!(openapi_document));
+        for routes in [
+            routes!(fetch_records),
+            routes!(fetch_snapshot),
+            routes!(put_records),
+            routes!(inventory),
+            routes!(statements),
+            routes!(promote),
+            routes!(revisions),
+            routes!(targets, create_target),
+            routes!(log),
+            routes!(land),
+            routes!(landings),
+            routes!(events),
+            routes!(whoami),
+            routes!(issue_token),
+            routes!(tree),
+            routes!(file),
+        ] {
+            router = router.routes(Self::repo_routes(routes));
+        }
+        router
     }
 
     /// Returns the router serving `repositories`.
@@ -214,13 +245,13 @@ impl FromRequestParts<Arc<Repositories>> for RepoRequest {
     ) -> Result<Self, HttpError> {
         #[derive(Deserialize)]
         struct Address {
-            namespace: String,
+            namespace: Option<String>,
             repo: String,
         }
 
         let Path(Address { namespace, repo }) =
             Path::from_request_parts(parts, repositories).await?;
-        let repo = RepoName::new(format!("{namespace}/{repo}"))
+        let repo = RepoName::from_parts(namespace.as_deref(), &repo)
             .map_err(|error| HttpError::Rejected(StatusCode::BAD_REQUEST, error.to_string()))?;
         let Authenticated(caller) = Authenticated::from_request_parts(parts, repositories).await?;
         Ok(Self {
@@ -422,9 +453,9 @@ impl IntoResponse for PackResponse {
 /// Fetches records by id as a pack, each with the attachment it carries.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{namespace}/{repo}/records/fetch",
+    path = "/api/v1/repos/{repo}/records/fetch",
     operation_id = "fetch_records",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
+    params(("repo" = String, Path, description = "The repository")),
     request_body = FetchRecords,
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
@@ -450,9 +481,9 @@ async fn fetch_records(
 /// the only way trees and blobs leave a repository.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{namespace}/{repo}/snapshots/fetch",
+    path = "/api/v1/repos/{repo}/snapshots/fetch",
     operation_id = "fetch_snapshot",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
+    params(("repo" = String, Path, description = "The repository")),
     request_body = FetchSnapshot,
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
@@ -479,9 +510,9 @@ async fn fetch_snapshot(
 /// heads it gives when the records are published.
 #[utoipa::path(
     put,
-    path = "/api/v1/repos/{namespace}/{repo}/records",
+    path = "/api/v1/repos/{repo}/records",
     operation_id = "put_records",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), PutQuery),
+    params(("repo" = String, Path, description = "The repository"), PutQuery),
     request_body(content = Binary, content_type = "application/octet-stream", description = "The objects, as a pack"),
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
@@ -509,9 +540,9 @@ async fn put_records(
 /// heads and statements, by id.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{namespace}/{repo}/changes/inventory",
+    path = "/api/v1/repos/{repo}/changes/inventory",
     operation_id = "inventory",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
+    params(("repo" = String, Path, description = "The repository")),
     request_body = InventoryRequest,
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
@@ -534,9 +565,9 @@ async fn inventory(
 /// received them.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{namespace}/{repo}/statements",
+    path = "/api/v1/repos/{repo}/statements",
     operation_id = "statements",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), StatementsQuery),
+    params(("repo" = String, Path, description = "The repository"), StatementsQuery),
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The statements", body = Vec<Annotation>),
@@ -559,9 +590,9 @@ async fn statements(
 /// landings waiting for them.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{namespace}/{repo}/promote",
+    path = "/api/v1/repos/{repo}/promote",
     operation_id = "promote",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
+    params(("repo" = String, Path, description = "The repository")),
     request_body = PromoteRequest,
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
@@ -589,10 +620,10 @@ struct ChangePath {
 /// Lists the revisions of a change, and its heads.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{namespace}/{repo}/changes/{change}/revisions",
+    path = "/api/v1/repos/{repo}/changes/{change}/revisions",
     operation_id = "revisions",
     params(
-        ("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"),
+        ("repo" = String, Path, description = "The repository"),
         ("change" = String, Path, description = "The change's id")
     ),
     responses(
@@ -615,9 +646,9 @@ async fn revisions(
 /// Lists the targets, with their tips, authorities and requirements.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{namespace}/{repo}/targets",
+    path = "/api/v1/repos/{repo}/targets",
     operation_id = "targets",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
+    params(("repo" = String, Path, description = "The repository")),
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The targets, by name", body = Vec<TargetInfo>),
@@ -633,9 +664,9 @@ async fn targets(repo: RepoRequest) -> Result<Json<Vec<TargetInfo>>, HttpError> 
 /// Creates a target at the tip of another, with this server as its authority.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{namespace}/{repo}/targets",
+    path = "/api/v1/repos/{repo}/targets",
     operation_id = "create_target",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
+    params(("repo" = String, Path, description = "The repository")),
     request_body = NewTarget,
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
@@ -659,9 +690,9 @@ async fn create_target(
 /// Lists the acceptances of a target, oldest first.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{namespace}/{repo}/log",
+    path = "/api/v1/repos/{repo}/log",
     operation_id = "log",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), LogQuery),
+    params(("repo" = String, Path, description = "The repository"), LogQuery),
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The acceptances from `since` on", body = Vec<LogEntry>),
@@ -683,9 +714,9 @@ async fn log(
 /// server runs.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{namespace}/{repo}/land",
+    path = "/api/v1/repos/{repo}/land",
     operation_id = "land",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
+    params(("repo" = String, Path, description = "The repository")),
     request_body = LandRequest,
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
@@ -710,9 +741,9 @@ async fn land(
 /// Lists the landings waiting, and why.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{namespace}/{repo}/landings",
+    path = "/api/v1/repos/{repo}/landings",
     operation_id = "landings",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
+    params(("repo" = String, Path, description = "The repository")),
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The waiting landings, by target", body = Vec<Pending>),
@@ -731,9 +762,9 @@ async fn landings(repo: RepoRequest) -> Result<Json<Vec<Pending>>, HttpError> {
 /// them to end, and that time counts toward `wait`.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{namespace}/{repo}/events",
+    path = "/api/v1/repos/{repo}/events",
     operation_id = "events",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), EventsQuery),
+    params(("repo" = String, Path, description = "The repository"), EventsQuery),
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The events, oldest first, and the next cursor: empty if none came in time", body = Page),
@@ -757,9 +788,9 @@ async fn events(
 /// Tells the caller who they are and what they may do in the repository.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{namespace}/{repo}/whoami",
+    path = "/api/v1/repos/{repo}/whoami",
     operation_id = "whoami",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository")),
+    params(("repo" = String, Path, description = "The repository")),
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The caller's rights", body = Rights),
@@ -786,9 +817,9 @@ async fn whoami(repo: RepoRequest) -> Result<Json<Rights>, HttpError> {
 /// rights. The server signs it, and verifies it later without storing it.
 #[utoipa::path(
     post,
-    path = "/api/v1/repos/{namespace}/{repo}/tokens",
+    path = "/api/v1/repos/{repo}/tokens",
     operation_id = "issue_token",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository whose policy the scope is checked against")),
+    params(("repo" = String, Path, description = "The repository whose policy the scope is checked against")),
     request_body = TokenRequest,
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
@@ -812,9 +843,9 @@ async fn issue_token(
 /// acceptance's. Entries withheld from the caller keep their place.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{namespace}/{repo}/tree",
+    path = "/api/v1/repos/{repo}/tree",
     operation_id = "tree",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), BrowseQuery),
+    params(("repo" = String, Path, description = "The repository"), BrowseQuery),
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The directory's entries", body = Listing),
@@ -837,9 +868,9 @@ async fn tree(
 /// Reads a file of a snapshot, found the way `tree` finds a directory.
 #[utoipa::path(
     get,
-    path = "/api/v1/repos/{namespace}/{repo}/file",
+    path = "/api/v1/repos/{repo}/file",
     operation_id = "file",
-    params(("namespace" = String, Path, description = "The namespace"), ("repo" = String, Path, description = "The repository"), BrowseQuery),
+    params(("repo" = String, Path, description = "The repository"), BrowseQuery),
     responses(
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The file's content", content_type = "application/octet-stream", body = Binary),

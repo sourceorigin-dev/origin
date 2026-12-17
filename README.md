@@ -289,14 +289,20 @@ key = "node.key"         # its secret key, created if missing
 "user:alice" = "a long random secret"
 ```
 
+Repository names can be bare (`demo`) or namespaced (`team/demo`). Each
+part accepts ASCII letters, digits, dots, underscores and hyphens and
+cannot start with a dot. The two names are distinct catalog entries.
+
 Clone the configured repository with `origin clone http://127.0.0.1:7878/team/demo`.
-The default directory is `demo`. A server name has exactly two parts,
-`<namespace>/<repo>`. Each accepts ASCII letters, digits, dots, underscores
-and hyphens. Neither may start with a dot. The last two URL segments
-name the repository. Any path before them belongs to the server URL.
-To move from a single name, change the key in `[repos]` and run
-`origin remote <new-url>` in each clone. The directory on the server
-can stay where it is.
+For a bare name, use `demo = "repos/demo"` in `[repos]` and clone
+`http://127.0.0.1:7878/demo`. Both default to a directory named `demo`.
+
+With a proxy prefix, the last two URL segments normally name the repository.
+Use `https://host/proxy/team/demo` for `team/demo` and
+`https://host/proxy//demo` for bare `demo` on the same server.
+The extra slash marks the end of the server prefix in the remote URL.
+For an existing bare clone behind that prefix, run
+`origin remote https://host/proxy//demo` before syncing.
 
 To check the store on every start, use
 `"team/demo" = { path = "repos/demo", genesis = "<id>" }` in `[repos]`.
@@ -321,7 +327,7 @@ revisions, targets and their logs, lists the directories and reads the
 files of a target's tip or any revision, without its history, issues
 scoped tokens, lands changes and targets, and streams
 events by long-poll: `GET
-/api/v1/repos/<namespace>/<repo>/events?cursor=<n>&wait=30s` answers as soon as there
+/api/v1/repos/<name>/events?cursor=<n>&wait=30s` answers as soon as there
 are events after the cursor, with a JSON batch, the next cursor, and the
 generation of the op log it's of: pass it back as `generation`, and a
 cursor of another log, such as from before the repository was restored,

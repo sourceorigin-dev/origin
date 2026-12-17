@@ -238,7 +238,9 @@ pub struct Repo {
 
 impl Repo {
     /// Splits a repository URL into its server URL and repository name.
-    /// The server URL keeps any explicit port and path prefix and omits trailing slashes.
+    /// A single path segment is a bare name. Otherwise the final two segments
+    /// are the name, unless `//` separates a server prefix from a bare name.
+    /// The server URL keeps any explicit port and prefix and omits trailing slashes.
     ///
     /// # Errors
     ///
@@ -246,13 +248,24 @@ impl Repo {
     pub fn split_url(url: &str) -> Result<(&str, RepoName), Error> {
         Client::server_url(url)?;
         let url = url.trim_end_matches('/');
-        let (base, _) = url
+        let (parent, repo) = url
             .rsplit_once('/')
-            .and_then(|(parent, _)| parent.rsplit_once('/'))
+            .filter(|(parent, _)| parent.contains("://"))
+            .ok_or(Error::InvalidUrl("missing repository name"))?;
+        let Some((base, namespace)) = parent
+            .rsplit_once('/')
             .filter(|(base, _)| base.contains("://"))
-            .ok_or(Error::InvalidUrl("expected /<namespace>/<repo>"))?;
-        let repo = RepoName::new(&url[base.len() + 1..])?;
-        Ok((base.trim_end_matches('/'), repo))
+        else {
+            return Ok((parent, RepoName::from_parts(None, repo)?));
+        };
+        if base.ends_with('/') {
+            return Err(Error::InvalidUrl("empty path segment in server prefix"));
+        }
+        let prefixed = base
+            .split_once("://")
+            .is_some_and(|(_, server)| server.contains('/'));
+        let namespace = (!prefixed || !namespace.is_empty()).then_some(namespace);
+        Ok((base, RepoName::from_parts(namespace, repo)?))
     }
 
     /// The repository's name.

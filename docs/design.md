@@ -524,9 +524,10 @@ tracing subscriber. The stock CLI supplies a static TOML catalog, a node
 key and static bearer tokens. It opens and verifies each store, retries
 waiting landings and starts background compaction.
 
-The SDK appends `/api/v1/repos/<namespace>/<repo>/<operation>` to the server
-base. Both name components follow the rules in [the server
-configuration](https://github.com/sourceorigin-dev/origin/blob/main/README.md#serving).
+The SDK appends `/api/v1/repos/<name>/<operation>` to the server base.
+The name can be bare (`demo`) or namespaced (`team/demo`). Both routes
+use the same handler. The catalog looks up the full name, so neither
+form falls back to the other. See [the server configuration](https://github.com/sourceorigin-dev/origin/blob/main/README.md#serving).
 `GET /api/v1/repos` lists the repositories the caller can read.
 
 For a changing catalog, resolve the name on each request. Both catalog
@@ -686,7 +687,7 @@ Events are delivered at least once, and consumers deduplicate by record id.
   unless given `--local`.
 - **In server mode,** the server dispatches each event to the users
   subscribed to it, filtered by what each user may read. Subscribers
-  long-poll: `GET /api/v1/repos/<namespace>/<repo>/events?cursor=...&wait=30s` answers
+  long-poll: `GET /api/v1/repos/<name>/events?cursor=...&wait=30s` answers
   as soon as there are events after the cursor, with a JSON batch and the
   next cursor.
   - Without a cursor, only new events come. `wait` is capped at 60 s.
@@ -996,12 +997,21 @@ keys, come later.
 
 ## Remote transport
 
-`origin clone https://origin.example.com/proxy/team/demo` uses the SDK at
-`https://origin.example.com/proxy`. The last two segments name the repository,
-so requests go to `/proxy/api/v1/repos/team/demo/...`. A proxy serving that
-prefix strips `/proxy` before forwarding to Origin. The token lookup uses the full
-server URL, including the scheme and prefix. Local paths use the service
-in-process without a token.
+A remote URL with one path segment names a bare repository. With two
+or more segments, the last two name the repository and the rest belong
+to the server base. A double slash after a proxy prefix separates that
+prefix from a bare name. These examples use `https://origin.example.com`.
+
+| Remote path | Request for targets |
+| --- | --- |
+| `/demo` | `/api/v1/repos/demo/targets` |
+| `/team/demo` | `/api/v1/repos/team/demo/targets` |
+| `/proxy//demo` | `/proxy/api/v1/repos/demo/targets` |
+| `/proxy/team/demo` | `/proxy/api/v1/repos/team/demo/targets` |
+
+A proxy serving that prefix strips `/proxy` before forwarding to Origin.
+The token lookup uses the full server URL, including the scheme and prefix.
+Local paths use the service in-process without a token.
 
 The SDK uses rustls and the platform's trust store for HTTPS. It prefers
 the hybrid X25519MLKEM768 key exchange when the peer supports it. A TLS
@@ -1280,9 +1290,10 @@ Each clone and fetch saves the user's rights on the remote in the repository's
 are and their token's scope. So users, or tokens of one user, whose
 workspaces share the repository never check their work against each other's
 rights, and a new token with the same scope keeps what the old one knew.
-For a saved single-name address, offline reads still check the token
-configured for the old server prefix. New token keys include the server
-base. Pushes and event cursors use only the current address format.
+For a clone saved before namespaces were supported, offline reads still
+check the token configured for the old server prefix. New token keys
+include the server base. Pushes and event cursors use only the current
+address format.
 Until a user syncs, they get the rights of whoever cloned the repository.
 - The paths a user may not read are withheld: their content never reaches the
   repository, they are never in the working copy, and snapshots keep them as

@@ -43,7 +43,9 @@ enum Command {
     /// target, and the target's tip, then starts a new change on that tip.
     /// Other snapshots are fetched when something reads them.
     Clone {
-        /// An HTTPS or HTTP URL ending in `/<namespace>/<repo>`, or a local path.
+        /// A local path or an HTTP or HTTPS URL ending in `/<repo>` or
+        /// `/<namespace>/<repo>`. For a bare name behind a proxy prefix,
+        /// use `/<prefix>//<repo>`.
         url: String,
         /// Where to create the clone: by default, a directory named after the
         /// repository.
@@ -236,7 +238,9 @@ enum WorkspaceCommand {
     Undo,
     /// Show the remote, or set it.
     Remote {
-        /// An HTTPS or HTTP URL ending in `/<namespace>/<repo>`, or a local path.
+        /// A local path or an HTTP or HTTPS URL ending in `/<repo>` or
+        /// `/<namespace>/<repo>`. For a bare name behind a proxy prefix,
+        /// use `/<prefix>//<repo>`.
         url: Option<String>,
     },
     /// Fetch the remote's new acceptances on the followed targets, and the
