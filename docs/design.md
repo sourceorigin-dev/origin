@@ -1376,7 +1376,10 @@ Checkouts are crash-safe:
   move is refused and undone. A file counts as edited if it was created
   where the checkout writes one, or if it is removed or replaced and its
   metadata changed (unless its content didn't). The checkout also stops at a
-  directory, where it writes a file, that holds untracked files.
+  directory, where it writes a file, that holds untracked files. On a
+  case-insensitive volume, a file the move removes doesn't block one it adds
+  under another spelling, so `README` can become `readme`. A directory
+  changes spelling only if the move empties and removes it.
 - Checkout never writes or removes a file below a symlink in the working
   copy, and never writes a symlink where the file system finds a regular
   file or directory the checkout needs, such as `A` beside `a` or `a/file`

@@ -328,12 +328,13 @@ fn checkouts_stop_at_a_file_edited_while_they_run() {
         .expect("`diff(new, old)` succeeds");
     let worktree = fixture.worktree();
 
+    let removed = Removed::new(worktree.root, &back);
     let seen: Vec<_> = back
         .iter()
         .map(|change| {
             worktree
-                .check_unchanged(change, &cache)
-                .expect("`check_unchanged(change, &cache)` succeeds")
+                .check_unchanged(change, &cache, &removed)
+                .expect("`check_unchanged(change, &cache, &removed)` succeeds")
         })
         .collect();
     fixture.write("file", "edited meanwhile");
@@ -439,6 +440,33 @@ fn checkouts_distinguish_symlink_replacements_from_name_collisions() {
             assert!(!outside.path().join("sub").exists());
         }
     }
+}
+
+#[test]
+fn restore_finishes_a_move_that_recased_and_changed_a_file() {
+    let fixture = Fixture::new();
+    fixture.write("README", "v1");
+    fixture.write("other", "v1");
+    let (upper, _) = fixture.snapshot(&StatCache::default());
+    fs::remove_file(fixture.dir.path().join("README")).expect("README is removed");
+    fixture.write("readme", "v2");
+    fixture.write("other", "v2");
+    let (lower, _) = fixture.snapshot(&StatCache::default());
+    fixture.write("other", "v1");
+    let changes = fixture
+        .store
+        .diff(upper, lower)
+        .expect("`diff(upper, lower)` succeeds");
+
+    fixture
+        .worktree()
+        .restore(&changes)
+        .expect("`restore(&changes)` succeeds");
+    let read = |path: &str| {
+        fs::read_to_string(fixture.dir.path().join(path)).expect("`fs::read_to_string()` succeeds")
+    };
+    assert_eq!(read("readme"), "v2");
+    assert_eq!(read("other"), "v2");
 }
 
 #[test]

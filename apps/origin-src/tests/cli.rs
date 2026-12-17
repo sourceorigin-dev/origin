@@ -191,6 +191,38 @@ fn a_refused_checkout_keeps_an_ignored_file_identical_to_the_destination() {
 }
 
 #[test]
+fn edit_switches_between_names_that_differ_only_in_case() {
+    let repo = Repo::new();
+    repo.write("README", "readme\n");
+    repo.write("Src/main", "code\n");
+    repo.ok(&["describe", "Upper"]);
+    let upper = repo.change();
+    repo.ok(&["new"]);
+    for (from, to) in [("README", "readme"), ("Src", "src")] {
+        fs::rename(repo.path(from), repo.path("renaming")).expect("the entry is renamed");
+        fs::rename(repo.path("renaming"), repo.path(to)).expect("the entry is renamed");
+    }
+    repo.ok(&["describe", "Lower"]);
+    let lower = repo.change();
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(repo.path(""))
+            .expect("the working copy is listed")
+            .map(|entry| entry.expect("an entry is listed").file_name())
+            .filter(|name| name != ".origin")
+            .collect();
+        names.sort_unstable();
+        names
+    };
+
+    repo.ok(&["edit", &upper]);
+    assert_eq!(names(), ["README", "Src"]);
+    assert_eq!(repo.read("Src/main"), "code\n");
+    repo.ok(&["edit", &lower]);
+    assert_eq!(names(), ["readme", "src"]);
+    assert_eq!(repo.read("readme"), "readme\n");
+}
+
+#[test]
 fn a_directory_holding_untracked_files_refuses_to_become_a_file() {
     let repo = Repo::new();
     repo.write("a", "a file\n");
