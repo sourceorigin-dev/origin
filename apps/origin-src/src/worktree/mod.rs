@@ -617,9 +617,10 @@ impl<'a, P: Platform> Worktree<'a, P> {
     ///
     /// # Errors
     ///
-    /// Fails with [`SnapshotError::LinkParent`] if a symlink is in the way, with
-    /// [`SnapshotError::Edited`] if a file was edited, or if a file cannot be
-    /// read from the store, removed, written or synced.
+    /// Fails with [`SnapshotError::LinkParent`] or
+    /// [`SnapshotError::LinkCollision`] if a symlink takes a directory's or
+    /// file's place, with [`SnapshotError::Edited`] if a file was edited, or
+    /// if a file cannot be read from the store, removed, written or synced.
     pub fn checkout(
         &self,
         changes: &[FileChange],
@@ -721,7 +722,6 @@ impl<'a, P: Platform> Worktree<'a, P> {
                 source,
             })?;
         }
-        self.check_links(&links, &dirs)?;
         let originals = Originals::new(sources, writes.iter().map(|write| &write.entry));
         let half = if writes.len() >= Self::EARLY_SYNC {
             writes.len() / 2
@@ -748,30 +748,39 @@ impl<'a, P: Platform> Worktree<'a, P> {
             synced.transpose().map_err(StoreError::from)?;
             Ok::<_, SnapshotError>(())
         })?;
+        self.check_links(&links, &dirs, &writes)?;
         self.write_files(&links, &originals)?;
         self.sync(changes, &writes)
     }
 
-    /// Rejects a symlink in `links` that would replace a directory in `dirs`
-    /// or one of its ancestors, even under a different spelling of the same
-    /// name. Fails if a path cannot be inspected.
-    fn check_links(&self, links: &[Write], dirs: &[&Path]) -> Result<(), SnapshotError> {
+    /// Rejects a symlink in `links` that would take the place of a directory in
+    /// `dirs`, one of their ancestors or a file in `writes`, under another
+    /// spelling of its name. Fails if a path cannot be inspected.
+    fn check_links(
+        &self,
+        links: &[Write],
+        dirs: &[&Path],
+        writes: &[Write],
+    ) -> Result<(), SnapshotError> {
         let mut replaced = HashMap::new();
         for link in links {
             if let Some(meta) = Seen::metadata(&link.path)?
-                && meta.is_dir()
+                && !meta.is_symlink()
             {
                 replaced.insert((meta.dev(), meta.ino()), &link.path);
             }
         }
         if !replaced.is_empty() {
-            for dir in dirs {
-                for path in dir.ancestors().take_while(|path| *path != self.root) {
-                    if let Some(meta) = Seen::metadata(path)?
-                        && let Some(&link) = replaced.get(&(meta.dev(), meta.ino()))
-                    {
-                        return Err(SnapshotError::LinkParent(link.clone()));
-                    }
+            let mut listed = HashSet::new();
+            let ancestors = dirs
+                .iter()
+                .flat_map(|dir| dir.ancestors().take_while(|path| *path != self.root))
+                .filter(|path| listed.insert(*path));
+            for path in ancestors.chain(writes.iter().map(|write| write.path.as_path())) {
+                if let Some(meta) = Seen::metadata(path)?
+                    && let Some(&link) = replaced.get(&(meta.dev(), meta.ino()))
+                {
+                    return Err(SnapshotError::LinkCollision(link.clone()));
                 }
             }
         }
@@ -1136,10 +1145,17 @@ pub enum SnapshotError {
         /// Why its name can't appear in a tree.
         source: InvalidName,
     },
-    /// A checkout needs a directory where a symlink is, or where the file
-    /// system would put one of the tree's symlinks.
-    #[error("checkout needs a directory at {}, which conflicts with a symlink", .0.display())]
+    /// A checkout needs a directory where a symlink is.
+    #[error("checkout needs a directory where {} is a symlink", .0.display())]
     LinkParent(PathBuf),
+    /// A checkout would write a symlink whose name the file system takes for
+    /// that of another file or directory it writes.
+    #[error(
+        "the symlink {} would take the place of another file or directory of the \
+         checkout, which the file system gives the same name",
+        .0.display()
+    )]
+    LinkCollision(PathBuf),
     /// A checkout found a file edited since the snapshot it starts from, and
     /// changed nothing.
     #[error(

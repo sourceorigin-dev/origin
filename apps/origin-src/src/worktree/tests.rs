@@ -413,25 +413,31 @@ fn checkouts_distinguish_symlink_replacements_from_name_collisions() {
     worktree.restore(&restore).expect("restore the directory");
     assert!(fixture.dir.path().join("a/sub/file").is_file());
 
-    let mut changes = fixture.store.diff(empty, link).expect("diff the link");
-    changes.extend(fixture.store.diff(empty, tree).expect("diff the file"));
-    for name in ["A", "a"] {
-        changes[0].path = RepoPath::new(name).expect("a valid link name");
-        let destination = tempfile::tempdir().expect("a working copy");
-        let root = destination.path();
-        fs::create_dir(root.join("a")).expect("create the parent");
-        let collision = root.join(name).exists();
-        fs::remove_dir(root.join("a")).expect("remove the probe");
-        let result = Worktree::new(root, &fixture.store).checkout(&changes, &[], None);
-        if collision {
-            assert!(matches!(result, Err(SnapshotError::LinkParent(_))));
-            assert!(!root.join("a/sub/file").exists());
-        } else {
-            result.expect("distinct names can coexist");
-            assert!(root.join(name).is_symlink());
-            assert!(root.join("a/sub/file").is_file());
+    fs::remove_dir_all(fixture.dir.path().join("a")).expect("remove the directory");
+    fixture.write("a", "tracked");
+    let (file, _) = fixture.snapshot(&StatCache::default());
+
+    for (target, written) in [(tree, "a/sub/file"), (file, "a")] {
+        let mut changes = fixture.store.diff(empty, link).expect("diff the link");
+        changes.extend(fixture.store.diff(empty, target).expect("diff the file"));
+        for name in ["A", "a"] {
+            changes[0].path = RepoPath::new(name).expect("a valid link name");
+            let destination = tempfile::tempdir().expect("a working copy");
+            let root = destination.path();
+            fs::create_dir(root.join("a")).expect("create the probe");
+            let collision = root.join(name).exists();
+            fs::remove_dir(root.join("a")).expect("remove the probe");
+            let result = Worktree::new(root, &fixture.store).checkout(&changes, &[], None);
+            if collision {
+                assert!(matches!(result, Err(SnapshotError::LinkCollision(_))));
+                assert!(!root.join(name).is_symlink());
+            } else {
+                result.expect("distinct names can coexist");
+                assert!(root.join(name).is_symlink());
+                assert!(root.join(written).is_file());
+            }
+            assert!(!outside.path().join("sub").exists());
         }
-        assert!(!outside.path().join("sub").exists());
     }
 }
 

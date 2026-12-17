@@ -1362,12 +1362,13 @@ Checkouts are crash-safe:
   metadata changed (unless its content didn't). The checkout also stops at a
   directory, where it writes a file, that holds untracked files.
 - Checkout never writes or removes a file below a symlink in the working
-  copy, and never writes a symlink where the file system finds a directory
-  the checkout needs, such as `A` beside `a/file` on a case-insensitive
-  volume. It writes symlinks after every other file. A tracked symlink can
-  still become a directory, since checkout removes the link first. Checkout
-  checks each directory once, so it misses one that another process swaps
-  for a symlink while it runs.
+  copy, and never writes a symlink where the file system finds a regular
+  file or directory the checkout needs, such as `A` beside `a` or `a/file`
+  on a case-insensitive volume. It writes symlinks after every other file,
+  and checks them just before. A tracked symlink can still become a
+  directory, since checkout removes the link first. Checkout checks each
+  directory once, so it misses one that another process swaps for a symlink
+  while it runs.
 - After a crash, the next command finishes the move or takes it back. It only
   touches files that still match one side, so unrecorded edits survive.
 
