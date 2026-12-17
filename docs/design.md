@@ -573,7 +573,9 @@ token with `AuthError::Invalid` (401) and report a temporary provider
 failure with `AuthError::Unavailable` (503). With
 `Credentials::external`, the host checks every bearer token, including
 those starting with `origin1.`, and the server cannot issue tokens.
-Requests without credentials are anonymous.
+With `Credentials::new`, supply the public key for the node serving the
+repositories. If it differs from a repository's token signing key, token
+issuance returns HTTP 503. Requests without credentials are anonymous.
 The HTTP handlers and in-process remotes both call the same
 `origin-core` service, which checks permissions and runs the queue.
 

@@ -293,8 +293,15 @@ impl RepoRequest {
             if !matches!(access, Access::Read) && entry.state == RepoState::ReadOnly {
                 return Err(HttpError::Forbidden("repository is read-only"));
             }
-            if matches!(access, Access::IssueToken) && !repositories.credentials.issues_tokens() {
-                return Err(HttpError::Forbidden("node-signed tokens are disabled"));
+            if matches!(access, Access::IssueToken) {
+                let Some(key) = repositories.credentials.verification_key() else {
+                    return Err(HttpError::Forbidden("node-signed tokens are disabled"));
+                };
+                if entry.service.token_public_key()? != key {
+                    return Err(HttpError::Unavailable(HostError::new(
+                        "token signing and verification keys differ",
+                    )));
+                }
             }
             call(&entry, &caller).map_err(Into::into)
         })

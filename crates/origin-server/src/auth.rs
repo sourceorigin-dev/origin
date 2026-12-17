@@ -91,8 +91,8 @@ impl Credentials {
         }
     }
 
-    pub(crate) fn issues_tokens(&self) -> bool {
-        self.key.is_some()
+    pub(crate) fn verification_key(&self) -> Option<NodePublicKey> {
+        self.key
     }
 
     /// Returns the caller an `Authorization` header's value stands for, or an

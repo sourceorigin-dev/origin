@@ -28,9 +28,9 @@ use origin_shared::landing::{Blocked, Pending, Proposal};
 use origin_shared::object::DecodeError;
 use origin_shared::pack::{Pack, Packer, Part};
 use origin_shared::{
-    AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, NodeKey, Object, ObjectId, ObjectKind,
-    Principal, PrincipalName, RecordId, RepoPath, Statement, StatementId, TargetName, TreeEntry,
-    TreeId,
+    AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, NodeKey, NodePublicKey, Object,
+    ObjectId, ObjectKind, Principal, PrincipalName, RecordId, RepoPath, Statement, StatementId,
+    TargetName, TreeEntry, TreeId,
 };
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
@@ -321,6 +321,15 @@ impl OriginService {
     /// Fails if the policy cannot be read.
     pub fn whoami(&self, caller: &Caller) -> Result<Rights, ServiceError> {
         self.rights(caller)
+    }
+
+    /// Returns the public key for tokens this service signs.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the node key cannot be loaded or generated.
+    pub fn token_public_key(&self) -> Result<NodePublicKey, ServiceError> {
+        Ok(self.node.key()?.public())
     }
 
     /// Issues a token acting for the caller, with the request's scope, which their
