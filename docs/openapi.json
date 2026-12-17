@@ -115,6 +115,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository does not exist",
             "content": {
@@ -181,6 +191,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository or the change does not exist",
             "content": {
@@ -206,7 +226,7 @@
     },
     "/api/v1/repos/{namespace}/{repo}/events": {
       "get": {
-        "summary": "Reads the events after a cursor, waiting up to `wait` for some to arrive (a\nlong-poll). Pass the page's `next` as the next request's cursor. While too\nmany long-polls are waiting on the server, a request first waits for one of\nthem to end, and that time counts toward `wait`.",
+        "summary": "Reads the events after a cursor, waiting up to `wait` for some to arrive (a\nlong-poll). Pass the page's `next` as the next request's cursor. While too\nmany long-polls are waiting on the server, a request first waits for one of\nthem to end. Time waiting for a poll slot counts toward `wait`.\nAuthentication and catalog lookup take additional time.",
         "operationId": "events_namespaced",
         "parameters": [
           {
@@ -292,6 +312,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Page"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -391,6 +421,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "403": {
             "description": "The caller may not read the file",
             "content": {
@@ -478,6 +518,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "403": {
             "description": "The repository is read-only or the caller cannot land on the target",
             "content": {
@@ -554,6 +604,16 @@
                   "items": {
                     "$ref": "#/components/schemas/Pending"
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -649,6 +709,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository or the target does not exist",
             "content": {
@@ -715,6 +785,16 @@
                   "items": {
                     "$ref": "#/components/schemas/Annotation"
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -808,6 +888,16 @@
           },
           "400": {
             "description": "The pack is invalid, holds an acceptance, or needs objects the repository doesn't have, or has as another kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
             "content": {
               "application/json": {
                 "schema": {
@@ -921,6 +1011,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository or a record does not exist",
             "content": {
@@ -996,6 +1096,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository or the snapshot does not exist",
             "content": {
@@ -1065,6 +1175,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository does not exist",
             "content": {
@@ -1121,6 +1241,16 @@
                   "items": {
                     "$ref": "#/components/schemas/TargetInfo"
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1186,6 +1316,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Head"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1277,6 +1417,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "403": {
             "description": "The repository is read-only, node-signed tokens are disabled, the caller isn't signed in or the scope exceeds their rights",
             "content": {
@@ -1364,6 +1514,16 @@
           },
           "400": {
             "description": "The path is a file, or the record has no snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
             "content": {
               "application/json": {
                 "schema": {
@@ -1511,6 +1671,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository does not exist",
             "content": {
@@ -1569,6 +1739,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository or the change does not exist",
             "content": {
@@ -1594,7 +1774,7 @@
     },
     "/api/v1/repos/{repo}/events": {
       "get": {
-        "summary": "Reads the events after a cursor, waiting up to `wait` for some to arrive (a\nlong-poll). Pass the page's `next` as the next request's cursor. While too\nmany long-polls are waiting on the server, a request first waits for one of\nthem to end, and that time counts toward `wait`.",
+        "summary": "Reads the events after a cursor, waiting up to `wait` for some to arrive (a\nlong-poll). Pass the page's `next` as the next request's cursor. While too\nmany long-polls are waiting on the server, a request first waits for one of\nthem to end. Time waiting for a poll slot counts toward `wait`.\nAuthentication and catalog lookup take additional time.",
         "operationId": "events",
         "parameters": [
           {
@@ -1672,6 +1852,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Page"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1763,6 +1953,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "403": {
             "description": "The caller may not read the file",
             "content": {
@@ -1842,6 +2042,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "403": {
             "description": "The repository is read-only or the caller cannot land on the target",
             "content": {
@@ -1910,6 +2120,16 @@
                   "items": {
                     "$ref": "#/components/schemas/Pending"
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1997,6 +2217,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository or the target does not exist",
             "content": {
@@ -2055,6 +2285,16 @@
                   "items": {
                     "$ref": "#/components/schemas/Annotation"
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -2140,6 +2380,16 @@
           },
           "400": {
             "description": "The pack is invalid, holds an acceptance, or needs objects the repository doesn't have, or has as another kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
             "content": {
               "application/json": {
                 "schema": {
@@ -2245,6 +2495,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository or a record does not exist",
             "content": {
@@ -2312,6 +2572,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository or the snapshot does not exist",
             "content": {
@@ -2373,6 +2643,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "The repository does not exist",
             "content": {
@@ -2421,6 +2701,16 @@
                   "items": {
                     "$ref": "#/components/schemas/TargetInfo"
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -2478,6 +2768,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Head"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -2561,6 +2861,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "403": {
             "description": "The repository is read-only, node-signed tokens are disabled, the caller isn't signed in or the scope exceeds their rights",
             "content": {
@@ -2640,6 +2950,16 @@
           },
           "400": {
             "description": "The path is a file, or the record has no snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
             "content": {
               "application/json": {
                 "schema": {

@@ -698,6 +698,8 @@ Events are delivered at least once, and consumers deduplicate by record id.
   as soon as there are events after the cursor, with a JSON batch and the
   next cursor.
   - Without a cursor, only new events come. `wait` is capped at 60 s.
+    It covers waiting for a poll slot and for events. Allow additional time
+    for authentication and catalog lookup.
   - A cursor the log no longer holds gets 410, and the client starts over.
   - So does a cursor from another op log (it carries a random generation),
     for example after the remote was replaced.

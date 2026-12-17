@@ -300,7 +300,8 @@ For a bare name, use `demo = "repos/demo"` in `[repos]` and clone
 With a proxy prefix, the last two URL segments normally name the repository.
 Use `https://host/proxy/team/demo` for `team/demo` and
 `https://host/proxy//demo` for bare `demo` on the same server.
-The extra slash marks the end of the server prefix in the remote URL.
+[Configure the proxy](docs/design.md#remote-transport) to strip `/proxy`
+before forwarding requests to Origin.
 For an existing bare clone behind that prefix, run
 `origin remote https://host/proxy//demo` before syncing.
 

@@ -398,9 +398,9 @@ impl utoipa::ToSchema for Binary {}
     path = "/api/v1/repos",
     operation_id = "list_repos",
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
-        (status = 200, description = "The repositories, by name", body = Vec<RepoSummary>),
-        (status = 401, description = "The token is invalid or expired", body = ApiError)
+        (status = 200, description = "The repositories, by name", body = Vec<RepoSummary>)
     )
 )]
 async fn list_repos(
@@ -468,6 +468,7 @@ impl IntoResponse for PackResponse {
     params(("repo" = String, Path, description = "The repository")),
     request_body = FetchRecords,
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The records, in the order asked, each followed by its description or payload if the repository has it, as a pack: each object a 32-byte id, a little-endian u64 length and the object's encoding. At most 64 MiB, but for a record alone", content_type = "application/octet-stream", body = Binary, headers(("origin-more" = bool, description = "Present if the pack stopped short: ask again for the records after the last it holds"))),
         (status = 400, description = "An object is a blob, a tree or an attachment, which only leave by walking a snapshot or with the record carrying them", body = ApiError),
@@ -496,6 +497,7 @@ async fn fetch_records(
     params(("repo" = String, Path, description = "The repository")),
     request_body = FetchSnapshot,
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The trees and blobs, parents before children, as a pack, of at most 64 MiB, but for an object alone", content_type = "application/octet-stream", body = Binary, headers(("origin-more" = bool, description = "Present if the pack stopped short: ask again, skipping the objects it holds"))),
         (status = 404, description = "The repository or the snapshot does not exist", body = ApiError)
@@ -525,6 +527,7 @@ async fn fetch_snapshot(
     params(("repo" = String, Path, description = "The repository"), PutQuery),
     request_body(content = Binary, content_type = "application/octet-stream", description = "The objects, as a pack"),
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The objects are durable", body = Stored),
         (status = 400, description = "The pack is invalid, holds an acceptance, or needs objects the repository doesn't have, or has as another kind", body = ApiError),
@@ -555,6 +558,7 @@ async fn put_records(
     params(("repo" = String, Path, description = "The repository")),
     request_body = InventoryRequest,
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "An inventory for each change, in the order asked: empty for a change the repository never heard of", body = Vec<Inventory>),
         (status = 404, description = "The repository does not exist", body = ApiError)
@@ -579,6 +583,7 @@ async fn inventory(
     operation_id = "statements",
     params(("repo" = String, Path, description = "The repository"), StatementsQuery),
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The statements", body = Vec<Annotation>),
         (status = 404, description = "The repository does not exist", body = ApiError)
@@ -605,6 +610,7 @@ async fn statements(
     params(("repo" = String, Path, description = "The repository")),
     request_body = PromoteRequest,
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The statements promoted: none if nothing matched", body = Vec<Annotation>),
         (status = 403, description = "The repository is read-only or the caller isn't signed in", body = ApiError),
@@ -637,6 +643,7 @@ struct ChangePath {
         ("change" = String, Path, description = "The change's id")
     ),
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The revisions, in the order the repository received them", body = Revisions),
         (status = 404, description = "The repository or the change does not exist", body = ApiError)
@@ -660,6 +667,7 @@ async fn revisions(
     operation_id = "targets",
     params(("repo" = String, Path, description = "The repository")),
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The targets, by name", body = Vec<TargetInfo>),
         (status = 404, description = "The repository does not exist", body = ApiError)
@@ -679,6 +687,7 @@ async fn targets(repo: RepoRequest) -> Result<Json<Vec<TargetInfo>>, HttpError> 
     params(("repo" = String, Path, description = "The repository")),
     request_body = NewTarget,
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The new target's first acceptance", body = Head),
         (status = 403, description = "The repository is read-only or the caller cannot create the target", body = ApiError),
@@ -704,6 +713,7 @@ async fn create_target(
     operation_id = "log",
     params(("repo" = String, Path, description = "The repository"), LogQuery),
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The acceptances from `since` on", body = Vec<LogEntry>),
         (status = 404, description = "The repository or the target does not exist", body = ApiError)
@@ -729,6 +739,7 @@ async fn log(
     params(("repo" = String, Path, description = "The repository")),
     request_body = LandRequest,
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "How each landing went: landed, unchanged, or waiting for evidence or a conflict's resolution", body = Landings),
         (status = 400, description = "A target was proposed without a target to land on", body = ApiError),
@@ -755,6 +766,7 @@ async fn land(
     operation_id = "landings",
     params(("repo" = String, Path, description = "The repository")),
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The waiting landings, by target", body = Vec<Pending>),
         (status = 404, description = "The repository does not exist", body = ApiError)
@@ -769,13 +781,15 @@ async fn landings(repo: RepoRequest) -> Result<Json<Vec<Pending>>, HttpError> {
 /// Reads the events after a cursor, waiting up to `wait` for some to arrive (a
 /// long-poll). Pass the page's `next` as the next request's cursor. While too
 /// many long-polls are waiting on the server, a request first waits for one of
-/// them to end, and that time counts toward `wait`.
+/// them to end. Time waiting for a poll slot counts toward `wait`.
+/// Authentication and catalog lookup take additional time.
 #[utoipa::path(
     get,
     path = "/api/v1/repos/{repo}/events",
     operation_id = "events",
     params(("repo" = String, Path, description = "The repository"), EventsQuery),
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The events, oldest first, and the next cursor: empty if none came in time", body = Page),
         (status = 404, description = "The repository does not exist", body = ApiError),
@@ -802,9 +816,9 @@ async fn events(
     operation_id = "whoami",
     params(("repo" = String, Path, description = "The repository")),
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The caller's rights", body = Rights),
-        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 404, description = "The repository does not exist", body = ApiError)
     )
 )]
@@ -832,6 +846,7 @@ async fn whoami(repo: RepoRequest) -> Result<Json<Rights>, HttpError> {
     params(("repo" = String, Path, description = "The repository whose policy the scope is checked against")),
     request_body = TokenRequest,
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The token", body = IssuedToken),
         (status = 403, description = "The repository is read-only, node-signed tokens are disabled, the caller isn't signed in or the scope exceeds their rights", body = ApiError),
@@ -857,6 +872,7 @@ async fn issue_token(
     operation_id = "tree",
     params(("repo" = String, Path, description = "The repository"), BrowseQuery),
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The directory's entries", body = Listing),
         (status = 400, description = "The path is a file, or the record has no snapshot", body = ApiError),
@@ -882,6 +898,7 @@ async fn tree(
     operation_id = "file",
     params(("repo" = String, Path, description = "The repository"), BrowseQuery),
     responses(
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
         (status = 200, description = "The file's content", content_type = "application/octet-stream", body = Binary),
         (status = 400, description = "The path is a directory, or the record has no snapshot", body = ApiError),
