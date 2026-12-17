@@ -33,6 +33,7 @@ clap = { version = "4.6.7", features = ["derive"] }
 divan = "0.1.21"
 ed25519-dalek = "3.0.0"
 getrandom = "0.4.3"
+gix-ignore = "0.25.0"
 parking_lot = "0.13.0"
 reflink-copy = "0.1.30"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls"] }

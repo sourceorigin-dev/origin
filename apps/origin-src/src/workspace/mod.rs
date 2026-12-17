@@ -439,7 +439,8 @@ impl Workspace {
         let revision: Revision = self.store.get(self.revision)?;
         let path = self.meta(Self::STATE);
         let loaded = StatCache::load(&path);
-        let (found, cache) = Worktree::new(&self.root, &self.store).snapshot(&loaded)?;
+        let (found, cache) = Worktree::new(&self.root, &self.store)
+            .snapshot_from(Some(revision.snapshot), &loaded)?;
         let cache = match cache {
             Some(cache) => {
                 cache
@@ -807,6 +808,7 @@ impl Workspace {
             self.write(unwritten)?;
             return self.point_at(to, why);
         }
+        working_copy.cache.check_additions(&self.root, &changes)?;
         let moving = Moving {
             from: working_copy.files,
             to: revision.snapshot,

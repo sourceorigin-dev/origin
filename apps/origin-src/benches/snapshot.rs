@@ -4,6 +4,7 @@
 
 #![expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
 
+use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use divan::Bencher;
@@ -56,21 +57,30 @@ fn cold(bencher: Bencher<'_, '_>) {
         });
 }
 
-/// Nothing changed: every file is answered by the stat cache.
-#[divan::bench(sample_count = 20, sample_size = 1)]
-fn unchanged(bencher: Bencher<'_, '_>) {
+/// An unchanged tree, with and without 20,000 ignored build artifacts.
+#[divan::bench(args = [false, true], sample_count = 20, sample_size = 1)]
+fn unchanged(bencher: Bencher<'_, '_>, build_output: bool) {
     let (dir, store) = working_copy();
+    if build_output {
+        fs::write(dir.path().join(".gitignore"), "target/\n*.log\n.env\n")
+            .expect("the ignore file is written");
+    }
     let worktree = Worktree::new(dir.path(), &store);
-    let (_, cache) = worktree
+    let (base, cache) = worktree
         .snapshot(&StatCache::default())
         .expect("`snapshot(&StatCache::default())` succeeds");
     let cache = cache.expect("`cache` yields a value");
+    if build_output {
+        FixtureTree::LARGE
+            .write(&dir.path().join("target"))
+            .expect("the build output is written");
+    }
     bencher
         .counter(ItemsCount::new(TREE.files))
         .bench_local(|| {
             worktree
-                .snapshot(&cache)
-                .expect("`snapshot(&cache)` succeeds")
+                .snapshot_from(Some(base), &cache)
+                .expect("the working copy is snapshotted")
         });
 }
 

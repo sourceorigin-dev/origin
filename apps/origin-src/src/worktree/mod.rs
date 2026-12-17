@@ -1,15 +1,16 @@
 //! The files of a working copy: snapshotting them into trees, and checking
 //! trees out into them.
 //!
-//! There is no staging area: a snapshot records every file in the working
-//! copy. To keep that fast, a stat cache remembers each file's metadata and
-//! blob id, so only files whose metadata changed are read and hashed. Every
-//! step runs in parallel.
+//! There is no staging area: a snapshot records tracked files and new files
+//! outside the ignore rules. A stat cache remembers each file's metadata
+//! and lets snapshots reuse blob ids for unchanged files.
 //!
 //! Checkouts clone files from the repository's other working copies when
 //! their stat caches show the files unmodified, and write the rest from the
 //! store. They never overwrite an edit made since the working copy was last
 //! snapshotted, and the files they write are durable once they return.
+
+mod scan;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -33,8 +34,9 @@ use origin_shared::{
 };
 use parking_lot::Mutex;
 
+use self::scan::{Listed, Scope};
 use crate::store::{Store, StoreError};
-use crate::tree::FileChange;
+use crate::tree::{FileChange, Snapshots};
 
 /// File metadata that changes whenever the content might have changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,16 +83,21 @@ struct Seen(Option<Stat>);
 impl Seen {
     /// Returns what is at `path`.
     fn at(path: &Path) -> Result<Self, SnapshotError> {
+        let file = Self::metadata(path)?.filter(|metadata| !metadata.is_dir());
+        Ok(Self(file.as_ref().map(Stat::new)))
+    }
+
+    /// Returns metadata without following the last symlink, or none for an absent path.
+    fn metadata(path: &Path) -> Result<Option<fs::Metadata>, SnapshotError> {
         match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.is_dir() => Ok(Self(None)),
-            Ok(metadata) => Ok(Self(Some(Stat::new(&metadata)))),
+            Ok(metadata) => Ok(Some(metadata)),
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                 ) =>
             {
-                Ok(Self(None))
+                Ok(None)
             }
             Err(source) => Err(SnapshotError::Io {
                 path: path.to_owned(),
@@ -158,6 +165,71 @@ impl StatCache {
     /// scan for its cache entry to be trusted.
     fn settled(&self, stat: &Stat) -> bool {
         stat.mtime.max(stat.ctime) < self.scanned_at.saturating_sub(Self::RACY_MARGIN)
+    }
+
+    /// Before publishing a move, rejects additions blocked by untracked
+    /// files at or below the destination or in a parent directory.
+    /// Fails if a path cannot be inspected.
+    pub(crate) fn check_additions(
+        &self,
+        root: &Path,
+        changes: &[FileChange],
+    ) -> Result<(), SnapshotError> {
+        let mut checked = HashSet::new();
+        let removals = OnceLock::new();
+        for change in changes.iter().filter(|change| change.old.is_none()) {
+            let path = change.path.as_str();
+            let parents = path.match_indices('/').map(|(index, _)| &path[..index]);
+            for prefix in parents.chain(std::iter::once(path)) {
+                if self.files.contains_key(prefix) {
+                    break;
+                }
+                if !checked.insert(prefix) {
+                    continue;
+                }
+                let absolute = root.join(prefix);
+                let Some(metadata) = Seen::metadata(&absolute)? else {
+                    break;
+                };
+                if !metadata.is_dir() {
+                    return Err(SnapshotError::Untracked(absolute));
+                }
+                if prefix == path {
+                    let removed = removals.get_or_init(|| {
+                        changes
+                            .iter()
+                            .filter(|change| change.new.is_none())
+                            .flat_map(|change| Path::new(change.path.as_str()).ancestors())
+                            .map(|path| root.join(path))
+                            .collect()
+                    });
+                    Self::check_directory(absolute, removed)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Rejects a directory replacement if any entry would survive checkout.
+    fn check_directory(path: PathBuf, removed: &HashSet<PathBuf>) -> Result<(), SnapshotError> {
+        let mut dirs = vec![path];
+        while let Some(dir) = dirs.pop() {
+            let io_error = |source| SnapshotError::Io {
+                path: dir.clone(),
+                source,
+            };
+            for entry in fs::read_dir(&dir).map_err(io_error)? {
+                let entry = entry.map_err(io_error)?;
+                let path = entry.path();
+                if !removed.contains(&path) {
+                    return Err(SnapshotError::Untracked(path));
+                }
+                if entry.file_type().map_err(io_error)?.is_dir() {
+                    dirs.push(path);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Loads the cache from `path`. A missing or unreadable cache loads as
@@ -260,6 +332,7 @@ struct Walk {
 struct FoundDir {
     path: RepoPath,
     absolute: PathBuf,
+    scope: Scope,
     entries: Vec<(EntryName, Child)>,
 }
 
@@ -268,12 +341,6 @@ struct FoundDir {
 enum Child {
     Dir(usize),
     File(usize),
-}
-
-/// What a directory listing says an entry is.
-enum Listed {
-    Dir,
-    File,
 }
 
 /// A file found by the walk, not yet examined.
@@ -314,7 +381,21 @@ impl<'a, P: Platform> Worktree<'a, P> {
         Self { root, store }
     }
 
-    /// Snapshots every file into the store. Returns the root tree, and the
+    /// Snapshots a working copy with no tracked files. Returns the root tree and
+    /// the updated stat cache if it changed.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Self::snapshot_from`].
+    pub fn snapshot(
+        &self,
+        cache: &StatCache,
+    ) -> Result<(TreeId, Option<StatCache>), SnapshotError> {
+        self.snapshot_from(None, cache)
+    }
+
+    /// Snapshots files tracked in `base` and new files outside the ignore
+    /// rules into the store. Returns the root tree and the
     /// updated stat cache if it changed.
     ///
     /// It lists directories, examines every file (hashing those the cache
@@ -323,10 +404,11 @@ impl<'a, P: Platform> Worktree<'a, P> {
     ///
     /// # Errors
     ///
-    /// Fails if the working copy cannot be read, contains a file name that
-    /// cannot be tracked, or objects cannot be written.
-    pub fn snapshot(
+    /// Fails if the working copy or a required tree in `base` cannot be read,
+    /// a file name cannot be tracked, or objects cannot be written.
+    pub fn snapshot_from(
         &self,
+        base: Option<TreeId>,
         cache: &StatCache,
     ) -> Result<(TreeId, Option<StatCache>), SnapshotError> {
         let scanned_at = Self::now_nanos();
@@ -334,7 +416,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
             dirs,
             depths,
             files,
-        } = self.walk()?;
+        } = self.walk(base)?;
         let mut examined = Self::par_map(&files, |file| Self::examine(file, cache))?;
         let unchanged =
             files.len() == cache.files.len() && examined.iter().all(|file| file.blob.is_none());
@@ -383,26 +465,33 @@ impl<'a, P: Platform> Worktree<'a, P> {
 
     /// Lists the working copy one depth at a time, listing each depth's
     /// directories in parallel.
-    fn walk(&self) -> Result<Walk, SnapshotError> {
+    fn walk(&self, base: Option<TreeId>) -> Result<Walk, SnapshotError> {
+        let snapshots = Mutex::new(Snapshots::new(self.store));
         let mut dirs = vec![FoundDir {
             path: RepoPath::root(),
             absolute: self.root.to_owned(),
+            scope: Scope::Discover {
+                rules: Vec::new(),
+                tree: None,
+            },
             entries: Vec::new(),
         }];
         let (mut depths, mut files) = (Vec::new(), Vec::new());
         let mut depth = 0..1;
         while !depth.is_empty() {
-            let listings = Self::par_map(&dirs[depth.clone()], |dir| Self::list(&dir.absolute))?;
+            let listings =
+                Self::par_map(&dirs[depth.clone()], |dir| self.list(dir, base, &snapshots))?;
             let next = dirs.len();
             for (parent, listing) in depth.clone().zip(listings) {
                 for (name, listed) in listing {
                     let path = dirs[parent].path.join(&name);
                     let absolute = dirs[parent].absolute.join(name.as_str());
                     let child = match listed {
-                        Listed::Dir => {
+                        Listed::Dir(scope) => {
                             dirs.push(FoundDir {
                                 path,
                                 absolute,
+                                scope,
                                 entries: Vec::new(),
                             });
                             Child::Dir(dirs.len() - 1)
@@ -423,38 +512,6 @@ impl<'a, P: Platform> Worktree<'a, P> {
             depths,
             files,
         })
-    }
-
-    /// Lists one directory, skipping repository metadata.
-    fn list(dir: &Path) -> Result<Vec<(EntryName, Listed)>, SnapshotError> {
-        let io_error = |source| SnapshotError::Io {
-            path: dir.to_owned(),
-            source,
-        };
-        let mut listing = Vec::new();
-        for entry in fs::read_dir(dir).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                return Err(SnapshotError::NonUtf8Name(entry.path()));
-            };
-            if EntryName::is_reserved(&name) {
-                continue;
-            }
-            let name = EntryName::new(name).map_err(|source| SnapshotError::UntrackableName {
-                path: entry.path(),
-                source,
-            })?;
-            let file_type = entry.file_type().map_err(io_error)?;
-            let listed = if file_type.is_dir() {
-                Listed::Dir
-            } else if file_type.is_file() || file_type.is_symlink() {
-                Listed::File
-            } else {
-                continue;
-            };
-            listing.push((name, listed));
-        }
-        Ok(listing)
     }
 
     /// Stats a file, and reads and hashes it unless the cache vouches for it.
@@ -746,8 +803,8 @@ impl<'a, P: Platform> Worktree<'a, P> {
     /// Removes a file, if there is one. A directory where a checkout writes a
     /// file is removed if it is empty, since the checkout already removed the
     /// files it held. A directory that still holds something holds files no
-    /// snapshot tracks, such as a `.git`, a FIFO or a newly created file; that
-    /// counts as an edit.
+    /// snapshot tracks, such as a `.git`, a FIFO or a newly created file.
+    /// Returns [`SnapshotError::Untracked`] if the directory is still in use.
     fn remove(path: &Path) -> Result<(), SnapshotError> {
         let io_error = |source| SnapshotError::Io {
             path: path.to_owned(),
@@ -758,7 +815,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
             Err(_) if path.symlink_metadata().is_ok_and(|found| found.is_dir()) => {
                 match fs::remove_dir(path) {
                     Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
-                        Err(SnapshotError::Edited(path.to_owned()))
+                        Err(SnapshotError::Untracked(path.to_owned()))
                     }
                     removed => removed.map_err(io_error),
                 }
@@ -1020,6 +1077,9 @@ pub enum SnapshotError {
         .0.display()
     )]
     Edited(PathBuf),
+    /// A checkout would overwrite untracked files.
+    #[error("untracked files block checkout at {}: move them aside and try again", .0.display())]
+    Untracked(PathBuf),
     /// Objects cannot be read or stored.
     #[error(transparent)]
     Store(#[from] StoreError),

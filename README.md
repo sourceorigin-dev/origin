@@ -13,6 +13,11 @@ of the current change. Commands that only read it show your edits as a
 draft, and those that build on the change, such as `describe` or `new`,
 record them first.
 
+Before recording your first change, put build outputs and local files such
+as `target/` and `.env` in [`.gitignore` or `.originignore`](docs/design.md#ignore-files).
+Run `origin status` to check what will be recorded. Files already recorded
+stay tracked even if you ignore them later.
+
 ```sh
 origin init                         # a repository with the targets `policy` and `main`
 origin describe "Add retries"       # say what the current change is for

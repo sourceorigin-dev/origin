@@ -21,6 +21,7 @@ axum.workspace = true
 blake3.workspace = true
 clap.workspace = true
 getrandom.workspace = true
+gix-ignore.workspace = true
 origin-client.workspace = true
 origin-platform.workspace = true
 origin-shared.workspace = true

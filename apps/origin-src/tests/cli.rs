@@ -75,6 +75,36 @@ fn the_working_copy_is_a_revision_of_the_current_change() {
 }
 
 #[test]
+fn ignore_rules_skip_new_files_but_keep_edits_to_recorded_files() {
+    let repo = Repo::new();
+    repo.write("target/manifest", "original\n");
+    repo.write("target/old", "obsolete\n");
+    repo.ok(&["new"]);
+    repo.write(".env", "local\n");
+    assert!(repo.ok(&["status"]).contains("A .env\n"));
+
+    repo.write(".gitignore", ".env\ntarget/\n!target/debug/app\n");
+    repo.write(".originignore", "*.map\n");
+    repo.write("web/.gitignore", "!keep.map\n*.js\n");
+    repo.write("web/.originignore", "!app.js\n");
+    repo.write("web/keep.map", "source\n");
+    repo.write("web/app.js", "source\n");
+    repo.write("web/bundle.js", "generated\n");
+    repo.write("target/debug/app", "generated\n");
+    repo.write("target/manifest", "changed\n");
+    fs::remove_file(repo.path("target/old")).expect("the file is removed");
+
+    let status = repo.ok(&["status"]);
+    assert!(
+        status.ends_with(
+            "A .gitignore\nA .originignore\nM target/manifest\nD target/old\n\
+             A web/.gitignore\nA web/.originignore\nA web/app.js\nA web/keep.map\n"
+        ),
+        "{status}"
+    );
+}
+
+#[test]
 fn diff_shows_line_changes() {
     let repo = Repo::new();
     repo.write("file.txt", "one\ntwo\nthree\n");
@@ -141,6 +171,26 @@ fn edit_switches_the_files_to_another_change() {
 }
 
 #[test]
+fn a_refused_checkout_keeps_an_ignored_file_identical_to_the_destination() {
+    let repo = Repo::new();
+    repo.write(".env", "same\n");
+    repo.ok(&["describe", "Tracked"]);
+    let tracked = repo.change();
+    repo.ok(&["new"]);
+    fs::remove_file(repo.path(".env")).expect("the file is removed");
+    repo.write(".gitignore", ".env\n");
+    repo.ok(&["describe", "Ignored"]);
+    repo.write(".env", "same\n");
+
+    let refused = repo.fails(&["edit", &tracked]);
+    assert!(
+        refused.contains("untracked files block checkout"),
+        "{refused}"
+    );
+    assert_eq!(repo.read(".env"), "same\n");
+}
+
+#[test]
 fn a_directory_holding_untracked_files_refuses_to_become_a_file() {
     let repo = Repo::new();
     repo.write("a", "a file\n");
@@ -153,12 +203,15 @@ fn a_directory_holding_untracked_files_refuses_to_become_a_file() {
     let pointer = repo.path(".origin/workspace");
     let revision = fs::read_to_string(&pointer).expect("`fs::read_to_string(&pointer)` succeeds");
     repo.write("a/.git/HEAD", "ref\n");
+    let inode = || fs::metadata(repo.path("a/b")).expect("a/b exists").ino();
+    let before = inode();
 
     let refused = repo.fails(&["edit", &file]);
     assert!(
-        refused.contains("changed while origin was moving"),
+        refused.contains("untracked files block checkout"),
         "{refused}"
     );
+    assert_eq!(inode(), before);
     assert_eq!(repo.read("a/b"), "in a directory\n");
     assert_eq!(repo.read("a/.git/HEAD"), "ref\n");
     assert!(!repo.path(".origin/moving").exists());
@@ -1716,7 +1769,7 @@ fn a_refused_pull_writes_nothing() {
     let evolog = repo.ok_in(&other, &["evolog", &change]);
     let refused = repo.fails_in(&other, &["pull"]);
     assert!(
-        refused.contains("changed while origin was moving"),
+        refused.contains("untracked files block checkout"),
         "{refused}"
     );
     assert_eq!(repo.ok_in(&other, &["evolog", &change]), evolog);
@@ -1940,11 +1993,12 @@ fn a_refused_move_cut_short_is_taken_back() {
     repo.write("only here", "only here\n");
     repo.ok(&["describe", "Directory"]);
     let revision = repo.revision();
-    repo.write("a/.git/HEAD", "ref\n");
 
+    unreadable_object(&repo, b"a file\n", true);
     unreadable_object(&repo, b"only here\n", true);
     repo.fails(&["edit", &file]);
     assert!(repo.path(".origin/moving").exists());
+    unreadable_object(&repo, b"a file\n", false);
     unreadable_object(&repo, b"only here\n", false);
 
     let status = repo.ok(&["status"]);
