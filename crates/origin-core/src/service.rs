@@ -676,7 +676,7 @@ impl OriginService {
         if *caller == Caller::Anonymous {
             return Err(Forbidden::Anonymous.into());
         }
-        let _held = self.store.hold_objects()?;
+        let objects = self.store.hold_objects()?;
         let held: HashMap<ObjectId, Option<ObjectKind>> = pack
             .objects
             .iter()
@@ -746,18 +746,12 @@ impl OriginService {
         self.check_writes(caller, &held, &decoded)?;
         let pushing = self.lock_heads(caller, !revisions.is_empty(), expect)?;
         self.check_roots(caller, &decoded)?;
-        new += self.put_statements(statements, revisions)?;
-        if !changes.is_empty() {
-            self.annotations_pushing(|annotations| {
-                for &change in &changes {
-                    annotations.flag_divergence(change, self.node.principal())?;
-                }
-                Ok(())
-            })?;
-        }
+        let published = self.publish(statements, revisions, changes);
         // INVARIANT: landings take their queue's lock, then this one, to rebase.
         drop(pushing);
+        drop(objects);
         self.wakeup.notify();
+        new += published?;
         self.resume(Some(&subjects))?;
         Ok(Stored { new: new as u64 })
     }
@@ -994,14 +988,15 @@ impl OriginService {
     }
 
     /// Writes the statements and revisions that [`OriginService::put_records`]
-    /// puts, and returns how many were new. Writes them in layers, each durable
-    /// before the next, as a workspace does: statements before the revisions they
-    /// are about, so a crash never publishes a revision without its
-    /// `core.conflict`, then promotions and what needs them, one round at a time.
-    fn put_statements(
+    /// puts, flags divergence in `changes` and returns the number of new records.
+    /// Each layer is durable before the next. Statements precede their
+    /// revisions so a crash never publishes a revision without its
+    /// `core.conflict`. Promotions follow in dependency order.
+    fn publish(
         &self,
         statements: StatementRounds,
         mut revisions: Vec<EncodedObject>,
+        changes: HashSet<ChangeId>,
     ) -> Result<usize, ServiceError> {
         let mut new = 0;
         for (
@@ -1023,6 +1018,14 @@ impl OriginService {
                 }
             }
             new += self.put_promotions(promotions)?;
+        }
+        if !changes.is_empty() {
+            self.annotations_pushing(|annotations| {
+                for change in changes {
+                    annotations.flag_divergence(change, self.node.principal())?;
+                }
+                Ok(())
+            })?;
         }
         Ok(new)
     }
