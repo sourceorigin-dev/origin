@@ -124,6 +124,44 @@ struct Write {
     seen: Option<Seen>,
 }
 
+/// Checks that no parent of a path a checkout reaches is a symlink below its
+/// root, inspecting each directory once.
+struct Dirs<'a> {
+    root: &'a Path,
+    checked: HashSet<PathBuf>,
+}
+
+impl<'a> Dirs<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            checked: HashSet::new(),
+        }
+    }
+
+    /// Fails with [`SnapshotError::LinkParent`] if a component of `dir` below
+    /// the root is a symlink, or with [`SnapshotError::Io`] if one cannot be
+    /// inspected. Stops at the first component that is missing.
+    fn check(&mut self, dir: &Path) -> Result<(), SnapshotError> {
+        let unchecked: Vec<_> = dir
+            .ancestors()
+            .take_while(|dir| *dir != self.root && !self.checked.contains(*dir))
+            .collect();
+        for path in unchecked.into_iter().rev() {
+            match Seen::metadata(path)? {
+                Some(meta) if meta.is_symlink() => {
+                    return Err(SnapshotError::LinkParent(path.to_owned()));
+                }
+                Some(_) => {
+                    self.checked.insert(path.to_owned());
+                }
+                None => break,
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The stat cache: each file's metadata when it was last hashed, and the
 /// root tree of that snapshot.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -579,8 +617,9 @@ impl<'a, P: Platform> Worktree<'a, P> {
     ///
     /// # Errors
     ///
-    /// Fails with [`SnapshotError::Edited`] if a file was edited, or if a file
-    /// cannot be read from the store, removed, written or synced.
+    /// Fails with [`SnapshotError::LinkParent`] if a symlink is in the way, with
+    /// [`SnapshotError::Edited`] if a file was edited, or if a file cannot be
+    /// read from the store, removed, written or synced.
     pub fn checkout(
         &self,
         changes: &[FileChange],
@@ -641,12 +680,14 @@ impl<'a, P: Platform> Worktree<'a, P> {
         seen: Option<&[Seen]>,
         sources: &[CloneSource],
     ) -> Result<(), SnapshotError> {
+        let mut parents = Dirs::new(self.root);
         let seen = |index: usize| seen.map(|seen| seen[index]);
         for (index, change) in changes.iter().enumerate() {
             if change.new.is_some() {
                 continue;
             }
             let path = self.absolute(&change.path);
+            parents.check(path.parent().unwrap_or(self.root))?;
             Seen::check(seen(index), &path)?;
             Self::remove(&path)?;
             for dir in path.ancestors().skip(1) {
@@ -655,7 +696,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
                 }
             }
         }
-        let writes: Vec<_> = changes
+        let (links, writes): (Vec<_>, Vec<_>) = changes
             .iter()
             .enumerate()
             .filter_map(|(index, change)| {
@@ -665,19 +706,22 @@ impl<'a, P: Platform> Worktree<'a, P> {
                     seen: seen(index),
                 })
             })
-            .collect();
+            .partition(|write| write.entry.kind == EntryKind::Symlink);
         let mut dirs: Vec<_> = writes
             .iter()
+            .chain(&links)
             .filter_map(|write| write.path.parent())
             .collect();
         dirs.sort_unstable();
         dirs.dedup();
-        for dir in dirs {
+        for &dir in &dirs {
+            parents.check(dir)?;
             fs::create_dir_all(dir).map_err(|source| SnapshotError::Io {
                 path: dir.to_owned(),
                 source,
             })?;
         }
+        self.check_links(&links, &dirs)?;
         let originals = Originals::new(sources, writes.iter().map(|write| &write.entry));
         let half = if writes.len() >= Self::EARLY_SYNC {
             writes.len() / 2
@@ -689,12 +733,9 @@ impl<'a, P: Platform> Worktree<'a, P> {
         thread::scope(|scope| {
             let early = (!first.is_empty()).then(|| {
                 scope.spawn(|| {
-                    let files = first
-                        .iter()
-                        .filter(|write| write.entry.kind != EntryKind::Symlink);
                     self.store
                         .platform
-                        .sync_batch(files.map(|write| write.path.as_path()))
+                        .sync_batch(first.iter().map(|write| write.path.as_path()))
                 })
             });
             let written = self.write_files(second, &originals);
@@ -707,7 +748,34 @@ impl<'a, P: Platform> Worktree<'a, P> {
             synced.transpose().map_err(StoreError::from)?;
             Ok::<_, SnapshotError>(())
         })?;
+        self.write_files(&links, &originals)?;
         self.sync(changes, &writes)
+    }
+
+    /// Rejects a symlink in `links` that would replace a directory in `dirs`
+    /// or one of its ancestors, even under a different spelling of the same
+    /// name. Fails if a path cannot be inspected.
+    fn check_links(&self, links: &[Write], dirs: &[&Path]) -> Result<(), SnapshotError> {
+        let mut replaced = HashMap::new();
+        for link in links {
+            if let Some(meta) = Seen::metadata(&link.path)?
+                && meta.is_dir()
+            {
+                replaced.insert((meta.dev(), meta.ino()), &link.path);
+            }
+        }
+        if !replaced.is_empty() {
+            for dir in dirs {
+                for path in dir.ancestors().take_while(|path| *path != self.root) {
+                    if let Some(meta) = Seen::metadata(path)?
+                        && let Some(&link) = replaced.get(&(meta.dev(), meta.ino()))
+                    {
+                        return Err(SnapshotError::LinkParent(link.clone()));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Writes `writes`, giving each core a contiguous run of files instead of
@@ -770,15 +838,13 @@ impl<'a, P: Platform> Worktree<'a, P> {
         Ok(examined.id == entry.id && examined.stat.kind == entry.kind)
     }
 
-    /// Makes what a checkout of `changes` wrote, `writes`, durable: syncs the
-    /// files (except symlinks, which their directory holds) and every directory
-    /// up to the root whose entries may have changed.
+    /// Makes what a checkout of `changes` wrote durable: syncs `writes`, its
+    /// regular files, and every directory up to the root whose entries may
+    /// have changed, which holds its symlinks.
     fn sync(&self, changes: &[FileChange], writes: &[Write]) -> Result<(), SnapshotError> {
         let write = self.store.durable_write();
         for file in writes {
-            if file.entry.kind != EntryKind::Symlink {
-                write.sync_with(&file.path);
-            }
+            write.sync_with(&file.path);
         }
         let mut dirs = BTreeSet::new();
         for change in changes {
@@ -1070,6 +1136,10 @@ pub enum SnapshotError {
         /// Why its name can't appear in a tree.
         source: InvalidName,
     },
+    /// A checkout needs a directory where a symlink is, or where the file
+    /// system would put one of the tree's symlinks.
+    #[error("checkout needs a directory at {}, which conflicts with a symlink", .0.display())]
+    LinkParent(PathBuf),
     /// A checkout found a file edited since the snapshot it starts from, and
     /// changed nothing.
     #[error(

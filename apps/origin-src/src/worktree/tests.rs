@@ -349,6 +349,93 @@ fn checkouts_stop_at_a_file_edited_while_they_run() {
 }
 
 #[test]
+fn checkouts_refuse_symlink_parents() {
+    let fixture = Fixture::new();
+    let (empty, _) = fixture.snapshot(&StatCache::default());
+    fixture.write("src/link/sub/file", "tracked");
+    let (tree, _) = fixture.snapshot(&StatCache::default());
+    let destination = tempfile::tempdir().expect("a working copy");
+    let outside = tempfile::tempdir().expect("a separate directory");
+    let worktree = Worktree::new(destination.path(), &fixture.store);
+    fs::create_dir(destination.path().join("src")).expect("create src");
+    symlink(outside.path(), destination.path().join("src/link")).expect("link a parent");
+
+    let add = fixture.store.diff(empty, tree).expect("diff the addition");
+    assert!(matches!(
+        worktree.checkout(&add, &[], None),
+        Err(SnapshotError::LinkParent(_))
+    ));
+    assert!(!outside.path().join("sub").exists());
+    fs::create_dir(outside.path().join("sub")).expect("create sub");
+    let file = outside.path().join("sub/file");
+    fs::write(&file, "tracked").expect("write the matching file");
+    let remove = fixture.store.diff(tree, empty).expect("diff the removal");
+    assert!(matches!(
+        worktree.checkout(&remove, &[], None),
+        Err(SnapshotError::LinkParent(_))
+    ));
+    assert!(file.exists());
+    fs::remove_file(&file).expect("remove the matching file");
+    let (link, cache) = worktree
+        .snapshot(&StatCache::default())
+        .expect("snapshot the link");
+    let replace = fixture
+        .store
+        .diff(link, tree)
+        .expect("diff the replacement");
+    worktree
+        .checkout(&replace, &[], cache.as_ref())
+        .expect("replace the tracked link");
+    assert!(destination.path().join("src/link/sub/file").is_file());
+    assert!(!destination.path().join("src/link").is_symlink());
+    assert!(!file.exists());
+}
+
+#[test]
+fn checkouts_distinguish_symlink_replacements_from_name_collisions() {
+    let fixture = Fixture::new();
+    let (empty, _) = fixture.snapshot(&StatCache::default());
+    let outside = tempfile::tempdir().expect("a separate directory");
+    symlink(outside.path(), fixture.dir.path().join("A")).expect("create the link");
+    let (link, _) = fixture.snapshot(&StatCache::default());
+    fs::remove_file(fixture.dir.path().join("A")).expect("remove the link");
+    fixture.write("a/sub/file", "tracked");
+    let (tree, _) = fixture.snapshot(&StatCache::default());
+    let replace = fixture
+        .store
+        .diff(tree, link)
+        .expect("replace the directory");
+    let restore = fixture.store.diff(link, tree).expect("replace the link");
+    let worktree = fixture.worktree();
+    worktree
+        .checkout(&replace, &[], None)
+        .expect("install the link");
+    worktree.restore(&restore).expect("restore the directory");
+    assert!(fixture.dir.path().join("a/sub/file").is_file());
+
+    let mut changes = fixture.store.diff(empty, link).expect("diff the link");
+    changes.extend(fixture.store.diff(empty, tree).expect("diff the file"));
+    for name in ["A", "a"] {
+        changes[0].path = RepoPath::new(name).expect("a valid link name");
+        let destination = tempfile::tempdir().expect("a working copy");
+        let root = destination.path();
+        fs::create_dir(root.join("a")).expect("create the parent");
+        let collision = root.join(name).exists();
+        fs::remove_dir(root.join("a")).expect("remove the probe");
+        let result = Worktree::new(root, &fixture.store).checkout(&changes, &[], None);
+        if collision {
+            assert!(matches!(result, Err(SnapshotError::LinkParent(_))));
+            assert!(!root.join("a/sub/file").exists());
+        } else {
+            result.expect("distinct names can coexist");
+            assert!(root.join(name).is_symlink());
+            assert!(root.join("a/sub/file").is_file());
+        }
+        assert!(!outside.path().join("sub").exists());
+    }
+}
+
+#[test]
 fn checkouts_turn_files_into_directories_and_back() {
     let fixture = Fixture::new();
     fixture.write("a", "file");
