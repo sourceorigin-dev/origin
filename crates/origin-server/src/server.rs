@@ -5,11 +5,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use origin_core::policy::Unverified;
 use origin_core::service::{Caller, OriginService};
 use origin_core::store::Store;
+use origin_shared::Period;
 use origin_shared::api::{EventsQuery, RepoName};
-use origin_shared::{AcceptanceId, Period};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::auth::Credentials;
@@ -27,35 +26,15 @@ pub enum RepoState {
 }
 
 /// One live catalog answer. Reuse the open service by stable ID across
-/// renames. Supply the catalog's current state and pin on every lookup.
+/// renames. Supply the catalog's current state on every lookup.
 #[derive(Clone, Debug)]
 pub struct Repository {
     /// The host's stable identifier, independent of the route.
     pub id: Arc<str>,
-    /// Only a shallow store in the static catalog can lack a pin.
-    pub(crate) genesis: Option<AcceptanceId>,
     /// Current hosting state.
     pub state: RepoState,
     /// The open repository, shared by concurrent requests and event readers.
     pub service: Arc<OriginService>,
-}
-
-impl Repository {
-    /// Returns a catalog answer pinned to the first policy acceptance `genesis`.
-    #[must_use]
-    pub fn new(
-        id: impl Into<Arc<str>>,
-        genesis: AcceptanceId,
-        state: RepoState,
-        service: Arc<OriginService>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            genesis: Some(genesis),
-            state,
-            service,
-        }
-    }
 }
 
 /// Resolves current names and hosting state. The router never caches an answer.
@@ -102,35 +81,14 @@ impl RepoCatalog for StaticCatalog {
 impl StaticCatalog {
     const COMPACT_EVERY: Duration = Duration::from_mins(1);
 
-    /// Hosts `service` as `name` and returns it for startup work. Pins the
-    /// first policy acceptance when present. A shallow store whose policy
-    /// log starts later can only be served without a configured pin.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the log is unreadable, genesis verification fails or the
-    /// configured pin cannot be confirmed.
-    pub fn insert(
-        &mut self,
-        name: RepoName,
-        service: OriginService,
-        expected: Option<AcceptanceId>,
-    ) -> Result<&OriginService, Unverified> {
-        let genesis = match (expected, service.genesis()) {
-            (None, Err(Unverified::Shallow)) => None,
-            (Some(expected), Ok(actual)) if expected != actual => {
-                return Err(Unverified::Genesis { expected, actual });
-            }
-            (_, actual) => Some(actual?),
-        };
+    /// Hosts `service` under `name`.
+    pub fn insert(&mut self, name: RepoName, service: OriginService) {
         let entry = Repository {
             id: service.store().root().to_string_lossy().into(),
-            genesis,
             state: RepoState::Active,
             service: Arc::new(service),
         };
-        let inserted = self.repos.entry(name).insert_entry(entry);
-        Ok(&inserted.into_mut().service)
+        self.repos.insert(name, entry);
     }
 
     /// Starts a thread that calls [`Store::compact_if_due`] on each store

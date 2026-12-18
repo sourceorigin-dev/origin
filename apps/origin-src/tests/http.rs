@@ -98,9 +98,7 @@ impl Server {
         for (name, policy) in [("demo", open), ("team/demo", strict)] {
             let service = OriginService::create(dir.path().join(name), node.clone(), &policy)
                 .expect("`OriginService::create()` succeeds");
-            catalog
-                .insert(name.parse().expect("`parse()` succeeds"), service, None)
-                .expect("the repository verifies");
+            catalog.insert(name.parse().expect("`parse()` succeeds"), service);
         }
 
         let base = Self::serve(Repositories::new(catalog, credentials)).await;
@@ -346,12 +344,11 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
     let service = OriginService::create(dir.path().join("store"), node, &policy)
         .expect("the repository is created")
         .with_event_sink(Wake(wake));
-    let mut entry = Repository::new(
-        "42",
-        service.genesis().expect("genesis verifies"),
-        RepoState::Active,
-        Arc::new(service),
-    );
+    let mut entry = Repository {
+        id: "42".into(),
+        state: RepoState::Active,
+        service: Arc::new(service),
+    };
     let original = RepoName::new("one/demo").expect("the name parses");
     let (catalog, live) = watch::channel(Some((original.clone(), entry.clone())));
     let base = Server::serve(Repositories::new(LiveCatalog(live), credentials)).await;
@@ -409,17 +406,6 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
         code(new.targets().await.expect_err("suspended")),
         ErrorCode::NotFound
     );
-    update(&Repository::new(
-        "42",
-        other,
-        RepoState::Active,
-        entry.service,
-    ));
-    assert_eq!(
-        code(new.targets().await.expect_err("wrong store")),
-        ErrorCode::Unavailable
-    );
-    assert_eq!(client.repos().await.expect("bad pins are omitted"), []);
     catalog.send_replace(None);
     assert_eq!(
         code(new.targets().await.expect_err("offline")),

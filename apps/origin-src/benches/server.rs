@@ -119,13 +119,10 @@ impl Hosted {
             Box::new(tokens),
         );
         let mut catalog = StaticCatalog::default();
-        catalog
-            .insert(
-                "team/demo".parse().expect("the text parses"),
-                self.service(),
-                None,
-            )
-            .expect("the repository verifies");
+        catalog.insert(
+            "team/demo".parse().expect("the text parses"),
+            self.service(),
+        );
         let url = runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await

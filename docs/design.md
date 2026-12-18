@@ -521,12 +521,8 @@ Use `origin-server` to serve the same HTTP API as `origin serve`.
 Pass a `RepoCatalog` and `Credentials` to `Repositories::new`, then serve
 `Api::router(repositories)` on the host's runtime. The host installs the
 tracing subscriber. The stock CLI supplies a static TOML catalog, a node
-key and static bearer tokens. It opens and verifies each store, retries
-waiting landings and starts background compaction. A plain path in the
-static catalog pins the first policy acceptance at startup if the log
-includes it. For a shallow clone whose policy log begins after sequence
-zero, the operator trusts the path. Explicit pins still require sequence
-zero.
+key and static bearer tokens. It opens each store, retries
+waiting landings and starts background compaction.
 
 The SDK appends `/api/v1/repos/<name>/<operation>` to the server base.
 The name can be bare (`demo`) or namespaced (`team/demo`). Both routes
@@ -536,23 +532,15 @@ form falls back to the other. See [the server configuration](https://github.com/
 
 For a changing catalog, resolve the name on each request. Both catalog
 methods receive the caller so hosts can limit which stores they open.
-Pass the stable catalog ID, first policy acceptance ID, current state
-and an `Arc<OriginService>` to `Repository::new`. Reuse open handles by
-stable ID across renames. Keep blocking store opens off the async
-executor. Before retrying queued work, verify the pin with
-`OriginService::genesis` and check that the repository is active. The
-router compares the pin with the verified ID on the open service before
-serving or listing a repository.
-The service rereads that ID from the policy log each time and caches the
-signature check. Stop serving a store before replacing its directory and
-open a new service afterwards. A lookup cannot protect an in-flight call
-from a directory swap.
+Return the stable catalog ID, current state and an `Arc<OriginService>`.
+Reuse open handles by stable ID across renames. Keep blocking store opens
+off the async executor. Check that the repository is active before retrying
+queued work. Stop serving a store before replacing its directory and open
+a new service afterwards.
 
 Keep a worker's address bound to one repository for the worker's lifetime.
 Before reassigning a name, stop its workers, drain outstanding requests
 and retire the old credentials. Start fresh workers for the new repository.
-A catalog pin checks one request at a time. It cannot bind an earlier
-check definition, event cursor or CI result to a later request.
 
 - Active repositories use the caller's ordinary rights.
 - Read-only repositories allow reads, including fetches that use POST.
@@ -560,9 +548,8 @@ check definition, event cursor or CI result to a later request.
   landings, target creation and token issuance with HTTP 403.
 - Suspended repositories disappear from listings and return HTTP 404.
 - If the catalog lookup fails or the server cannot read the policy to
-  check visibility, all callers get HTTP 503 and can retry. A pin mismatch
-  returns 503 to readers. Other callers still get 404. Listings log and
-  skip entries that fail either check. The router keeps no previous
+  check visibility, all callers get HTTP 503 and can retry. Listings log
+  and skip entries that fail the visibility check. The router keeps no previous
   catalog answer. Visibility checks can use a cached policy. If the policy
   blob later becomes unreadable, an operation that needs to read it again
   can return HTTP 500 while the repository remains listed.

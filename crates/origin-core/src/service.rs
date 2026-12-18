@@ -12,7 +12,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 use std::{iter, mem};
 
@@ -40,7 +40,7 @@ use crate::events::{EventSink, Events, Wakeup};
 use crate::index::Index;
 pub use crate::permissions::Caller;
 use crate::permissions::{Batch, Forbidden, PutError, Reader, Writer};
-use crate::policy::{Policy, PolicyError, Unverified};
+use crate::policy::{Policy, PolicyError};
 use crate::queue::{LandError, Queue, Waiting};
 use crate::store::{Store, StoreError};
 use crate::tree::Snapshots;
@@ -101,7 +101,6 @@ pub struct OriginService {
     /// The policy in force, and the acceptance of `policy` that holds it, once
     /// read.
     policy: Mutex<Option<(AcceptanceId, Arc<Policy>)>>,
-    genesis: OnceLock<AcceptanceId>,
     wakeup: Wakeup,
     /// The most bytes a fetch's answer holds: [`Pack::LIMIT`], except in tests.
     pack_limit: usize,
@@ -131,7 +130,6 @@ impl OriginService {
             node,
             indexes: Indexes::default(),
             policy: Mutex::default(),
-            genesis: OnceLock::new(),
             wakeup: Wakeup::default(),
             pack_limit: Pack::LIMIT,
         }
@@ -194,30 +192,6 @@ impl OriginService {
             return Err(ServiceError::NotARepository(store.root().to_owned()));
         }
         Ok(Self::new(store, node))
-    }
-
-    /// Reads the first policy acceptance's ID and verifies its signature
-    /// the first time this service sees it.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the first policy cannot be read or verified, or its ID changed.
-    pub fn genesis(&self) -> Result<AcceptanceId, Unverified> {
-        let policy = TargetName::POLICY.id();
-        let Some(actual) = self.store.acceptance_at(policy, 0)? else {
-            if self.store.held(policy)?.is_some_and(|log| *log.start() > 0) {
-                return Err(Unverified::Shallow);
-            }
-            return Err(Unverified::NoPolicy);
-        };
-        if self.genesis.get().is_none() {
-            Policy::verify_genesis(&self.store, actual)?;
-        }
-        let expected = *self.genesis.get_or_init(|| actual);
-        if actual != expected {
-            return Err(Unverified::Genesis { expected, actual });
-        }
-        Ok(actual)
     }
 
     /// The repository's storage.

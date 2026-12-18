@@ -15,7 +15,7 @@ use anyhow::Context;
 pub use origin_server::server::{Repositories, StaticCatalog};
 use origin_shared::access::{Capability, Token};
 use origin_shared::api::RepoName;
-use origin_shared::{AcceptanceId, Principal, PrincipalName};
+use origin_shared::{Principal, PrincipalName};
 use serde::Deserialize;
 
 use crate::auth::{Credentials, StaticTokens};
@@ -23,25 +23,6 @@ use crate::config::KeyFile;
 use crate::http::Api;
 use crate::policy::Policy;
 use crate::service::{Node, OriginService};
-
-/// A store directory, optionally pinned to its signed first policy acceptance.
-#[derive(Debug, Deserialize)]
-#[serde(
-    untagged,
-    deny_unknown_fields,
-    expecting = "expected a store path or a table with `path` and a full `genesis` acceptance ID"
-)]
-pub enum RepoLocation {
-    /// A directory trusted by the operator.
-    Path(PathBuf),
-    /// A store that must match the configured identity.
-    Pinned {
-        /// The store directory.
-        path: PathBuf,
-        /// The expected first policy acceptance.
-        genesis: AcceptanceId,
-    },
-}
 
 /// Server configuration, read from a TOML file:
 ///
@@ -72,7 +53,7 @@ pub struct ServerConfig {
     pub key: PathBuf,
     /// The repositories to serve, by name.
     #[serde(default)]
-    pub repos: BTreeMap<RepoName, RepoLocation>,
+    pub repos: BTreeMap<RepoName, PathBuf>,
     /// Static tokens.
     #[serde(default)]
     pub tokens: StaticTokens,
@@ -98,8 +79,7 @@ impl ServerConfig {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         config.key = base.join(&config.key);
-        for repo in config.repos.values_mut() {
-            let (RepoLocation::Path(path) | RepoLocation::Pinned { path, .. }) = repo;
+        for path in config.repos.values_mut() {
             *path = base.join(&*path);
         }
         Ok(config)
@@ -128,14 +108,7 @@ impl ServerConfig {
     pub fn create_repo(&self, root: &Path, admin: Option<&Principal>) -> anyhow::Result<()> {
         let node = self.node()?;
         let policy = Policy::initial(&node.name, &node.key()?.public(), admin);
-        let service = OriginService::create(root.to_owned(), node, &policy)?;
-        match service.genesis() {
-            Ok(id) => println!("Genesis {id}"),
-            Err(error) => eprintln!(
-                "warning: created the repository but could not verify its genesis: {}",
-                origin_core::ErrorChain(&error)
-            ),
-        }
+        OriginService::create(root.to_owned(), node, &policy)?;
         println!(
             "Created a repository in {}: node:{} is the authority of `policy` and `main`",
             root.display(),
@@ -185,18 +158,13 @@ impl ServerConfig {
         let node = self.node()?;
         let credentials = Credentials::new(node.key()?.public(), Box::new(self.tokens));
         let mut catalog = StaticCatalog::default();
-        for (name, location) in self.repos {
-            let (path, expected) = match location {
-                RepoLocation::Path(path) => (path, None),
-                RepoLocation::Pinned { path, genesis } => (path, Some(genesis)),
-            };
+        for (name, path) in self.repos {
             let service = OriginService::open(path, node.clone())
                 .with_context(|| format!("cannot serve repository `{name}`"))?;
-            catalog
-                .insert(name.clone(), service, expected)
-                .with_context(|| format!("cannot verify repository `{name}`"))?
+            service
                 .resume_waiting()
                 .with_context(|| format!("cannot read the landings waiting in `{name}`"))?;
+            catalog.insert(name, service);
         }
         catalog.compact_in_background();
         let repositories = Repositories::new(catalog, credentials);

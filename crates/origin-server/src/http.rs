@@ -210,25 +210,11 @@ enum Access {
 
 impl Repository {
     fn visible(&self, caller: &Caller) -> Result<bool, HostError> {
-        if self.state == RepoState::Suspended
-            || !self
+        Ok(self.state != RepoState::Suspended
+            && self
                 .service
                 .sees_repository(caller)
-                .map_err(HostError::new)?
-        {
-            return Ok(false);
-        }
-        let Some(expected) = self.genesis else {
-            return Ok(true);
-        };
-        let actual = self.service.genesis().map_err(HostError::new)?;
-        if actual != expected {
-            return Err(HostError::new(format!(
-                "repository {} expected genesis {expected}, found {actual}",
-                self.id
-            )));
-        }
-        Ok(true)
+                .map_err(HostError::new)?)
     }
 }
 
