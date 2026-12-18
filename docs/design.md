@@ -184,7 +184,7 @@ a function can merge with an edit to the preceding function even when
 both end alike. Deleting one of two functions with identical bodies can
 still conflict with an edit to the other.
 
-Different insertions at the same gap conflict, as does appending after
+Different insertions at the same gap normally conflict, as does appending after
 the other side removed the preceding newline. When adjacent edits both
 add lines, the diff cannot always tell which lines belong to a replacement
 and which are insertions at the shared gap. If the two edits cannot be
@@ -194,6 +194,31 @@ agreement when the overlapping edits change the number of lines. One
 side may have deleted a line that the other changed. Origin keeps both
 alternatives in that case too. A change to the executable bit travels
 with the file.
+
+The `origin-merge` crate isolates structural drivers. Its default `rust`
+feature enables Rust. The `experimental` group is empty. A build without
+drivers keeps text conflicts. Use the same feature set on clients and servers
+to reproduce clean merges. Adding a driver means registering a validator
+for an extension. It receives the base, insertion offset, two additions in
+byte order and the full candidate. Only the common code assembles bytes.
+A driver must decline unsupported syntax and limit parse work.
+
+A built-in Rust driver can reconcile a single conflicting insertion in
+a `.rs` file. Both sides must only add complete, comma-terminated fields
+at the same gap in a top-level named struct. Origin parses the fields,
+the base and the candidate with the same pinned parser everywhere.
+Each side's group stays byte-for-byte intact. The groups appear in
+lexicographic byte order, even when the sides swap places. Two names
+that collide, attributes on the struct or its fields, a parse failure,
+a recorded overlap or any other edit leaves the line merge in charge.
+
+The driver only tries small files. Both sides must fit in 64 KiB and
+the candidate must fit a 128-unit parsing budget. Each run of ASCII
+letters, digits and underscores costs one unit, as does each other
+non-whitespace byte. The budget limits parser nesting and work. No
+installed editor, compiler, external plugin or previous resolution
+changes the result. Run checks on the actual candidate. Adding fields
+can break constructors and affect layout even when the syntax is valid.
 
 When one side renames a regular file within a directory and the other
 edits it, Origin carries the edit to the new name. The original blob
@@ -1942,10 +1967,7 @@ The **swarm scenario** is a skill run from T3 Code:
 - A `Watch` trait (inotify, FSEvents) instead of polling, if polling ever
   shows up in profiles.
 - Webhooks, as a plugin.
-- Structure-aware merging could use a parser such as tree-sitter to
-  reconcile changes to different declarations inside a line overlap.
-  Files without a suitable parser and ambiguous edits would still use
-  the line merge and its conflict records.
+- More structural drivers for declarations, imports and other languages.
 - Batching several changes per acceptance, and speculative merge trains.
 - Set reconciliation (Negentropy-style) for sync.
 - Remotes on plain storage, such as S3 with conditional writes.

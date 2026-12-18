@@ -5,6 +5,7 @@ members = [
   "apps/origin-src",
   "crates/origin-client",
   "crates/origin-core",
+  "crates/origin-merge",
   "crates/origin-server",
   "crates/origin-platform",
   "crates/origin-shared",
@@ -24,6 +25,7 @@ repository = "https://github.com/sourceorigin-dev/origin"
 # Internal
 origin-client = { version = "0.1.0", path = "crates/origin-client" }
 origin-core = { version = "0.1.0", path = "crates/origin-core" }
+origin-merge = { version = "0.1.0", path = "crates/origin-merge", default-features = false }
 origin-server = { version = "0.1.0", path = "crates/origin-server" }
 origin-platform = { version = "0.1.0", path = "crates/origin-platform" }
 origin-shared = { version = "0.1.0", path = "crates/origin-shared" }
@@ -47,6 +49,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 similar = "3.2.0"
 sourceorigin-standard = "0.2.0"
+syn = { version = "=2.0.119", default-features = false, features = ["full", "parsing"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.53.3", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

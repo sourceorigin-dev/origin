@@ -1183,6 +1183,7 @@ name = "origin-core"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
+ "origin-merge",
  "origin-platform",
  "origin-shared",
  "parking_lot",
@@ -1193,6 +1194,13 @@ dependencies = [
  "toml",
  "tracing",
  "zstd",
+]
+
+[[package]]
+name = "origin-merge"
+version = "0.1.0"
+dependencies = [
+ "syn 2.0.119",
 ]
 
 [[package]]

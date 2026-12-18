@@ -425,3 +425,70 @@ fn carrying_both_inputs_matches_relocating_the_stored_result() {
         }
     }
 }
+
+#[cfg(feature = "rust")]
+#[test]
+fn rust_field_additions_preserve_bytes_and_fall_back_on_uncertainty() {
+    let repo = crate::test_repo::Repo::new("");
+    let empty = Conflicts::default();
+    let verify = |path: &str, before: &str, after: &str, a: &str, b: &str, clean: bool| {
+        let tree = |text: &str| repo.files(&[(path, &format!("{before}{text}{after}"))]);
+        let base = tree("");
+        let [left, right] = [a, b].map(tree);
+        let expected = tree(&format!("{}{}", a.min(b), a.max(b)));
+        for (one, two) in [(left, right), (right, left)] {
+            let store = &repo.store;
+            let queued = store.merge(Some(base), one, two).expect("queue");
+            let marked = store
+                .merge_marked(Some(base), one, two, ["a", "b"], [&empty; 3])
+                .expect("workspace");
+            assert_eq!(queued.conflicts.is_empty(), clean, "{before}{a}{b}{after}");
+            assert_eq!(marked.conflicts.is_empty(), clean);
+            if clean {
+                assert_eq!(queued.tree, expected);
+                assert_eq!(marked.tree, expected);
+            } else {
+                let first = |c: &Conflicts| c.hunks().next().expect("overlap").1[0];
+                assert_eq!(first(&queued.conflicts).id, first(&marked.conflicts).id);
+                assert!(first(&marked.conflicts).marked.is_some());
+            }
+        }
+    };
+    for nl in ["\n", "\r\n"] {
+        let a = format!("    pub a: u8,{nl}");
+        let b = format!("    pub b: Vec<u8>,{nl}    c: bool,{nl}");
+        for pos in 0..=3 {
+            let fields = ["i: usize,", "j: u32,", "k: bool,"].map(|s| format!("{s}{nl}"));
+            let before = format!("pub struct S {{{nl}{}", fields[..pos].concat());
+            let after = format!("{}}}{nl}fn other() {{}}", fields[pos..].concat());
+            verify("src/lib.rs", &before, &after, &a, &b, true);
+            verify("src/lib.txt", &before, &after, &a, &b, false);
+            verify(
+                "src/lib.rs",
+                &before,
+                &after,
+                &a,
+                &format!("    pub a: u16,{nl}"),
+                false,
+            );
+        }
+    }
+    for (before, after) in [
+        ("#[repr(C)]\nstruct S {\n", "}\n"),
+        ("struct S {\n", "a: u8,\n}\n"),
+        ("enum S {\n", "}\n"),
+        ("macro_call! {\n", "}\n"),
+        ("const S: &str = r#\"\n", "\"#;\n"),
+        ("struct S {\n", ""),
+    ] {
+        verify("s.rs", before, after, "a: u32,\n", "b: bool,\n", false);
+    }
+    for field in [
+        "a: u32\n",
+        "a: u32, // note\n",
+        "#[cfg(test)] a: u8,\n",
+        "a: u32, c: u8,\n",
+    ] {
+        verify("s.rs", "struct S {\n", "}\n", field, "b: bool,\n", false);
+    }
+}
