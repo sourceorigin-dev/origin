@@ -3963,6 +3963,22 @@
                   "paths"
                 ],
                 "properties": {
+                  "hunks": {
+                    "type": "object",
+                    "description": "The conflicting line ranges for paths that could be compared as text.",
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ConflictHunk"
+                      }
+                    },
+                    "propertyNames": {
+                      "type": "string",
+                      "examples": [
+                        "src/main.rs"
+                      ]
+                    }
+                  },
                   "paths": {
                     "type": "array",
                     "items": {
@@ -3992,6 +4008,51 @@
         "examples": [
           "3fa2c1d0e9b84f6a7c5d2e1f0a9b8c7d"
         ]
+      },
+      "ConflictHunk": {
+        "type": "object",
+        "description": "One overlap that a three-way text merge could not resolve.",
+        "required": [
+          "base",
+          "ours",
+          "theirs"
+        ],
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/LineRange",
+            "description": "Lines in the common ancestor."
+          },
+          "id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Digest",
+                "description": "Identifies this overlap across edits. Absent on older revisions."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "marked": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LineRange",
+                "description": "The marked block in a working copy, including both marker lines."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ours": {
+            "$ref": "#/components/schemas/LineRange",
+            "description": "Lines on the first side. For a landing, the proposed change or source target."
+          },
+          "theirs": {
+            "$ref": "#/components/schemas/LineRange",
+            "description": "Lines on the second side. For a landing, the destination target."
+          }
+        }
       },
       "Digest": {
         "type": "string",
@@ -4504,6 +4565,26 @@
           "read",
           "write"
         ]
+      },
+      "LineRange": {
+        "type": "object",
+        "description": "A span of lines in a merge input or the marked working copy.",
+        "required": [
+          "start",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "description": "How many lines. Zero denotes the gap before `start`.",
+            "minimum": 0
+          },
+          "start": {
+            "type": "integer",
+            "description": "The first line, numbered from one.",
+            "minimum": 0
+          }
+        }
       },
       "Listed": {
         "type": "object",

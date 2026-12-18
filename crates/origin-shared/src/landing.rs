@@ -1,5 +1,6 @@
 //! Landings: what a target's queue is asked to land, and the outcome.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::policy::Requirement;
@@ -121,6 +122,9 @@ pub enum Blocked {
         statement: StatementId,
         /// The paths, sorted.
         paths: Vec<RepoPath>,
+        /// The conflicting line ranges for paths that could be compared as text.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        hunks: BTreeMap<RepoPath, Vec<ConflictHunk>>,
     },
 }
 

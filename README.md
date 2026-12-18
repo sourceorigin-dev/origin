@@ -252,7 +252,8 @@ token expires: then `origin land --status` says so, and it waits for
 someone to land it again.
 
 `land`, `pull` and `converge` combine independent edits to the same text
-file. For overlapping edits, run `origin
+file. When edits overlap, `origin land --status` shows the lines in the
+source, target and common base. For a change on the target, run `origin
 pull` in its working copy. Review each block between `<<<<<<<`, `=======`
 and `>>>>>>>`, replace it with the lines you want, then run `origin land`.
 `origin status` shows where the remaining blocks start. A binary conflict

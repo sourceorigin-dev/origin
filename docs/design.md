@@ -200,7 +200,9 @@ deletion and an insertion, deleting the same line on the other side
 leaves the insertion in place. Repeated lines can also admit several
 alignments. Review the merged text when the position of a line matters.
 
-1. Run `origin land --status` to see which paths blocked a landing.
+1. Run `origin land --status` to see which paths blocked a landing. For
+   text overlaps, it shows the lines in the source, destination and base.
+   A gap is named by the line that would follow it.
 2. In the working copy of a change on that target, run `origin pull`.
    It keeps the clean edits and marks each unresolved overlap. You can
    also encounter these blocks when you run `origin converge`.
@@ -211,7 +213,9 @@ alignments. Review the merged text when the position of a line matters.
 
 A `core.conflict` statement lists each unresolved path and the content
 written there. For each text overlap it also records the line ranges in
-the three inputs and, for a working copy, the marked block. Lines start at one and a count of zero denotes an insertion
+the three inputs and, for a working copy, the marked block. The
+landing API returns the ranges in `hunks` for files the caller may read,
+keyed by path. Lines start at one and a count of zero denotes an insertion
 point.
 
 Each new text overlap has a 64-digit id, the BLAKE3 digest of the
