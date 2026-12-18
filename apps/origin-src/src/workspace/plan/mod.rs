@@ -9,6 +9,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use origin_shared::landing::ConflictHunk;
+use origin_shared::object::work::{Choice, Recipe, Step, Work};
 use origin_shared::{
     Digest, EncodedObject, EntryKind, EntryName, Record, RecordId, RepoPath, Revision, RevisionId,
     Tree, TreeEntry, TreeId,
@@ -37,6 +38,7 @@ pub struct Decision {
 
 struct Edit {
     tree: TreeId,
+    steps: Vec<Step>,
     conflicts: Conflicts,
 }
 
@@ -157,7 +159,65 @@ impl Workspace {
         Ok(offsets[start]..offsets[end])
     }
 
-    /// Applies decisions from a JSON file or a saved plan id. Returns the plan id.
+    fn writes(&self, before: TreeId, after: TreeId) -> Result<Vec<Step>> {
+        Ok(self
+            .store
+            .diff(before, after)?
+            .into_iter()
+            .map(|change| Step::Write(Recipe::key(&change.path)))
+            .collect())
+    }
+
+    fn recorded_choices(&mut self, source: &str) -> Result<(Digest, Vec<Decision>)> {
+        let copy = self.snapshot()?;
+        let id = copy.find_revision(source)?;
+        let revision = self.store.get(id)?;
+        let Work::Plan(recipe) = revision.work else {
+            anyhow::bail!("revision has no recorded decisions");
+        };
+        let mut choices = BTreeMap::new();
+        for step in recipe.steps {
+            let Step::Resolve(choice) = step else {
+                anyhow::bail!("expected a resolution revision");
+            };
+            ensure!(
+                choices.insert(choice.id, choice).is_none(),
+                "duplicate decision"
+            );
+        }
+        self.need(&[RecordId::Revision(id)])?;
+        let mut selected = Vec::new();
+        let mut file = None;
+        for mut decision in self.decisions()? {
+            let Some(choice) = choices.remove(&decision.id) else {
+                continue;
+            };
+            ensure!(
+                choice.path == Recipe::key(&decision.path) && choice.expected == decision.expected,
+                "stale conflict {}",
+                decision.id
+            );
+            if file.as_ref().is_none_or(|(path, _)| path != &decision.path) {
+                let (_, bytes) = Self::editable(&self.store, revision.snapshot, &decision.path)?;
+                file = Some((decision.path.clone(), bytes));
+            }
+            let start = usize::try_from(choice.offset)?;
+            let end = start
+                .checked_add(usize::try_from(choice.length)?)
+                .context("invalid choice length")?;
+            let text = file
+                .as_ref()
+                .and_then(|(_, bytes)| bytes.get(start..end))
+                .context("invalid choice range")?;
+            decision.replacement = Some(str::from_utf8(text)?.to_owned());
+            selected.push(decision);
+        }
+        ensure!(choices.is_empty(), "unknown or already resolved conflict");
+        Ok((recipe.digest, selected))
+    }
+
+    /// Applies decisions from a JSON file, a saved digest or `rev:<revision>`.
+    /// Returns the plan id. Takes the shared collection lock.
     ///
     /// # Errors
     ///
@@ -166,18 +226,30 @@ impl Workspace {
     /// Also fails if the plan, files or revision cannot be read or written.
     pub fn apply_decisions(&mut self, source: &str) -> Result<Digest> {
         let plans = self.store.root().join("resolutions");
-        let mut decisions: Vec<Decision> =
-            serde_json::from_slice(&Self::read_plan(&plans, source)?)?;
+        let (expected, mut decisions): (_, Vec<Decision>) =
+            if let Some(rev) = source.strip_prefix("rev:") {
+                let (digest, selected) = self.recorded_choices(rev)?;
+                (Some(digest), selected)
+            } else {
+                (
+                    None,
+                    serde_json::from_slice(&Self::read_plan(&plans, source)?)?,
+                )
+            };
         decisions.retain(|d| d.replacement.is_some());
         decisions.sort_by_key(|d| d.id);
         ensure!(!decisions.is_empty(), "no replacements selected");
         let encoded = serde_json::to_vec(&decisions)?;
         let plan = Digest::of(&encoded);
+        ensure!(
+            expected.is_none_or(|digest| digest == plan),
+            "recorded choices do not match their digest"
+        );
         let copy = self.snapshot_for_edit()?;
         let copy = self.following(copy)?;
         let edit = self.resolve_tree(copy.files, &copy.conflicts, &decisions)?;
         self.write_durably(plans.join(plan.to_hex()), &encoded)?;
-        self.publish_edits(copy, plan, &edit)?;
+        self.publish_edits(copy, plan, edit)?;
         Ok(plan)
     }
 
@@ -187,6 +259,7 @@ impl Workspace {
         conflicts: &Conflicts,
         decisions: &[Decision],
     ) -> Result<Edit> {
+        let mut steps = Vec::with_capacity(decisions.len());
         let mut pending = BTreeMap::new();
         for decision in decisions {
             ensure!(
@@ -233,6 +306,13 @@ impl Workspace {
                     "invalid replacement for {}",
                     choice.id
                 );
+                steps.push(Step::Resolve(Choice {
+                    path: Recipe::key(path),
+                    id: choice.id,
+                    expected: choice.expected,
+                    offset: u64::try_from(output.len())?,
+                    length: u64::try_from(text.len())?,
+                }));
                 output.extend_from_slice(text.as_bytes());
                 cursor = span.end;
             }
@@ -245,7 +325,11 @@ impl Workspace {
         ensure!(pending.is_empty(), "unknown or already resolved conflict");
         ensure!(tree != input, "unchanged plan");
         let conflicts = conflicts.clone().after_edit(&self.store, tree)?;
-        Ok(Edit { tree, conflicts })
+        Ok(Edit {
+            tree,
+            steps,
+            conflicts,
+        })
     }
 
     fn read_plan(plans: &Path, source: &str) -> Result<Vec<u8>> {
@@ -330,12 +414,26 @@ impl Workspace {
         Ok(entry.context("missing root")?.id.into())
     }
 
-    fn commit_edit(&mut self, copy: WorkingCopy, tree: TreeId, plan: Digest) -> Result<()> {
+    fn commit_edit(
+        &mut self,
+        copy: WorkingCopy,
+        tree: TreeId,
+        plan: Digest,
+        steps: Vec<Step>,
+    ) -> Result<()> {
         let conflicts = copy.conflicts.clone().after_edit(&self.store, tree)?;
-        self.publish_edits(copy, plan, &Edit { tree, conflicts })
+        self.publish_edits(
+            copy,
+            plan,
+            Edit {
+                tree,
+                steps,
+                conflicts,
+            },
+        )
     }
 
-    fn publish_edits(&mut self, copy: WorkingCopy, plan: Digest, edit: &Edit) -> Result<()> {
+    fn publish_edits(&mut self, copy: WorkingCopy, plan: Digest, edit: Edit) -> Result<()> {
         let mut copy = self.record_snapshot(copy)?;
         let mut layers = Vec::new();
         let (id, lower) =
@@ -350,13 +448,17 @@ impl Workspace {
         &self,
         old: RevisionId,
         revision: Revision,
-        edit: &Edit,
+        edit: Edit,
         plan: Digest,
         layers: &mut Vec<Vec<EncodedObject>>,
     ) -> (RevisionId, Revision) {
         let revision = Revision {
             timestamp: self.store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Plan(Box::new(Recipe {
+                input: revision.snapshot,
+                digest: plan,
+                steps: edit.steps,
+            })),
             predecessors: vec![old],
             snapshot: edit.tree,
             author: self.config.user(),

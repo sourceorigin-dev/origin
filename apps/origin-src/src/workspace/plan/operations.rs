@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use anyhow::{Context, Result, ensure};
 use origin_shared::landing::LineRange;
+use origin_shared::object::work::{Paths, Recipe, Step, Transfer};
 use origin_shared::{Digest, EncodedObject, EntryKind, RepoPath, TreeEntry, TreeId};
 use serde::{Deserialize, Serialize};
 
@@ -152,7 +153,8 @@ impl Workspace {
         );
         let mut touched = BTreeSet::new();
         let mut tree = copy.files;
-        let mut independent = true;
+        let mut steps = Vec::with_capacity(plan.operations.len());
+        let mut repeated = BTreeSet::new();
         for op in &plan.operations {
             let (source, destination) = match op {
                 Operation::Replace { path, .. } => (path, None),
@@ -161,10 +163,16 @@ impl Workspace {
                 }
             };
             let (entry, bytes) = Self::editable(&self.store, tree, source)?;
-            independent &=
-                touched.insert(source) && destination.is_none_or(|to| touched.insert(to));
+            for path in std::iter::once(source).chain(destination) {
+                if !touched.insert(path) {
+                    repeated.insert(Recipe::key(path));
+                }
+            }
             let previous = if rebasing {
-                ensure!(independent, "a rebased plan can touch each file once");
+                ensure!(
+                    repeated.is_empty(),
+                    "a rebased plan can touch each file once"
+                );
                 let (old, original) = Self::editable(&self.store, plan.base, source)?;
                 ensure!(old.kind == entry.kind, "source kind changed");
                 Some(original)
@@ -188,12 +196,17 @@ impl Workspace {
                     "changed or repeated destination"
                 );
             }
+            let paths = |to: &RepoPath| Paths {
+                from: Recipe::key(source),
+                to: Recipe::key(to),
+            };
             match op {
                 Operation::Replace { range, text, .. } => {
                     ensure!(
                         previous.is_none_or(|original| original == bytes),
                         "changed replacement input"
                     );
+                    steps.push(Step::Write(Recipe::key(source)));
                     tree = self.splice(
                         tree,
                         source,
@@ -204,6 +217,7 @@ impl Workspace {
                     )?;
                 }
                 Operation::Rename { to, .. } => {
+                    steps.push(Step::Rename(paths(to)));
                     ensure!(target.is_none(), "destination already exists");
                     tree = self.set_file(tree, source, None)?;
                     tree = self.set_file(tree, to, Some(entry))?;
@@ -217,6 +231,15 @@ impl Workspace {
                         &bytes,
                         *range,
                     )?;
+                    steps.push(Step::Move(Transfer {
+                        original: None,
+                        paths: paths(to),
+                        start: u64::try_from(range.start)?,
+                        count: u64::try_from(
+                            bytes[span.clone()].split_inclusive(|&b| b == b'\n').count(),
+                        )?,
+                        before: u64::try_from(*before)?,
+                    }));
                     let (dest, content) = if target.is_some() {
                         Self::editable(&self.store, tree, to)?
                     } else {
@@ -247,7 +270,25 @@ impl Workspace {
             self.store.root().join("operations").join(id.to_hex()),
             &encoded,
         )?;
-        self.commit_edit(copy, tree, id)?;
+        if !repeated.is_empty() {
+            let mut transferred = BTreeSet::new();
+            steps.retain(|step| {
+                let paths = match step {
+                    Step::Rename(paths) => paths,
+                    Step::Move(t) => &t.paths,
+                    _ => return false,
+                };
+                if repeated.contains(&paths.from) || repeated.contains(&paths.to) {
+                    return false;
+                }
+                transferred.extend([paths.from, paths.to]);
+                true
+            });
+            let mut writes = self.writes(copy.files, tree)?;
+            writes.retain(|step| !matches!(step, Step::Write(key) if transferred.contains(key)));
+            steps.extend(writes);
+        }
+        self.commit_edit(copy, tree, id, steps)?;
         Ok(id)
     }
 
