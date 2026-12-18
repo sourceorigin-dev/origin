@@ -591,3 +591,20 @@ fn compose_agents(bencher: Bencher<'_, '_>, count: usize) {
     );
     bencher.counter(ItemsCount::new(count)).bench_local(combine);
 }
+
+#[divan::bench(args=[1,4,12],sample_count=50)]
+fn rust_methods(bencher: Bencher<'_, '_>, count: usize) {
+    let repo = Repo::new("[]");
+    let [base, left, right] = ["", "fn a(&self) {}\n", "fn b(&self) {}\n"].map(|addition| {
+        let mut file = String::from("struct S;\nimpl S {\n");
+        for i in 0..count {
+            writeln!(file, "fn m{i}(&self) {{}}").expect("method");
+        }
+        file.push_str(addition);
+        file.push_str("}\n");
+        repo.file_tree("lib.rs", file.as_bytes())
+    });
+    let run = || repo.store.merge(Some(base), left, right).expect("merge");
+    assert!(run().conflicts.is_empty());
+    bencher.bench_local(run);
+}

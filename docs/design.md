@@ -205,18 +205,23 @@ byte order and the full candidate. Only the common code assembles bytes.
 A driver must decline unsupported syntax and limit parse work.
 
 A built-in Rust driver can reconcile a single conflicting insertion in
-a `.rs` file. Both sides must only add complete, comma-terminated fields
-at the same gap in a top-level named struct. Origin tokenizes the base
-and candidate with a pinned Rust lexer and parses the changed declaration
-and each added field.
+a `.rs` file. It accepts distinct, complete fields in a named struct,
+one method per side in an inherent implementation, or independent
+top-level functions, type aliases, structs, enums and simple imports.
+For a top-level insertion both surrounding fragments must consist of
+supported complete items. Origin compares names in Unicode NFC, including import aliases,
+and declines glob and grouped imports. It does not
+reorder existing fields, variants or functions.
+
 Each side's group stays byte-for-byte intact. The groups appear in
 lexicographic byte order, even when the sides swap places. Two names
-that collide, non-documentation attributes, a parse failure,
-a recorded overlap or any other edit leaves the line merge in charge.
+that collide, unsupported attributes, a parse failure, a recorded
+overlap or any other edit leaves the line merge in charge.
 
-Each input side can be up to 512 KiB. Origin parses only the changed
-declaration, with a budget of 128 tokens including nested groups.
-Documentation on existing fields is allowed. Inserting a field between
+Each input side can be up to 512 KiB. Origin uses a pinned Rust lexer
+and parser with a budget of 128 tokens per parsed fragment, including
+nested groups. For fields and methods the surrounding file stays
+outside that budget. Documentation on existing fields is allowed. Inserting a field between
 a doc comment and its field still conflicts. No
 installed editor, compiler, external plugin or previous resolution
 changes the result. Run checks on the actual candidate. Adding fields
