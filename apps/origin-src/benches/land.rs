@@ -7,6 +7,7 @@
 
 #![expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
 
+use std::fmt::Write;
 use std::thread;
 
 use divan::Bencher;
@@ -81,6 +82,10 @@ impl Repo {
     /// Writes a change made on `base`, a tip of `main`, that adds the file
     /// `file-<n>`.
     fn change(&self, n: usize, base: AcceptanceId) -> ChangeId {
+        self.edit(n, base, format!("file-{n}"), &format!("fn f{n}() {{}}\n"))
+    }
+
+    fn edit(&self, n: usize, base: AcceptanceId, name: String, text: &str) -> ChangeId {
         let mut tree: Tree = self
             .store
             .get(
@@ -91,9 +96,9 @@ impl Repo {
                     .state,
             )
             .expect("`get()` succeeds");
-        let content = EncodedObject::blob(format!("fn f{n}() {{}}\n").as_bytes());
+        let content = EncodedObject::blob(text.as_bytes());
         tree.insert(
-            EntryName::new(format!("file-{n}")).expect("the file name is valid"),
+            EntryName::new(name).expect("the file name is valid"),
             TreeEntry {
                 kind: EntryKind::File,
                 id: content.id(),
@@ -165,6 +170,33 @@ fn land_rebased(bencher: Bencher<'_, '_>) {
         .with_inputs(|| {
             n += 1;
             repo.change(n, first)
+        })
+        .bench_local_values(|change| repo.land(change));
+}
+
+/// Lands one edit in a 1,000-line file or every tenth line in a 64,000-line
+/// file after another line changed on the tip.
+#[divan::bench(args = [1_000, 64_000], sample_count = 50, sample_size = 1)]
+fn land_same_file(bencher: Bencher<'_, '_>, size: usize) {
+    let repo = Repo::new("[]");
+    let mut lines: Vec<_> = (0..size).map(|i| format!("line {i}\n")).collect();
+    let edit = |n, base, text: String| repo.edit(n, base, "shared".into(), &text);
+    repo.land(edit(0, repo.tip(), lines.concat()));
+    let mut n = 0;
+    bencher
+        .with_inputs(|| {
+            let base = repo.tip();
+            n += 1;
+            let mut concurrent = lines.clone();
+            concurrent[101] = format!("first {n}\n");
+            repo.land(edit(2 * n, base, concurrent.concat()));
+            let stride = if size == 1_000 { size } else { 10 };
+            for i in (0..size).step_by(stride) {
+                lines[i] = format!("second {n} line {i}\n");
+            }
+            let change = edit(2 * n + 1, base, lines.concat());
+            lines[101].clone_from(&concurrent[101]);
+            change
         })
         .bench_local_values(|change| repo.land(change));
 }
@@ -268,4 +300,68 @@ fn concurrent_proposers(bencher: Bencher<'_, '_>, proposers: usize) {
             });
             (repo, changes)
         });
+}
+
+impl Repo {
+    fn sections(count: usize, value: &str) -> String {
+        let mut text = String::new();
+        for i in 0..count {
+            writeln!(text, "section {i}\n{value}").expect("write fixture");
+        }
+        text
+    }
+
+    fn file_tree(&self, name: &str, text: &[u8]) -> origin_shared::TreeId {
+        let file = EncodedObject::blob(text);
+        let mut tree = Tree::default();
+        tree.insert(
+            EntryName::new(name).expect("file name"),
+            TreeEntry {
+                kind: EntryKind::File,
+                id: file.id(),
+            },
+        );
+        let tree = tree.encode();
+        let id = tree.id().into();
+        self.store.write_all(&[file, tree]).expect("write fixture");
+        id
+    }
+}
+
+#[divan::bench(args=[1,100,500],sample_count=50)]
+fn relocate_reversed(bencher: Bencher<'_, '_>, count: usize) {
+    let repo = Repo::new("[]");
+    let [base, left, right] = ["base", "ours", "theirs"].map(|v| {
+        let text = Repo::sections(count, v);
+        repo.file_tree("file", text.as_bytes())
+    });
+    let empty = origin_src::conflict::Conflicts::default();
+    let merge = repo
+        .store
+        .merge_marked(Some(base), left, right, ["left", "right"], [&empty; 3])
+        .expect("merge");
+    repo.store
+        .write_all(&merge.objects)
+        .expect("write merged tree");
+    let tree: Tree = repo.store.get(merge.tree).expect("read tree");
+    let data = repo
+        .store
+        .try_blob(tree.get("file").expect("file entry").id)
+        .expect("read blob")
+        .expect("merged bytes");
+    let lines: Vec<_> = data.split_inclusive(|&b| b == b'\n').collect();
+    let mut changed = b"prefix\n".to_vec();
+    for block in lines.as_chunks::<6>().0.iter().rev() {
+        changed.extend(block.concat());
+    }
+    let snapshot = repo.file_tree("file", &changed);
+    let locate = || {
+        merge
+            .conflicts
+            .clone()
+            .after_edit(&repo.store, snapshot)
+            .expect("relocate")
+    };
+    assert_eq!(locate().hunks().next().expect("conflicts").1.len(), count);
+    bencher.bench_local(locate);
 }
