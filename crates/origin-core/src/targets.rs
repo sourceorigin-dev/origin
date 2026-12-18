@@ -27,6 +27,17 @@ pub(crate) fn describe(head: Option<Head>) -> String {
     head.map_or_else(|| "nothing".to_owned(), |head| head.to_string())
 }
 
+/// Where [`Store::append_chain`] appends a batch of acceptances.
+#[derive(Clone, Copy)]
+enum Onto {
+    /// After the latest acceptance; a target this store holds nothing of
+    /// starts at seq 0.
+    Latest,
+    /// Onto this head, which this store held when the batch was fetched; a
+    /// target this store holds nothing of starts at the batch's first seq.
+    Fetched(Option<Head>),
+}
+
 /// The files of one target.
 struct TargetFiles {
     dir: PathBuf,
@@ -454,32 +465,35 @@ impl<P: Platform> Store<P> {
         acceptances: &[Acceptance],
         with: &[EncodedObject],
     ) -> Result<(), StoreError> {
-        self.append_chain(target, acceptances, with, false)
+        self.append_chain(target, acceptances, with, Onto::Latest)
     }
 
-    /// Appends `acceptances` fetched from a remote, like [`Store::append_all`],
+    /// Appends `acceptances` fetched from a remote onto `from`, this store's
+    /// head of `target` when they were fetched, like [`Store::append_all`],
     /// except that a target this store holds nothing of yet starts at the
     /// first of them, whatever its seq.
     ///
     /// # Errors
     ///
-    /// Fails like [`Store::append_all`].
+    /// Fails like [`Store::append_all`], and with [`StoreError::Conflict`] if
+    /// the head is no longer `from`.
     pub fn append_fetched(
         &self,
         target: &TargetName,
+        from: Option<Head>,
         acceptances: &[Acceptance],
     ) -> Result<(), StoreError> {
-        self.append_chain(target, acceptances, &[], true)
+        self.append_chain(target, acceptances, &[], Onto::Fetched(from))
     }
 
-    /// Appends like [`Store::append_all`]. With `anywhere`, a target this store
-    /// holds nothing of starts at the first of `acceptances`.
+    /// Appends `acceptances` like [`Store::append_all`], or like
+    /// [`Store::append_fetched`] when `onto` is [`Onto::Fetched`].
     fn append_chain(
         &self,
         target: &TargetName,
         acceptances: &[Acceptance],
         with: &[EncodedObject],
-        anywhere: bool,
+        onto: Onto,
     ) -> Result<(), StoreError> {
         let Some(first) = acceptances.first() else {
             return Ok(());
@@ -523,8 +537,17 @@ impl<P: Platform> Store<P> {
                 _ => return Err(StoreError::Malformed(files.log())),
             }
         }
+        if let Onto::Fetched(from) = onto
+            && from != latest
+        {
+            return Err(StoreError::Conflict {
+                target: target.clone(),
+                expected: first.body().seq,
+                actual: latest,
+            });
+        }
         let start = match latest {
-            None if anywhere => first.body().seq,
+            None if matches!(onto, Onto::Fetched(_)) => first.body().seq,
             None => 0,
             Some(_) => saved,
         };

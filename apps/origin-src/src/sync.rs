@@ -567,7 +567,8 @@ impl<'a> Sync<'a> {
         let mut advanced = Vec::new();
         for chain in chains {
             let acceptances: Vec<_> = chain.acceptances.into_iter().map(|(_, a)| a).collect();
-            self.store.append_fetched(&chain.target, &acceptances)?;
+            self.store
+                .append_fetched(&chain.target, chain.from, &acceptances)?;
             advanced.push(Advanced {
                 target: chain.target,
                 from: chain.from,

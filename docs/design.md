@@ -1153,7 +1153,9 @@ number; it may run past it if the remote advanced since. An advertised tip
 no newer than this node's must match the acceptance this node holds at that
 seq, if it holds one; otherwise the histories have diverged. Only seq 0 may
 omit `prev`, and every later entry must follow its predecessor.
-The store checks the whole batch before saving the start of a new chain.
+The store checks the whole batch before saving the start of a new chain,
+and appends it only onto the head the fetch started from, so a fetch that
+ran alongside another can't extend what that one appended.
 
 Each new policy snapshot must contain a valid `policy.toml` naming an
 authority for `policy`. The fetch reads an advance's snapshot only once
