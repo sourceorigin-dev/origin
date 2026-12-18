@@ -1,6 +1,7 @@
 //! Checked edits and reusable decisions for tagged conflicts.
 
 mod operations;
+mod review;
 pub use operations::{Operation, OperationPlan};
 
 use std::collections::BTreeMap;
