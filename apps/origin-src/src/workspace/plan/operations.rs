@@ -262,12 +262,7 @@ impl Workspace {
             &encoded,
         )?;
         if !independent {
-            steps = self
-                .store
-                .diff(copy.files, tree)?
-                .into_iter()
-                .map(|change| Step::Write(Recipe::key(&change.path)))
-                .collect();
+            steps = self.writes(copy.files, tree)?;
         }
         self.commit_edit(copy, tree, id, steps)?;
         Ok(id)

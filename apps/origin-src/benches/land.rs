@@ -525,3 +525,31 @@ impl Repo {
         bencher.bench_local(run);
     }
 }
+
+#[divan::bench(args=[1,10,100,1000],sample_count=20)]
+fn compose_agents(bencher: Bencher<'_, '_>, count: usize) {
+    let repo = Repo::new("[]");
+    let empty = Tree::default().encode();
+    repo.store
+        .write_all(std::slice::from_ref(&empty))
+        .expect("base");
+    let sides: Vec<_> = (0..count)
+        .map(|i| repo.file_tree(&format!("file-{i}"), b"added\n"))
+        .collect();
+    let combine = || {
+        repo.store
+            .compose(empty.id().into(), &sides)
+            .expect("read")
+            .expect("independent")
+    };
+    let merged = combine();
+    repo.store.write_all(&merged.objects).expect("merged");
+    assert_eq!(
+        repo.store
+            .diff(empty.id().into(), merged.tree)
+            .expect("diff")
+            .len(),
+        count
+    );
+    bencher.counter(ItemsCount::new(count)).bench_local(combine);
+}

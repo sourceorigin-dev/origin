@@ -788,6 +788,24 @@ The submitted JSON stays local in
 `.origin/operations`. Pass the digest to `origin apply` to replay the
 plan on a matching input, or share the JSON directly.
 
+### Combine work in a batch
+
+Start a fresh workspace on the common input tree. Run
+`origin combine <revision> <revision> ...` with the agents' revision
+ids or change ids. Origin checks the bases and unresolved conflicts,
+reads independent differences in parallel for large batches, groups
+them by path and builds the output directories once. Input order and
+repeated ids do not affect the result. The printed digest identifies
+the sorted set of revisions.
+
+This command requires full read access. Identical edits coalesce.
+Two versions of one regular file can merge by text or structure.
+Three distinct versions of a file, competing recorded transfers from
+the same source, incompatible edits or file/directory
+collisions stop the batch before checkout. Combine smaller groups or
+resolve the overlap separately. Review and land the resulting change
+through the normal queue. The original changes remain independent.
+
 ## The landing queue
 
 The service behind every API call, `OriginService`, lives as long as its
