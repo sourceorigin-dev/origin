@@ -130,11 +130,15 @@ impl<P: Platform> Store<P> {
         let mut inputs = sides.to_vec();
         inputs.sort_unstable();
         inputs.dedup();
-        let read = |chunk: &[TreeId]| {
-            chunk
-                .iter()
-                .map(|&id| self.diff(base, id))
-                .collect::<Result<Vec<_>, _>>()
+        let root = self.get(base)?;
+        let read = |chunk: &[TreeId]| -> Result<_, StoreError> {
+            let mut changes = Vec::new();
+            for &id in chunk {
+                if id != base {
+                    self.diff_entries(&RepoPath::root(), &root, &self.get(id)?, &mut changes)?;
+                }
+            }
+            Ok(changes)
         };
         let chunks = if inputs.len() < 32 {
             vec![read(&inputs)]
@@ -143,7 +147,7 @@ impl<P: Platform> Store<P> {
         };
         let mut groups = BTreeMap::new();
         for chunk in chunks {
-            for change in chunk?.into_iter().flatten() {
+            for change in chunk? {
                 let (_, versions) = groups
                     .entry(change.path)
                     .or_insert((change.old, Vec::new()));
