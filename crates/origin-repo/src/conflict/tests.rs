@@ -373,3 +373,62 @@ fn identical_conflicts_keep_their_ids_through_reordering_and_partial_edits() {
         assert_eq!(draft.hunks[0].marked, None);
     }
 }
+
+#[test]
+fn carrying_both_inputs_matches_relocating_the_stored_result() {
+    use crate::test_repo::{Repo, build};
+    let repo = Repo::new("");
+    let store = &repo.store;
+    let snapshot = |text: &str| {
+        store
+            .write_all(&[EncodedObject::blob(text.as_bytes())])
+            .expect("write fixture");
+        build(store, &[("file", text)])
+    };
+    let empty = Conflicts::default();
+    let base = snapshot("one\nmid\ntwo\n");
+    let side = |values: [&str; 2]| {
+        let [a, b] = values.map(snapshot);
+        let merge = store
+            .merge_marked(Some(base), a, b, ["left", "right"], [&empty; 3])
+            .expect("mark one block");
+        store.write_all(&merge.objects).expect("write side");
+        merge
+    };
+    let a = side(["x\nmid\ntwo\n", "y\nmid\ntwo\n"]);
+    let b = side(["one\nmid\nx\n", "one\nmid\ny\n"]);
+    for (left, right) in [(&a, &b), (&b, &a)] {
+        let merge = store
+            .merge_marked(
+                Some(base),
+                left.tree,
+                right.tree,
+                ["l", "r"],
+                [&empty, &left.conflicts, &right.conflicts],
+            )
+            .expect("merge sides");
+        store.write_all(&merge.objects).expect("write output");
+        assert!(merge.conflicts.is_empty());
+        assert_eq!(merge.locations.len(), 1);
+        for input in [left, right] {
+            let carried = input
+                .conflicts
+                .clone()
+                .carry(store, &merge, &empty)
+                .expect("carry");
+            assert_eq!(
+                carried,
+                input
+                    .conflicts
+                    .clone()
+                    .after_edit(store, merge.tree)
+                    .expect("relocate")
+            );
+            let hunk = carried.hunks().next().expect("survives").1[0];
+            assert_eq!(
+                hunk.marked.expect("range").start,
+                if hunk.base.start == 1 { 1 } else { 7 }
+            );
+        }
+    }
+}
