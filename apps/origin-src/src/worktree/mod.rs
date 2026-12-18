@@ -162,6 +162,123 @@ impl<'a> Dirs<'a> {
     }
 }
 
+/// The files a move removes and their directories, for asking whether a path
+/// names one of them.
+struct Removed<'c> {
+    root: &'c Path,
+    changes: &'c [FileChange],
+    paths: OnceLock<HashMap<String, Vec<(&'c str, bool)>>>,
+    added: OnceLock<HashMap<String, HashSet<&'c str>>>,
+}
+
+/// How a path names a file or directory the move removes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spelling {
+    /// The path the move removes it at.
+    Same,
+    /// Another spelling of that path, which a case-insensitive volume takes
+    /// for it.
+    Other,
+}
+
+impl<'c> Removed<'c> {
+    fn new(root: &'c Path, changes: &'c [FileChange]) -> Self {
+        Self {
+            root,
+            changes,
+            paths: OnceLock::new(),
+            added: OnceLock::new(),
+        }
+    }
+
+    /// Returns whether the move also adds a file at or below another
+    /// spelling of `prefix`, which a case-insensitive volume can't keep
+    /// apart from `prefix`.
+    fn respelled(&self, prefix: &str) -> bool {
+        let added = self.added.get_or_init(|| {
+            let mut added: HashMap<_, HashSet<_>> = HashMap::new();
+            for change in self.changes.iter().filter(|change| change.old.is_none()) {
+                let path = change.path.as_str();
+                let dirs = path.match_indices('/').map(|(index, _)| &path[..index]);
+                for spelling in dirs.chain(std::iter::once(path)) {
+                    added
+                        .entry(spelling.to_lowercase())
+                        .or_default()
+                        .insert(spelling);
+                }
+            }
+            added
+        });
+        added
+            .get(&prefix.to_lowercase())
+            .is_some_and(|spellings| spellings.iter().any(|&spelling| spelling != prefix))
+    }
+
+    /// Returns how `path`, below the root, names a file the move removes or
+    /// one of its directories. Returns `None` if it names neither, or finds a
+    /// file where the move removes a directory or the reverse. Another
+    /// spelling counts only if it differs in case alone and finds that same
+    /// directory, or that same file with a single link. Fails if `path`, or a
+    /// removed path that differs from it only in case, cannot be inspected.
+    fn spelling(&self, path: &Path) -> Result<Option<Spelling>, SnapshotError> {
+        let relative = path.strip_prefix(self.root).unwrap_or(path).to_str();
+        let Some(relative) = relative else {
+            return Ok(None);
+        };
+        let Some(removed) = self.paths().get(&relative.to_lowercase()) else {
+            return Ok(None);
+        };
+        let Some(found) = Seen::metadata(path)? else {
+            return Ok(None);
+        };
+        let kin = removed
+            .iter()
+            .filter(|&&(_, dir)| dir == found.is_dir())
+            .map(|&(removed, _)| removed);
+        if kin.clone().any(|removed| removed == relative) {
+            return Ok(Some(Spelling::Same));
+        }
+        if !found.is_dir() && found.nlink() > 1 {
+            return Ok(None);
+        }
+        for other in kin {
+            if let Some(metadata) = Seen::metadata(&self.root.join(other))?
+                && (metadata.dev(), metadata.ino()) == (found.dev(), found.ino())
+            {
+                return Ok(Some(Spelling::Other));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Returns the paths of the files the move removes and of their
+    /// directories, by path in lowercase, each with whether it is a directory.
+    fn paths(&self) -> &HashMap<String, Vec<(&'c str, bool)>> {
+        self.paths.get_or_init(|| {
+            let mut paths: HashMap<_, Vec<_>> = HashMap::new();
+            let mut listed = HashSet::new();
+            for change in self.changes.iter().filter(|change| change.new.is_none()) {
+                let path = change.path.as_str();
+                let parents = path
+                    .match_indices('/')
+                    .rev()
+                    .map(|(index, _)| &path[..index]);
+                let ancestors = parents.map(|parent| (parent, true));
+                for (ancestor, dir) in std::iter::once((path, false)).chain(ancestors) {
+                    if !listed.insert(ancestor) {
+                        break;
+                    }
+                    paths
+                        .entry(ancestor.to_lowercase())
+                        .or_default()
+                        .push((ancestor, dir));
+                }
+            }
+            paths
+        })
+    }
+}
+
 /// The stat cache: each file's metadata when it was last hashed, and the
 /// root tree of that snapshot.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -214,12 +331,13 @@ impl StatCache {
         changes: &[FileChange],
     ) -> Result<(), SnapshotError> {
         let mut checked = HashSet::new();
-        let removals = OnceLock::new();
+        let mut emptied = HashSet::new();
+        let removed = Removed::new(root, changes);
         for change in changes.iter().filter(|change| change.old.is_none()) {
             let path = change.path.as_str();
             let parents = path.match_indices('/').map(|(index, _)| &path[..index]);
             for prefix in parents.chain(std::iter::once(path)) {
-                if self.files.contains_key(prefix) {
+                if self.files.contains_key(prefix) || emptied.contains(prefix) {
                     break;
                 }
                 if !checked.insert(prefix) {
@@ -230,18 +348,21 @@ impl StatCache {
                     break;
                 };
                 if !metadata.is_dir() {
+                    if removed.spelling(&absolute)?.is_some() && !removed.respelled(prefix) {
+                        emptied.insert(prefix);
+                        break;
+                    }
                     return Err(SnapshotError::Untracked(absolute));
                 }
-                if prefix == path {
-                    let removed = removals.get_or_init(|| {
-                        changes
-                            .iter()
-                            .filter(|change| change.new.is_none())
-                            .flat_map(|change| Path::new(change.path.as_str()).ancestors())
-                            .map(|path| root.join(path))
-                            .collect()
-                    });
-                    Self::check_directory(absolute, removed)?;
+                let recased =
+                    prefix != path && removed.spelling(&absolute)? == Some(Spelling::Other);
+                if recased && removed.respelled(prefix) {
+                    return Err(SnapshotError::Untracked(absolute));
+                }
+                if prefix == path || recased {
+                    Self::check_directory(absolute, &removed)?;
+                    emptied.insert(prefix);
+                    break;
                 }
             }
         }
@@ -249,7 +370,7 @@ impl StatCache {
     }
 
     /// Rejects a directory replacement if any entry would survive checkout.
-    fn check_directory(path: PathBuf, removed: &HashSet<PathBuf>) -> Result<(), SnapshotError> {
+    fn check_directory(path: PathBuf, removed: &Removed<'_>) -> Result<(), SnapshotError> {
         let mut dirs = vec![path];
         while let Some(dir) = dirs.pop() {
             let io_error = |source| SnapshotError::Io {
@@ -258,12 +379,11 @@ impl StatCache {
             };
             for entry in fs::read_dir(&dir).map_err(io_error)? {
                 let entry = entry.map_err(io_error)?;
-                let path = entry.path();
-                if !removed.contains(&path) {
-                    return Err(SnapshotError::Untracked(path));
+                if removed.spelling(&entry.path())?.is_none() {
+                    return Err(SnapshotError::Untracked(entry.path()));
                 }
                 if entry.file_type().map_err(io_error)?.is_dir() {
-                    dirs.push(path);
+                    dirs.push(entry.path());
                 }
             }
         }
@@ -630,16 +750,22 @@ impl<'a, P: Platform> Worktree<'a, P> {
         if changes.is_empty() {
             return Ok(());
         }
+        let removed = Removed::new(self.root, changes);
         let seen = unchanged
-            .map(|cache| Self::par_map(changes, |change| self.check_unchanged(change, cache)))
+            .map(|cache| {
+                Self::par_map(changes, |change| {
+                    self.check_unchanged(change, cache, &removed)
+                })
+            })
             .transpose()?;
         self.apply(changes, seen.as_deref(), sources)
     }
 
     /// Makes the files match a snapshot like [`Worktree::checkout`], but only
     /// the files whose content is still what `changes` starts from; it leaves
-    /// the others as they are. So after an interrupted move, each file ends up
-    /// on one side or the other, and no edit is lost.
+    /// the others as they are, and keeps a file it would remove that it finds
+    /// at one of them under another spelling. So after an interrupted move,
+    /// each file ends up on one side or the other, and no edit is lost.
     ///
     /// # Errors
     ///
@@ -647,18 +773,47 @@ impl<'a, P: Platform> Worktree<'a, P> {
     /// the content of one it writes cannot be read.
     pub fn restore(&self, changes: &[FileChange]) -> Result<(), SnapshotError> {
         let cache = StatCache::default();
-        let seen = Self::par_map(changes, |change| {
-            match self.check_unchanged(change, &cache) {
-                Ok(seen) => Ok(Some(seen)),
-                Err(SnapshotError::Edited(_)) => Ok(None),
-                Err(error) => Err(error),
-            }
-        })?;
-        let (changes, seen): (Vec<_>, Vec<_>) = changes
+        let unchanged = |changes: &[FileChange], removed: &Removed<'_>| {
+            Self::par_map(changes, |change| {
+                match self.check_unchanged(change, &cache, removed) {
+                    Ok(seen) => Ok(Some((change.clone(), seen))),
+                    Err(SnapshotError::Edited(_)) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            })
+        };
+        let (removals, others): (Vec<_>, Vec<_>) = changes
             .iter()
-            .zip(seen)
-            .filter_map(|(change, seen)| Some((change.clone(), seen?)))
-            .unzip();
+            .cloned()
+            .partition(|change| change.new.is_none());
+        let accepted: Vec<_> = unchanged(&removals, &Removed::new(self.root, &[]))?
+            .into_iter()
+            .flatten()
+            .collect();
+        let removals: Vec<_> = accepted.iter().map(|(change, _)| change.clone()).collect();
+        let checked = unchanged(&others, &Removed::new(self.root, &removals))?;
+        let identity = |change: &FileChange| {
+            let found = Seen::metadata(&self.absolute(&change.path))?;
+            let folded = change.path.as_str().to_lowercase();
+            Ok::<_, SnapshotError>(found.map(|metadata| (metadata.dev(), metadata.ino(), folded)))
+        };
+        let mut skipped = HashSet::new();
+        for (change, _) in others
+            .iter()
+            .zip(&checked)
+            .filter(|(_, kept)| kept.is_none())
+        {
+            skipped.extend(identity(change)?);
+        }
+        let mut kept = Vec::new();
+        for removal in accepted {
+            if skipped.is_empty() || !identity(&removal.0)?.is_some_and(|id| skipped.contains(&id))
+            {
+                kept.push(removal);
+            }
+        }
+        kept.extend(checked.into_iter().flatten());
+        let (changes, seen): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
         if changes.is_empty() {
             return Ok(());
         }
@@ -806,16 +961,19 @@ impl<'a, P: Platform> Worktree<'a, P> {
 
     /// Fails with [`SnapshotError::Edited`] if the file `change` changes was
     /// edited since the snapshot `cache` describes, which `change` starts from.
-    /// Returns the file as it found it.
+    /// Returns the file as it found it, or none for a file the move adds where
+    /// it finds a file or directory the move removes, under any spelling.
     fn check_unchanged(
         &self,
         change: &FileChange,
         cache: &StatCache,
+        removed: &Removed<'_>,
     ) -> Result<Seen, SnapshotError> {
         let path = self.absolute(&change.path);
         let seen = Seen::at(&path)?;
         let unchanged = match (seen.0, change.old) {
             (None, None) => true,
+            (Some(_), None) if removed.spelling(&path)?.is_some() => return Ok(Seen(None)),
             (Some(stat), Some(old)) => {
                 cache.get(change.path.as_str(), &stat) == Some(old.id)
                     || Self::holds(&change.path, &path, old)?
