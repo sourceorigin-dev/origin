@@ -189,8 +189,9 @@ impl<P: Platform> Store<P> {
         let path = self.root().join(Self::IDENTITY);
         let saved = TargetFiles::read(&path)?
             .map(|bytes| {
-                let text =
-                    std::str::from_utf8(&bytes).map_err(|_| StoreError::Malformed(path.clone()))?;
+                let text = str::from_utf8(&bytes).map_err(|error| {
+                    StoreError::io(&path, io::Error::new(io::ErrorKind::InvalidData, error))
+                })?;
                 text.trim_end()
                     .parse()
                     .map_err(|source| StoreError::MalformedId { path, source })

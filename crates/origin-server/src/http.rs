@@ -277,10 +277,10 @@ impl FromRequestParts<Arc<Repositories>> for RepoRequest {
         let (name, expected) = match repo.split_once('@') {
             Some((name, id)) => (
                 name,
-                Some(id.parse().map_err(|_| {
+                Some(id.parse().map_err(|error| {
                     HttpError::Rejected(
                         StatusCode::BAD_REQUEST,
-                        "invalid repository identity".into(),
+                        format!("invalid repository identity: {error}"),
                     )
                 })?),
             ),
