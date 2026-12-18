@@ -191,17 +191,20 @@ impl<'c> Removed<'c> {
         }
     }
 
-    /// Returns whether the move also adds a file below another spelling of
-    /// the directory `prefix`, which a case-insensitive volume can't keep
+    /// Returns whether the move also adds a file at or below another
+    /// spelling of `prefix`, which a case-insensitive volume can't keep
     /// apart from `prefix`.
     fn respelled(&self, prefix: &str) -> bool {
         let added = self.added.get_or_init(|| {
             let mut added: HashMap<_, HashSet<_>> = HashMap::new();
             for change in self.changes.iter().filter(|change| change.old.is_none()) {
                 let path = change.path.as_str();
-                for (index, _) in path.match_indices('/') {
-                    let dir = &path[..index];
-                    added.entry(dir.to_lowercase()).or_default().insert(dir);
+                let dirs = path.match_indices('/').map(|(index, _)| &path[..index]);
+                for spelling in dirs.chain(std::iter::once(path)) {
+                    added
+                        .entry(spelling.to_lowercase())
+                        .or_default()
+                        .insert(spelling);
                 }
             }
             added
@@ -345,7 +348,7 @@ impl StatCache {
                     break;
                 };
                 if !metadata.is_dir() {
-                    if removed.spelling(&absolute)?.is_some() {
+                    if removed.spelling(&absolute)?.is_some() && !removed.respelled(prefix) {
                         emptied.insert(prefix);
                         break;
                     }
