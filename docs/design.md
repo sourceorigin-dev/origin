@@ -1906,7 +1906,11 @@ origin describe "..."               # refine its intent
 origin edit <change>                # move the working copy
 origin status | diff | show [<change>] | log [<target>] | evolog [<change>]
 origin converge <change>            # merge divergent heads
+origin conflicts                    # export tagged blocks in a JSON plan
+origin resolve --plan <file-or-id>  # apply exact decisions
 origin resolve <path>...            # accept conflicted files as they are
+origin operations                   # record a draft and export an empty edit plan
+origin apply <file-or-id> [--rebase]
 origin abandon [<change>] --reason "..."
 origin annotate <rev> <kind> --pass|--fail|--neutral|--withdraw [--inputs ...] [--external] [-m <text> | --payload <file|->]
 origin annotate --on <statement> <kind> --pass|--fail|--neutral|--withdraw [-m <text> | --payload <file|->]
@@ -1923,7 +1927,60 @@ origin serve | repo create <path> [--admin <principal>]
 origin <plugin> ...                 # runs origin-<plugin>, e.g. `origin ci run`
 ```
 
+## Reproduce a merge
+
+Start in an empty directory with a configured user. These commands create
+two changes that add fields at the same gap and disagree on a text file.
+
+```sh
+origin init
+printf 'pub struct Item {\n}\n' > lib.rs
+printf 'old\n' > label
+origin land
+change=$(origin status | awk 'NR == 1 {print $3}')
+printf 'pub struct Item {\n    pub x: u8,\n}\n' > lib.rs
+printf 'left\n' > label
+origin new --on main
+printf 'pub struct Item {\n    pub y: u16,\n}\n' > lib.rs
+printf 'right\n' > label
+origin land "$change"
+origin pull
+origin conflicts
+```
+
+Check that `lib.rs` contains both fields and only `label` needs a
+decision. To exercise replay with Python 3, save the choice outside the
+working copy, apply it, undo it and apply it again by digest.
+
+```sh
+plan=$(mktemp)
+origin conflicts --json | python3 -c '
+import json, sys
+print(json.dumps([dict(c, replacement="chosen\n") for c in json.load(sys.stdin)]))
+' > "$plan"
+decision=$(origin resolve --plan "$plan")
+rm "$plan"
+origin undo
+origin resolve --plan "$decision"
+origin diff
+```
+
+The same ordered merge inputs produce the same overlap ids. The same
+selected decisions produce the same digest regardless of JSON formatting
+or list order. An edit plan includes the order of its operations.
+The reproducible outputs are the files, tree, conflict metadata and
+plan digests. Independently created changes still get different ids.
+Run the repository's normal checks on the result before landing.
+
 ## Testing and benchmarks
+
+Run the merge benchmarks with
+`cargo bench --locked -p origin-src --bench land -- 'carry_merged|relocate_reversed|replay_|rename_and_edit|rust_fields'`.
+Use a local filesystem. On tmpfs the measurements exclude most disk
+latency. The replay cases time a fresh CLI process, including checkout,
+with undo outside the timed interval. The carry cases isolate the update
+after the merge has built its position index. The rename and Rust cases
+time the tree merge, excluding fixture construction and persistence.
 
 - **Unit and integration tests** cover each module.
 - **End-to-end tests** run the `origin` binary in temporary directories, over
