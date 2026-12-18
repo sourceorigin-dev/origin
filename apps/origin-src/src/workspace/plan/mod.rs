@@ -147,6 +147,82 @@ impl Workspace {
         Ok(offsets[start]..offsets[end])
     }
 
+    /// Combines revisions named by revision or change id into one workspace
+    /// revision. Returns the digest of the sorted, distinct revision ids.
+    /// Takes the shared collection lock and the push lock when publishing.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the workspace is behind or conflicted, a revision is missing
+    /// or unresolved, a base differs from the working tree, the edits
+    /// conflict or change nothing, or a read, write or checkout fails.
+    pub fn combine(&mut self, sources: &[String]) -> Result<Digest> {
+        let copy = self.snapshot()?;
+        let mut copy = self.following(copy)?;
+        ensure!(
+            copy.conflicts.is_empty(),
+            "resolve conflicts before combining"
+        );
+        let mut ids = sources
+            .iter()
+            .map(|name| copy.find_revision(name))
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.sort_unstable();
+        ids.dedup();
+        let mut trees = Vec::with_capacity(ids.len());
+        let mut transfers = BTreeMap::new();
+        self.need(
+            &ids.iter()
+                .copied()
+                .map(origin_shared::RecordId::Revision)
+                .collect::<Vec<_>>(),
+        )?;
+        for &id in &ids {
+            let revision = self.store.get(id)?;
+            ensure!(
+                self.base_tree(revision.base)? == copy.files,
+                "revision {id} has a different base"
+            );
+            ensure!(
+                self.conflicts(&mut copy.index, id, &revision)?.is_empty(),
+                "unresolved conflicts in {id}"
+            );
+            if let Work::Plan(recipe) = revision.work {
+                for step in recipe.steps {
+                    let source = match &step {
+                        Step::Move(t) => t.paths.from,
+                        Step::Rename(paths) => paths.from,
+                        _ => continue,
+                    };
+                    ensure!(
+                        transfers.get(&source).is_none_or(|prior| prior == &step),
+                        "competing transfers in {id}"
+                    );
+                    transfers.insert(source, step);
+                }
+            }
+            trees.push(revision.snapshot);
+        }
+        let merge = self
+            .store
+            .compose(copy.files, &trees)?
+            .context("cannot combine revisions, check access and overlapping paths")?;
+        self.store.write_all(&merge.objects)?;
+        let digest = Digest::of(&serde_json::to_vec(&ids)?);
+        let steps = self.writes(copy.files, merge.tree)?;
+        self.commit_edit(copy, merge.tree, digest, steps)?;
+        Ok(digest)
+    }
+
+    fn writes(&self, before: TreeId, after: TreeId) -> Result<Vec<Step>> {
+        Ok(self
+            .store
+            .diff(before, after)?
+            .into_iter()
+            .map(|change| Step::Write(Recipe::key(&change.path)))
+            .collect())
+    }
+
     fn recorded_choices(&mut self, source: &str) -> Result<(Digest, Vec<Decision>)> {
         let copy = self.snapshot()?;
         let id = copy.find_revision(source)?;

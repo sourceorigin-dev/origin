@@ -5,6 +5,8 @@
 //! diffs skip withheld paths, merges compare them by id, and walks leave
 //! them out.
 
+mod compose;
+
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -228,12 +230,7 @@ impl<P: Platform> Store<P> {
         theirs: TreeId,
         on_conflict: OnConflict<'_>,
     ) -> Result<Merge, StoreError> {
-        let mut merge = Merge {
-            tree: ours,
-            objects: Vec::new(),
-            conflicts: Conflicts::default(),
-            locations: HashMap::new(),
-        };
+        let mut merge = Merge::clean(ours);
         let merged = self.merge_dir(
             &RepoPath::root(),
             base,
@@ -1177,6 +1174,39 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn composing_same_base_snapshots_is_order_independent_and_rejects_collisions() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let store = Store::new(dir.path().join(".origin"), Native::default());
+        store.init().expect("initialize");
+        let make = |x: &str, y: &str, files: &[(&str, &str)]| {
+            let text = format!("{x}\ngap\n{y}\n");
+            store
+                .write_all(&[EncodedObject::blob(text.as_bytes())])
+                .expect("code");
+            let mut entries = vec![("src/code", text.as_str())];
+            entries.extend_from_slice(files);
+            build(&store, &entries)
+        };
+        let base = make("x", "y", &[]);
+        let a = make("X", "y", &[("src/a", "a")]);
+        let b = make("x", "Y", &[("other/b", "b")]);
+        let expected = make("X", "Y", &[("src/a", "a"), ("other/b", "b")]);
+        for sides in [[a, b, a], [b, a, base], [a, a, b]] {
+            let merged = store
+                .compose(base, &sides)
+                .expect("compose")
+                .expect("independent");
+            assert_eq!(merged.tree, expected);
+        }
+        for other in [
+            make("Z", "y", &[]),
+            make("x", "y", &[("src/a/nested", "a")]),
+        ] {
+            assert!(store.compose(base, &[a, other]).expect("compose").is_none());
+        }
     }
 
     #[test]
