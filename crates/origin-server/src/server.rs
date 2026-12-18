@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use origin_core::policy::Unverified;
 use origin_core::service::{Caller, OriginService};
 use origin_core::store::Store;
-use origin_shared::Period;
 use origin_shared::api::{EventsQuery, RepoName};
+use origin_shared::{AcceptanceId, Period};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::auth::Credentials;
@@ -34,7 +35,30 @@ pub struct Repository {
     /// Current hosting state.
     pub state: RepoState,
     /// The open repository, shared by concurrent requests and event readers.
-    pub service: Arc<OriginService>,
+    pub(crate) service: Arc<OriginService>,
+    pub(crate) identity: AcceptanceId,
+}
+
+impl Repository {
+    /// Binds a catalog entry to an open store with the expected identity.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the store has a different identity or cannot verify it.
+    pub fn new(
+        id: impl Into<Arc<str>>,
+        identity: AcceptanceId,
+        state: RepoState,
+        service: Arc<OriginService>,
+    ) -> Result<Self, Unverified> {
+        Unverified::check_identity(identity, service.repository_id()?)?;
+        Ok(Self {
+            id: id.into(),
+            identity,
+            state,
+            service,
+        })
+    }
 }
 
 /// Resolves current names and hosting state. The router never caches an answer.
@@ -82,13 +106,27 @@ impl StaticCatalog {
     const COMPACT_EVERY: Duration = Duration::from_mins(1);
 
     /// Hosts `service` under `name`.
-    pub fn insert(&mut self, name: RepoName, service: OriginService) {
+    ///
+    /// # Errors
+    ///
+    /// Fails if the repository cannot establish its identity.
+    pub fn insert(
+        &mut self,
+        name: RepoName,
+        service: OriginService,
+    ) -> Result<&OriginService, Unverified> {
         let entry = Repository {
             id: service.store().root().to_string_lossy().into(),
+            identity: service.repository_id()?,
             state: RepoState::Active,
             service: Arc::new(service),
         };
-        self.repos.insert(name, entry);
+        Ok(&self
+            .repos
+            .entry(name)
+            .insert_entry(entry)
+            .into_mut()
+            .service)
     }
 
     /// Starts a thread that calls [`Store::compact_if_due`] on each store

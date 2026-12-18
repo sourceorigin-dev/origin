@@ -92,8 +92,7 @@ impl Worker {
                 match result {
                     Ok(outcome) => println!("{outcome}, about {subject}"),
                     Err(error) => eprintln!(
-                        "cannot check {subject} for {kind}, which waits until the worker \
-                         reconciles: {:#}",
+                        "cannot check {subject} for {kind}: {:#}",
                         anyhow::Error::from(error)
                     ),
                 }

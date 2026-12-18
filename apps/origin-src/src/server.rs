@@ -161,10 +161,11 @@ impl ServerConfig {
         for (name, path) in self.repos {
             let service = OriginService::open(path, node.clone())
                 .with_context(|| format!("cannot serve repository `{name}`"))?;
-            service
+            catalog
+                .insert(name.clone(), service)
+                .with_context(|| format!("cannot identify repository `{name}`"))?
                 .resume_waiting()
                 .with_context(|| format!("cannot read the landings waiting in `{name}`"))?;
-            catalog.insert(name, service);
         }
         catalog.compact_in_background();
         let repositories = Repositories::new(catalog, credentials);

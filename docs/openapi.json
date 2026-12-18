@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "origin API",
-    "description": "The repositories an origin server hosts: their records, targets, landing queues and events.",
+    "description": "The repositories an origin server hosts: their records, targets, landing queues and events. Append @<first policy acceptance ID> to the repo path parameter to require that identity. A mismatch returns 409 before the operation runs.",
     "license": {
       "name": "Apache-2.0"
     },
@@ -115,6 +115,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -127,6 +137,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -191,6 +211,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -203,6 +233,16 @@
           },
           "404": {
             "description": "The repository or the change does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -316,6 +356,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -328,6 +378,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -412,7 +472,7 @@
             }
           },
           "400": {
-            "description": "The path is a directory, or the record has no snapshot",
+            "description": "The path is a directory, or the record has no snapshot. Invalid repository identity",
             "content": {
               "application/json": {
                 "schema": {
@@ -443,6 +503,103 @@
           },
           "404": {
             "description": "The repository, the target, the record or the path does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{namespace}/{repo}/identity": {
+      "get": {
+        "summary": "Returns the ID of the first signed policy acceptance, even for a shallow store.",
+        "operationId": "identity_namespaced",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptanceId"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -509,7 +666,7 @@
             }
           },
           "400": {
-            "description": "A target was proposed without a target to land on",
+            "description": "A target was proposed without a target to land on. Invalid repository identity",
             "content": {
               "application/json": {
                 "schema": {
@@ -549,7 +706,7 @@
             }
           },
           "409": {
-            "description": "The change diverged or was abandoned, or this server doesn't order the target",
+            "description": "The change diverged or was abandoned, or this server doesn't order the target. Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -608,6 +765,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -620,6 +787,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -709,6 +886,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -721,6 +908,16 @@
           },
           "404": {
             "description": "The repository or the target does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -789,6 +986,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -811,6 +1018,16 @@
           },
           "404": {
             "description": "The repository or the record does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -887,7 +1104,7 @@
             }
           },
           "400": {
-            "description": "The pack is invalid, holds an acceptance, or needs objects the repository doesn't have, or has as another kind",
+            "description": "The pack is invalid, holds an acceptance, or needs objects the repository doesn't have, or has as another kind. Invalid repository identity",
             "content": {
               "application/json": {
                 "schema": {
@@ -927,7 +1144,7 @@
             }
           },
           "409": {
-            "description": "A change of `expect` has other heads now",
+            "description": "A change of `expect` has other heads now. Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1002,7 +1219,7 @@
             }
           },
           "400": {
-            "description": "An object is a blob, a tree or an attachment, which only leave by walking a snapshot or with the record carrying them",
+            "description": "An object is a blob, a tree or an attachment, which only leave by walking a snapshot or with the record carrying them. Invalid repository identity",
             "content": {
               "application/json": {
                 "schema": {
@@ -1023,6 +1240,16 @@
           },
           "404": {
             "description": "The repository or a record does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1096,6 +1323,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -1108,6 +1345,16 @@
           },
           "404": {
             "description": "The repository or the snapshot does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1175,6 +1422,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -1187,6 +1444,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1245,6 +1512,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -1257,6 +1534,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1320,6 +1607,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -1351,7 +1648,7 @@
             }
           },
           "409": {
-            "description": "The name is taken, or this server wouldn't order the target",
+            "description": "The name is taken, or this server wouldn't order the target. Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1417,6 +1714,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -1439,6 +1746,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1513,7 +1830,7 @@
             }
           },
           "400": {
-            "description": "The path is a file, or the record has no snapshot",
+            "description": "The path is a file, or the record has no snapshot. Invalid repository identity",
             "content": {
               "application/json": {
                 "schema": {
@@ -1544,6 +1861,16 @@
           },
           "404": {
             "description": "The repository, the target, the record or the path does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1599,6 +1926,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -1611,6 +1948,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1671,6 +2018,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -1683,6 +2040,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1739,6 +2106,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -1751,6 +2128,16 @@
           },
           "404": {
             "description": "The repository or the change does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1856,6 +2243,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -1868,6 +2265,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -1944,7 +2351,7 @@
             }
           },
           "400": {
-            "description": "The path is a directory, or the record has no snapshot",
+            "description": "The path is a directory, or the record has no snapshot. Invalid repository identity",
             "content": {
               "application/json": {
                 "schema": {
@@ -1975,6 +2382,95 @@
           },
           "404": {
             "description": "The repository, the target, the record or the path does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The host is temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{repo}/identity": {
+      "get": {
+        "summary": "Returns the ID of the first signed policy acceptance, even for a shallow store.",
+        "operationId": "identity",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "path",
+            "description": "The repository",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptanceId"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is invalid or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -2033,7 +2529,7 @@
             }
           },
           "400": {
-            "description": "A target was proposed without a target to land on",
+            "description": "A target was proposed without a target to land on. Invalid repository identity",
             "content": {
               "application/json": {
                 "schema": {
@@ -2073,7 +2569,7 @@
             }
           },
           "409": {
-            "description": "The change diverged or was abandoned, or this server doesn't order the target",
+            "description": "The change diverged or was abandoned, or this server doesn't order the target. Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -2124,6 +2620,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -2136,6 +2642,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -2217,6 +2733,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -2229,6 +2755,16 @@
           },
           "404": {
             "description": "The repository or the target does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -2289,6 +2825,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -2311,6 +2857,16 @@
           },
           "404": {
             "description": "The repository or the record does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -2379,7 +2935,7 @@
             }
           },
           "400": {
-            "description": "The pack is invalid, holds an acceptance, or needs objects the repository doesn't have, or has as another kind",
+            "description": "The pack is invalid, holds an acceptance, or needs objects the repository doesn't have, or has as another kind. Invalid repository identity",
             "content": {
               "application/json": {
                 "schema": {
@@ -2419,7 +2975,7 @@
             }
           },
           "409": {
-            "description": "A change of `expect` has other heads now",
+            "description": "A change of `expect` has other heads now. Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -2486,7 +3042,7 @@
             }
           },
           "400": {
-            "description": "An object is a blob, a tree or an attachment, which only leave by walking a snapshot or with the record carrying them",
+            "description": "An object is a blob, a tree or an attachment, which only leave by walking a snapshot or with the record carrying them. Invalid repository identity",
             "content": {
               "application/json": {
                 "schema": {
@@ -2507,6 +3063,16 @@
           },
           "404": {
             "description": "The repository or a record does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -2572,6 +3138,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -2584,6 +3160,16 @@
           },
           "404": {
             "description": "The repository or the snapshot does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -2643,6 +3229,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -2655,6 +3251,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -2705,6 +3311,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -2717,6 +3333,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -2772,6 +3398,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -2803,7 +3439,7 @@
             }
           },
           "409": {
-            "description": "The name is taken, or this server wouldn't order the target",
+            "description": "The name is taken, or this server wouldn't order the target. Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -2861,6 +3497,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -2883,6 +3529,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -2949,7 +3605,7 @@
             }
           },
           "400": {
-            "description": "The path is a file, or the record has no snapshot",
+            "description": "The path is a file, or the record has no snapshot. Invalid repository identity",
             "content": {
               "application/json": {
                 "schema": {
@@ -2980,6 +3636,16 @@
           },
           "404": {
             "description": "The repository, the target, the record or the path does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -3027,6 +3693,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid repository identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "The token is invalid or expired",
             "content": {
@@ -3039,6 +3715,16 @@
           },
           "404": {
             "description": "The repository does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Repository identity mismatch",
             "content": {
               "application/json": {
                 "schema": {

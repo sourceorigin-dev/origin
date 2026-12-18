@@ -74,10 +74,12 @@ impl Hosted {
             Box::new(tokens),
         );
         let mut catalog = StaticCatalog::default();
-        catalog.insert(
-            "team/demo".parse().expect("the text parses"),
-            OriginService::open(root, node.clone()).expect("the repository opens"),
-        );
+        catalog
+            .insert(
+                "team/demo".parse().expect("the text parses"),
+                OriginService::open(root, node.clone()).expect("the repository opens"),
+            )
+            .expect("the repository has an identity");
         let url = runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await

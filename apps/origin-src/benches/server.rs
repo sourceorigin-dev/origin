@@ -119,10 +119,12 @@ impl Hosted {
             Box::new(tokens),
         );
         let mut catalog = StaticCatalog::default();
-        catalog.insert(
-            "team/demo".parse().expect("the text parses"),
-            self.service(),
-        );
+        catalog
+            .insert(
+                "team/demo".parse().expect("the text parses"),
+                self.service(),
+            )
+            .expect("the repository has an identity");
         let url = runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
@@ -141,7 +143,10 @@ impl Hosted {
             .expect("the client initializes")
             .with_token("bench")
             .repo("team/demo".parse().expect("the text parses"));
-        (runtime, repo)
+        let identity = runtime
+            .block_on(repo.identity())
+            .expect("the server reports its identity");
+        (runtime, repo.pinned(identity))
     }
 }
 

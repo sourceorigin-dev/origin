@@ -28,7 +28,7 @@ use origin_shared::api::{
 use origin_shared::event::Page;
 use origin_shared::landing::Pending;
 use origin_shared::pack::{Pack, PackError, Part};
-use origin_shared::{ChangeId, Head};
+use origin_shared::{AcceptanceId, ChangeId, Head};
 use reqwest::{Method, RequestBuilder};
 use serde::de::DeserializeOwned;
 
@@ -68,6 +68,8 @@ endpoints! {
     }
 
     impl Repo {
+        /// Returns the ID of the repository's first signed policy acceptance.
+        fn identity() -> AcceptanceId = GET "identity" => json;
         /// Fetches the records the caller may see by id, in the order requested.
         /// Each record is followed by its attachment if the server has it: a
         /// revision's description or a statement's payload. A part that stops short
@@ -215,6 +217,7 @@ impl Client {
     pub fn repo(&self, name: RepoName) -> Repo {
         Repo {
             client: self.clone(),
+            expected: None,
             name,
         }
     }
@@ -233,6 +236,7 @@ impl Client {
 #[derive(Clone, Debug)]
 pub struct Repo {
     client: Client,
+    expected: Option<AcceptanceId>,
     name: RepoName,
 }
 
@@ -268,6 +272,13 @@ impl Repo {
         Ok((base, RepoName::from_parts(namespace, repo)?))
     }
 
+    /// Requires every request on this handle to match the given repository ID.
+    #[must_use]
+    pub fn pinned(mut self, identity: AcceptanceId) -> Self {
+        self.expected = Some(identity);
+        self
+    }
+
     /// The repository's name.
     #[must_use]
     pub fn name(&self) -> &RepoName {
@@ -276,7 +287,10 @@ impl Repo {
 
     /// Starts a request to `path`, relative to the repository's URL.
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
-        let path = format!("repos/{}/{path}", self.name.as_str());
+        let path = match self.expected {
+            Some(id) => format!("repos/{}@{id}/{path}", self.name),
+            None => format!("repos/{}/{path}", self.name),
+        };
         self.client.request(method, &path)
     }
 }

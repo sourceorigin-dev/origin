@@ -156,6 +156,23 @@ fn single_name_remotes_can_be_replaced() {
 }
 
 #[test]
+fn a_shallow_clone_keeps_its_identity_when_the_remote_moves() {
+    let server = Server::start();
+    let user = User::new("ada");
+    server.add_policy("\n# policy update\n");
+    let clone = Repo::clone(&user, &server.url(), &[]);
+    let replacement = Repo::init(&user);
+    let path = replacement.root().to_str().expect("the path is UTF-8");
+    clone.ok(&["remote", path]);
+    let error = clone.fails(&["push"]);
+    assert!(error.contains("repository identity mismatch"), "{error}");
+
+    let original = server.dir().join("repos/demo");
+    clone.ok(&["remote", original.to_str().expect("the path is UTF-8")]);
+    clone.ok(&["fetch"]);
+}
+
+#[test]
 fn local_paths_are_remotes_served_in_process() {
     let ada = User::new("ada");
     let origin = Repo::init(&ada);
