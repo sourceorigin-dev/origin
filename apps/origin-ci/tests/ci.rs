@@ -36,7 +36,7 @@ fn runs(log: &Path) -> usize {
 }
 
 #[test]
-fn tool_mode_runs_checks_and_promotes_unchanged_results() {
+fn tool_mode_reuses_only_direct_results_for_this_revision() {
     let repo = Repo::new();
     let dir = tempfile::tempdir().expect("the directory is created");
     let log = dir.path().join("log");
@@ -72,21 +72,21 @@ fn tool_mode_runs_checks_and_promotes_unchanged_results() {
     repo.write("docs/guide.md", "# Guide\n");
     let stdout = String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout)
         .expect("the output is UTF-8");
-    assert!(stdout.contains("ci.test pass, promoted"), "{stdout}");
-    assert!(stdout.contains("ci.lint fail, promoted"), "{stdout}");
-    assert_eq!(runs(&log), 1);
+    assert!(stdout.contains("ci.test pass in "), "{stdout}");
+    assert!(stdout.contains("ci.lint fail in "), "{stdout}");
+    assert_eq!(runs(&log), 2);
 
     repo.write("src/lib.rs", "fn b() {}\n");
     let stdout = String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout)
         .expect("the output is UTF-8");
     assert!(stdout.contains("ci.test pass in "), "{stdout}");
-    assert_eq!(runs(&log), 2);
+    assert_eq!(runs(&log), 3);
 
     repo.ok(&["annotate", "@", "ci.test", "--withdraw"]);
     let stdout = String::from_utf8(repo.run(repo.root(), &["ci", "run"]).stdout)
         .expect("the output is UTF-8");
     assert!(stdout.contains("ci.test pass in "), "{stdout}");
-    assert_eq!(runs(&log), 3);
+    assert_eq!(runs(&log), 4);
 
     let state = repo.config().join("state/origin-ci");
     let [key] = &fs::read_dir(&state)
@@ -223,7 +223,7 @@ fn runs_replace_promotions_a_result_there_replaces() {
     let promoted = |file: &str| {
         repo.ok(&["new"]);
         repo.write(file, "docs\n");
-        assert!(run().contains("ci.test pass, promoted"));
+        assert!(repo.ok(&["promote"]).contains("Promoted ci.test pass"));
     };
     let ran = |runs_now| {
         let stdout = run();
@@ -255,7 +255,7 @@ fn a_promotion_of_a_result_taken_back_covers_nothing() {
     let first = repo.revision();
     repo.ok(&["new"]);
     repo.write("docs.md", "docs\n");
-    assert!(run().contains("ci.test pass, promoted"));
+    assert!(repo.ok(&["promote"]).contains("Promoted ci.test pass"));
 
     repo.ok(&["annotate", &first, "ci.test", "--withdraw"]);
     let stdout = run();
@@ -365,24 +365,26 @@ fn workers_run_requested_checks_and_landings_continue() {
     assert!(alice.ok(&["log", "main"]).contains("Change the library"));
 
     alice.write("docs/guide.md", "# Guide\n");
-    let landed = land(&alice, "Document it");
-    assert!(landed.contains("Landed change"), "{landed}");
-    assert_eq!(runs(&log), 1);
+    assert!(land(&alice, "Document it").contains("waits for ci.test"));
+    assert!(outcome(&lines).starts_with("ci.test pass in "));
+    alice.ok(&["pull"]);
+    assert_eq!(runs(&log), 2);
 
     alice.write(
         "checks.toml",
         &checks(&log).replace("echo tested", "echo tested again"),
     );
-    let landed = land(&alice, "Change the check");
-    assert!(landed.contains("Landed change"), "{landed}");
-    assert_eq!(runs(&log), 1);
+    assert!(land(&alice, "Change the check").contains("waits for ci.test"));
+    assert!(outcome(&lines).starts_with("ci.test pass in "));
+    alice.ok(&["pull"]);
+    assert_eq!(runs(&log), 3);
 
     alice.write("docs/guide.md", "# Guide\n\nMore.\n");
     let waiting = land(&alice, "Document more");
     assert!(waiting.contains("waits for ci.test"), "{waiting}");
     let ran = outcome(&lines);
     assert!(ran.starts_with("ci.test pass in "), "{ran}");
-    assert_eq!(runs(&log), 2);
+    assert_eq!(runs(&log), 4);
 
     child.kill().expect("the process is killed");
     child.wait().expect("the process is reaped");
@@ -393,7 +395,7 @@ fn workers_run_requested_checks_and_landings_continue() {
     let (mut child, lines) = worker(&server, &runner);
     let ran = outcome(&lines);
     assert!(ran.starts_with("ci.test pass in "), "{ran}");
-    assert_eq!(runs(&log), 3);
+    assert_eq!(runs(&log), 5);
     alice.ok(&["pull"]);
     assert!(alice.ok(&["log", "main"]).contains("Change it again"));
 
@@ -429,19 +431,21 @@ fn results_stand_for_the_checks_in_force_on_the_target() {
 
     alice.ok(&["pull"]);
     alice.write("docs/guide.md", "# Guide\n\n");
-    let landed = land(&alice, "Document it");
-    assert!(landed.contains("Landed change"), "{landed}");
+    assert!(land(&alice, "Document it").contains("waits for ci.test"));
+    assert!(outcome(&lines).starts_with("ci.test pass in "));
+    alice.ok(&["pull"]);
     let strict = checks(&log).replace("src/lib.rs", "src/missing.rs");
     alice.write("checks.toml", &strict);
-    let landed = land(&alice, "Require more");
-    assert!(landed.contains("Landed change"), "{landed}");
+    assert!(land(&alice, "Require more").contains("waits for ci.test"));
+    assert!(outcome(&lines).starts_with("ci.test pass in "));
+    alice.ok(&["pull"]);
 
     alice.write("checks.toml", &checks(&log));
     let waiting = land(&alice, "Restore the old checks");
     assert!(waiting.contains("waits for ci.test"), "{waiting}");
     let ran = outcome(&lines);
     assert!(ran.starts_with("ci.test fail in "), "{ran}");
-    assert_eq!(runs(&log), 1);
+    assert_eq!(runs(&log), 3);
     child.kill().expect("the process is killed");
     child.wait().expect("the process is reaped");
 }
@@ -556,13 +560,14 @@ fn workers_outlive_the_server_and_lose_no_check() {
             log.display()
         ),
     );
-    let landed = land(&alice, "Take longer");
-    assert!(landed.contains("Landed change"), "{landed}");
+    assert!(land(&alice, "Take longer").contains("waits for ci.test"));
+    assert!(outcome(&lines).starts_with("ci.test pass in "));
+    alice.ok(&["pull"]);
     alice.write("src/lib.rs", "fn c() {}\n");
     let waiting = land(&alice, "Change it again");
     assert!(waiting.contains("waits for ci.test"), "{waiting}");
     let asked = Instant::now();
-    while runs(&log) < 2 {
+    while runs(&log) < 3 {
         assert!(
             asked.elapsed() < Duration::from_secs(60),
             "the check never ran again"
@@ -574,7 +579,7 @@ fn workers_outlive_the_server_and_lose_no_check() {
     server.restart(|| thread::sleep(Duration::from_secs(2)));
     let ran = outcome(&lines);
     assert!(ran.starts_with("ci.test pass in "), "{ran}");
-    assert_eq!(runs(&log), 3);
+    assert_eq!(runs(&log), 4);
     assert_eq!(alice.ok(&["land", "--status"]), "No landing waits.\n");
     child.kill().expect("the process is killed");
     child.wait().expect("the process is reaped");

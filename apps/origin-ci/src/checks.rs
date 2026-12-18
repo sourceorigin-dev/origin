@@ -14,9 +14,9 @@
 //! external = true          # reads the network: never promoted
 //! ```
 //!
-//! Each check issues statements of the kind `ci.<name>`. A result is promoted
-//! to every revision with the same `inputs` (default: the whole snapshot),
-//! command and `toolchain` output, unless the check is `external`.
+//! Each check issues statements of the kind `ci.<name>`. Results declare
+//! input paths (defaulting to the whole snapshot) and digests of the command
+//! and toolchain output.
 //! `checks.toml` is itself always an input, read from where the checks are in
 //! force (see [`Defined`]), so results of different definitions never match.
 

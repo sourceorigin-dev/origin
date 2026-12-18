@@ -6,8 +6,8 @@
 //! target to another, since their checks may differ. Readers, such as the
 //! landing queue, read claims through [`Annotations::claims`].
 //!
-//! Promotion runs only when asked: `origin promote`, and the landing queue
-//! when it checks evidence, call [`Annotations::promote`].
+//! Explicit promotion makes earlier results available for inspection.
+//! Landing requires statements issued directly on the candidate.
 
 use std::collections::HashSet;
 

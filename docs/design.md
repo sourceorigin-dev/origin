@@ -443,9 +443,9 @@ share, and the requirements applying to the merged snapshot.
   change.
 - On `policy`, the policy is that of the acceptance before, never the one
   landing (`Policy::governing`). Each of the target's requirements needs a
-  claim about the revision that lands. Results about other records with the
-  same input digest are promoted to it first, and a valid promotion claims
-  what its original does, as the original's issuer.
+  statement issued directly on the revision that lands. Rebasing, merging
+  or resolving creates a new subject. The queue checks all requirements
+  again, even for an unchanged tree or identical declared inputs.
 - Each target's queue lives in `queue/<target id>/`. It holds a `lock`, taken
   while landing so landings on one target never race, and a file for each
   waiting landing, `change-<id>` or `target-<target id>`, so waiting landings
@@ -486,11 +486,8 @@ per path, however large the tree.
 
 A statement is **promotable** when it declares inputs, isn't `external`,
 isn't itself a promotion, isn't about another statement, and its kind isn't
-reserved. Promotion happens on demand, never on every snapshot:
-- `origin promote`;
-- the landing queue, before it checks evidence;
-- `POST /promote`;
-- `origin-ci`, before it runs a check.
+reserved. Use `origin promote` or `POST /promote` to find matching results
+for inspection. These results cannot satisfy a landing requirement.
 
 It copies the latest matching result from each issuer, unless that issuer
 superseded it, and only results the caller can see, so a promotion never
@@ -499,8 +496,7 @@ group if the subject already has a result of that kind from that issuer,
 direct or promoted: a result that ran on the subject wins. A statement has no
 snapshot, so nothing is promoted to one.
 
-A promotion counts as its original: the original's kind, verdict and issuer
-are what policy checks. A result that ran there wins: once the record has a
+The original supplies the promoted kind, verdict and issuer. A result that ran there wins: once the record has a
 statement of that kind from that issuer, a result or a withdrawal, the
 promotion no longer counts, whichever came first. It is only valid if:
 - its kind, verdict, inputs and payload equal the original's;
@@ -828,9 +824,8 @@ and stops at the first one that waits.
      landing;
    - the submitter must be allowed to land there, and must be able to write
      every path the landing changes;
-   - the required statements must be present, promoted from the same target
-     where the input digest matches. A valid promotion claims what its
-     original does, as the original's issuer.
+   - every required statement must have been issued on this exact revision.
+     A retry of that revision can use its existing direct results.
 5. **If evidence is missing,** keep the landing waiting, durably, and request
    the checks (`check.requested` events). It resumes by itself when
    statements about its subject arrive, and when the server starts. A landing
@@ -860,10 +855,8 @@ Details of a landing:
   target, whatever it lands, so landing a revision made on an old acceptance, or
   another target, never reverts or deletes what they may not change. On
   `policy`, the policy is that of the acceptance before, never the one landing.
-- Each of the target's requirements needs a claim about the revision that
-  lands. Results about the target's revisions with the same input digest are
-  promoted to it first, and a valid promotion claims what its original does, as
-  the original's issuer.
+- A new candidate needs fresh evidence for every requirement. This applies
+  even when the previous candidate declared the same inputs.
 - Landing another target merges the source's tip from the newest acceptances
   both targets' histories share. The requirements apply to the merge, a
   revision this node makes on the target's tip, as for a rebase, so results
@@ -955,9 +948,9 @@ Official plugins live in `apps/origin-<name>`. The first is `origin-ci`:
   reconciles the waiting landings at start, every minute and after an
   outage, and outlives server restarts.
 
-Each check runs in a fresh checkout and its own process group. Before running
-a check, the plugin asks for a promotion and skips the check if a result
-already covers the revision. Results carry the last 64 KiB of output as their
+Each check runs in a fresh checkout and its own process group. A direct
+result from this issuer with matching inputs on this revision can skip a
+rerun. Results carry the last 64 KiB of output as their
 payload.
 
 `origin-ci` reads the checks from `checks.toml`. A worker takes them from the
@@ -992,9 +985,6 @@ external = true          # reads the network: never promoted
   back the results of checks the target no longer has by restoring them.
 - Protecting `checks.toml` with a `[[paths]]` rule, as in the example policy,
   keeps submitters from changing the checks at all.
-- A change in a toolchain's output only reaches the queue's promotions through
-  the inputs. Pin toolchains in an input file, such as `rust-toolchain.toml`.
-
 The environment of a tool run in a working copy: `ORIGIN_REPOSITORY` is the
 directory holding the repository's store (its main working copy's `.origin`),
 which a remote on a local path accepts; `ORIGIN_REVISION` is the full id of the
@@ -1003,21 +993,9 @@ has one. Outside a working copy, none of them is set.
 
 In `checks.toml`, `inputs` lists the files and directories a check reads (the
 whole snapshot by default), and `toolchain` is a command whose output
-identifies the tools the check runs with. The landing queue promotes results by
-input digest alone, without reading the checks, so results of different
-definitions must never share a digest. A worker runs the checks its target
-defines, so its results declare `checks.toml` as the target's state holds it,
-not as the record holds it: a candidate that restores an older `checks.toml`
-doesn't match the results of the older definition, and one that only edits it
-still matches the results of the definition in force. The queue never promotes
-a result from one target to another, since their checks may differ.
-
-**Known limitation.** A result declares the toolchain output it ran with, and
-the queue never runs the toolchain command itself. So upgrading the tools where
-checks run, with the inputs unchanged, doesn't stop old results from being
-promoted. Pin the tools in a file the check reads instead, such as
-`rust-toolchain.toml` in its `inputs`: then a new toolchain changes the inputs,
-and the check runs again.
+identifies the tools the check runs with. A worker records the target's
+check definitions among its inputs. Pin tools in an input file such as
+`rust-toolchain.toml` to make the toolchain reproducible.
 
 Each command of a check runs in its own process group. The group is killed
 when the command ends, along with anything it left running, or when the
@@ -1043,18 +1021,14 @@ next sweep, or to die when it writes to output no one reads anymore.
 
 The runner reads the checks from the `checks.toml` of a snapshot it is given:
 for `origin ci run`, which issues results as the user, the record's own
-snapshot; for a worker, the tip of the target the record lands on, so a change
-can't redefine the checks that guard the target. It fetches that snapshot and
-the record's, unless it kept one with the same root tree, and asks the remote
-to promote results with the same input digest to the record. Then, for each
-check, it:
+snapshot; for a worker, the tip of the target the record lands on. It
+fetches the snapshots, reusing cached trees. For each check it
 
 1. checks the snapshot out in a directory of its own, so no check sees what
    another changed;
 2. runs the check's toolchain command there. Its output, the command and the
    inputs make up what a result declares it depended on;
-3. skips the check if a result by the runner's issuer, run or promoted, that
-   declares the same already covers the record;
+3. skips the check if the issuer already ran it on this record with those inputs;
 4. otherwise runs the command there and issues a statement as its issuer:
    `pass` if it exited with 0, with the end of its output as the payload,
    superseding the issuer's previous result about the record.
@@ -2009,7 +1983,7 @@ The **swarm scenario** is a skill run from T3 Code:
 1. Three agents work in parallel workspaces and land on a feature target. One
    changes a shared signature that another depends on, so a landing
    conflicts.
-2. Stale results are rerun and unchanged ones are promoted.
+2. Each new candidate needs its own results.
 3. Processes are killed with `kill -9` along the way: a checkout, the CI
    worker and the server.
 4. The work reaches `main` in a single acceptance.

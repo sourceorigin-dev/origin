@@ -2212,6 +2212,22 @@ mod tests {
         service
             .resume_waiting()
             .expect("the waiting changes resume");
+        let waiting = service
+            .landings(&Caller::Owner)
+            .expect("waiting candidates");
+        let [pending] = &waiting[..] else {
+            panic!("the second rebase waits")
+        };
+        let RecordId::Revision(rebased) = pending.subject else {
+            panic!()
+        };
+        assert_ne!(rebased, revisions[1]);
+        repo.store
+            .write_all(&[ci_test(rebased, "user:ci").encode()])
+            .expect("new evidence");
+        service
+            .resume_waiting()
+            .expect("resume after the fresh check");
         assert_eq!(
             service
                 .landings(&Caller::Owner)

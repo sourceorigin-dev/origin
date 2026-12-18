@@ -3848,7 +3848,7 @@
         "properties": {
           "holds": {
             "type": "boolean",
-            "description": "Whether the landing queue would count the claim as evidence. It must not\nbe superseded. A promotion must also be valid, its original must not be\nsuperseded, and no result about the record may replace it."
+            "description": "Whether the claim is current. Landing also requires a direct statement\non the candidate. A promotion must be valid, its original must not be\nsuperseded, and no result about the record may replace it."
           },
           "id": {
             "$ref": "#/components/schemas/StatementId",
