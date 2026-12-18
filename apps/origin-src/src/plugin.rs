@@ -4,8 +4,9 @@
 //! signals are the command's.
 //!
 //! Run in a working copy, the plugin gets the repository's [`Context`] in its
-//! environment (`ORIGIN_REPOSITORY`, `ORIGIN_REVISION` and `ORIGIN_REMOTE`),
-//! after the working copy's draft is recorded. Outside one, none is set.
+//! environment (`ORIGIN_REPOSITORY`, `ORIGIN_REVISION`, `ORIGIN_PRINCIPAL`
+//! and `ORIGIN_REMOTE`). Plugins get the recorded draft, except that a CI
+//! worker gets the last saved revision. Outside a working copy, none is set.
 
 use std::convert::Infallible;
 use std::env;
@@ -15,13 +16,15 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
-use origin_shared::{ParseIdError, RevisionId};
+use origin_shared::{InvalidName, ParseIdError, Principal, RevisionId};
 
 use crate::remote::{RemoteError, RemoteUrl};
 
 /// What a plugin learns about the repository it runs in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Context {
+    /// The principal that authors records in this working copy.
+    pub principal: Principal,
     /// The directory holding the repository's store.
     pub repository: PathBuf,
     /// The revision the working copy is.
@@ -31,6 +34,8 @@ pub struct Context {
 }
 
 impl Context {
+    /// The environment variable holding [`Context::principal`].
+    pub const PRINCIPAL: &str = "ORIGIN_PRINCIPAL";
     /// The environment variable holding [`Context::repository`].
     pub const REPOSITORY: &str = "ORIGIN_REPOSITORY";
     /// The environment variable holding [`Context::revision`].
@@ -59,6 +64,9 @@ impl Context {
             None => None,
         };
         Ok(Some(Self {
+            principal: read(Self::PRINCIPAL)?
+                .parse()
+                .map_err(ContextError::Principal)?,
             repository: repository.into(),
             revision,
             remote,
@@ -68,6 +76,7 @@ impl Context {
     /// Sets the context in the environment of `command`.
     fn apply(&self, command: &mut Command) {
         command
+            .env(Self::PRINCIPAL, self.principal.to_string())
             .env(Self::REPOSITORY, &self.repository)
             .env(Self::REVISION, self.revision.to_string());
         match &self.remote {
@@ -94,7 +103,12 @@ impl Plugin {
         program.push(&name);
         let mut command = Command::new(&program);
         command.args(args);
-        for variable in [Context::REPOSITORY, Context::REVISION, Context::REMOTE] {
+        for variable in [
+            Context::PRINCIPAL,
+            Context::REPOSITORY,
+            Context::REVISION,
+            Context::REMOTE,
+        ] {
             command.env_remove(variable);
         }
         if let Some(context) = context {
@@ -135,6 +149,9 @@ pub enum ContextError {
         /// What is wrong.
         source: env::VarError,
     },
+    /// `ORIGIN_PRINCIPAL` is not a principal.
+    #[error("$ORIGIN_PRINCIPAL is not a principal")]
+    Principal(#[source] InvalidName),
     /// `ORIGIN_REVISION` isn't a revision id.
     #[error("$ORIGIN_REVISION is not a revision id")]
     Revision(#[source] ParseIdError),

@@ -18,6 +18,7 @@ use origin_shared::{ChangeId, Digest, EncodedObject, Record, RecordId, Revision,
 
 use super::{Workspace, WorkspaceError};
 use crate::oplog::Why;
+use crate::worktree::Worktree;
 
 impl Workspace {
     /// The directory in the store's `.origin` that holds a file for each workspace.
@@ -70,6 +71,9 @@ impl Workspace {
         let empty = Tree::default().encode().id().into();
         let changes = workspace.changes(empty, RecordId::Revision(id))?;
         workspace.checkout(&changes, None)?;
+        if Self::saved_remote(&workspace.store)?.is_some() {
+            workspace.save_readable()?;
+        }
         let repository = Self::path_bytes(self.store.root());
         workspace.write_durably(workspace.meta(Self::REPOSITORY), &repository)?;
         workspace.publish_pointer(None, id, Why::Command)?;
@@ -109,7 +113,8 @@ impl Workspace {
     ///
     /// Fails if `path` is the main working copy or isn't a workspace, if the
     /// workspace is behind its change and has edits, which no revision would then
-    /// hold, or if it cannot be snapshotted or deleted.
+    /// hold, if a file on disk is withheld from the draft, or if the workspace
+    /// cannot be snapshotted or deleted.
     pub fn remove_workspace(&mut self, path: &Path) -> Result<(), WorkspaceError> {
         self.lock = None;
         let root = Self::canonical(path)?;
@@ -122,7 +127,15 @@ impl Workspace {
         }
         if Self::read_pointer(&root)?.is_some() {
             let mut workspace = Self::open(&root, self.config.clone(), self.store.actor())?;
+            if workspace.borrows_access()? {
+                workspace.refresh_access()?;
+            }
             let working_copy = workspace.save_draft()?;
+            if let Some(file) = Worktree::new(&root, &workspace.store)
+                .withheld_for_removal(Some(working_copy.revision.snapshot))?
+            {
+                return Err(WorkspaceError::WithheldFile(file));
+            }
             let working_copy = if working_copy.files == working_copy.revision.snapshot {
                 working_copy
             } else {
@@ -132,6 +145,10 @@ impl Workspace {
                 "Kept its working copy: {}",
                 workspace.headline(&working_copy.revision)?
             );
+        } else if let Some(file) =
+            Worktree::new(&root, &self.removal_access()?).withheld_for_removal(None)?
+        {
+            return Err(WorkspaceError::WithheldFile(file));
         }
         match fs::remove_dir_all(&root) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {

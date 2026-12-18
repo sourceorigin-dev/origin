@@ -10,7 +10,7 @@
 //!   statements, refusing a stale change or one the user may not write.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::{iter, mem};
 
 use origin_platform::Native;
@@ -23,9 +23,9 @@ use origin_shared::event::EventKind;
 use origin_shared::object::DecodeError;
 use origin_shared::pack::{Pack, Packer, Part};
 use origin_shared::{
-    Acceptance, AcceptanceId, Base, ChangeId, EncodedObject, Head, Object, ObjectId, ObjectKind,
-    Principal, PrincipalName, Record, RecordId, RepoPath, Revision, RevisionId, Source, Statement,
-    StatementId, TargetName, TreeId,
+    Acceptance, AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, Object, ObjectId,
+    ObjectKind, Principal, PrincipalName, Record, RecordId, RepoPath, Revision, RevisionId, Source,
+    Statement, StatementId, TargetName, TreeId,
 };
 
 use crate::annotations::Annotations;
@@ -409,6 +409,14 @@ impl Transfer {
     }
 }
 
+/// A copied stack. Publish the statements before their revisions.
+pub(crate) struct Adoption {
+    pub head: RevisionId,
+    pub changes: Vec<ChangeId>,
+    pub statements: Vec<EncodedObject>,
+    pub revisions: Vec<EncodedObject>,
+}
+
 impl<'a> Sync<'a> {
     /// The most events one page of [`Sync::moved`] asks for: as many as a
     /// server sends.
@@ -608,6 +616,7 @@ impl<'a> Sync<'a> {
         let mut revised = Self::revised(&records)?;
         revised.sort_unstable();
         revised.dedup();
+        self.remember_published(revised.iter().copied())?;
         self.write(records)?;
         let mut advanced = Vec::new();
         for chain in chains {
@@ -1111,7 +1120,9 @@ impl<'a> Sync<'a> {
             }
             let records = self.closure(wanted)?;
             held.commit()?;
-            for change in Self::revised(&records)? {
+            let received = Self::revised(&records)?;
+            self.remember_published(received.iter().copied().collect::<HashSet<_>>())?;
+            for change in received {
                 fetched.revisions += 1;
                 if asked.insert(change) {
                     next.push(change);
@@ -1287,15 +1298,100 @@ impl<'a> Sync<'a> {
         Ok(true)
     }
 
-    /// Fetches what the snapshot of `record` holds under `paths`, whatever the
-    /// store has. Used for files a checkout lacks, such as those withheld until
-    /// the user could read them.
+    /// Returns whether `revision` inherits all missing content at `paths`
+    /// from its base. An empty list covers the whole snapshot. Returns
+    /// false if a tree needed for comparison is missing. Fails if the
+    /// base record cannot be read or another store error occurs.
+    fn inherits_missing(
+        &self,
+        revision: &Revision,
+        paths: &[RepoPath],
+    ) -> Result<bool, StoreError> {
+        let base = self.store.base_snapshot(revision.base)?;
+        match self.store.missing_changes(revision.snapshot, base, paths) {
+            Ok(missing) => Ok(missing.is_empty()),
+            Err(StoreError::NotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Fetches `paths` from shared records reachable from `checkout`.
+    /// For a local checkout, tries its base first. Further down the
+    /// stack, prefers predecessors for content the draft changed.
+    /// An empty list requests whole snapshots. Each fetch holds a shared
+    /// lock against garbage collection. Between fetches, stops on `Ok(true)`
+    /// from `ready` and continues on `Ok(false)` or `StoreError::NotFound`.
+    /// Succeeds when the candidates run out. Propagates other errors from
+    /// `ready` and all lookup and fetch errors.
+    pub(crate) fn repair_checkout(
+        &self,
+        checkout: RecordId,
+        paths: &[RepoPath],
+        ready: impl Fn() -> Result<bool, StoreError>,
+    ) -> Result<(), SyncError> {
+        let mut pending = VecDeque::from([checkout]);
+        let mut current_base = checkout;
+        let mut seen = HashSet::new();
+        let mut queried = HashSet::new();
+        let mut shared = HashSet::new();
+        while let Some(record) = pending.pop_back() {
+            if !seen.insert(record) {
+                continue;
+            }
+            if let RecordId::Revision(id) = record {
+                let revision = self.store.get(id)?;
+                let change = revision.change;
+                if queried.insert(change) && self.published(change)? {
+                    let inventories = self.remote.inventory(&InventoryRequest {
+                        changes: vec![change],
+                    })?;
+                    shared.extend(inventories.into_iter().flat_map(|entry| entry.revisions));
+                }
+                let local = !shared.contains(&id);
+                let prefer_base = record == checkout
+                    || (local
+                        && record == current_base
+                        && self.inherits_missing(&revision, paths)?);
+                if local {
+                    pending.extend(revision.predecessors.into_iter().map(RecordId::Revision));
+                }
+                if prefer_base {
+                    current_base = revision.base.into();
+                    pending.push_back(current_base);
+                } else if local {
+                    pending.push_front(revision.base.into());
+                }
+                if local {
+                    continue;
+                }
+            }
+            self.need_paths(record, paths.to_vec())?;
+            if !pending.is_empty() {
+                match ready() {
+                    Ok(true) => break,
+                    Ok(false) | Err(StoreError::NotFound(_)) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fetches the whole readable snapshot of `record` if the store lacks
+    /// it or `paths` is empty. Otherwise, fetches only the requested paths.
+    /// Holds a shared lock against garbage collection during the fetch.
     ///
     /// # Errors
     ///
     /// Fails if the remote doesn't have the record, or the remote or the store
     /// fails.
     pub fn need_paths(&self, record: RecordId, paths: Vec<RepoPath>) -> Result<(), SyncError> {
+        if paths.is_empty() {
+            return self.repair(record);
+        }
+        if self.need(record, &[])? {
+            return Ok(());
+        }
         let request = FetchSnapshot {
             of: record,
             have: Vec::new(),
@@ -1331,6 +1427,168 @@ impl<'a> Sync<'a> {
             fetching.done()?;
         }
         Ok(())
+    }
+
+    /// Returns the path of the local marker recording that `change` has been shared.
+    fn published_path(&self, change: ChangeId) -> std::path::PathBuf {
+        self.store.root().join("published").join(change.to_string())
+    }
+
+    fn published(&self, change: ChangeId) -> Result<bool, StoreError> {
+        let path = self.published_path(change);
+        path.try_exists()
+            .map_err(|source| StoreError::Io { path, source })
+    }
+
+    fn remember_published(
+        &self,
+        changes: impl IntoIterator<Item = ChangeId>,
+    ) -> Result<(), StoreError> {
+        let write = self.store.durable_write();
+        for change in changes {
+            if !self.published(change)? {
+                write.stage(self.published_path(change), &[])?;
+            }
+        }
+        Ok(write.commit()?)
+    }
+
+    /// Copies the unshared stack at `head` and its statements for `author`.
+    /// Returns `None` if `local` is `author` or wrote no revision in the stack.
+    /// Fails if the stack has been shared, contains records that cannot be
+    /// copied, or the store or remote cannot be read.
+    pub(crate) fn adopt(
+        &self,
+        head: RevisionId,
+        local: &Principal,
+        author: &Principal,
+    ) -> Result<Option<Adoption>, SyncError> {
+        if local == author {
+            return Ok(None);
+        }
+        let index = Index::open(self.store)?;
+        let changes = self.stack(&index, &[self.store.get(head)?.change])?;
+        let mut stack = Vec::new();
+        for &change in &changes {
+            for &id in index.revisions(change) {
+                stack.push((id, self.store.get(id)?));
+            }
+        }
+        if !stack.iter().any(|(_, revision)| revision.author == *local) {
+            return Ok(None);
+        }
+        let inventory = self.remote.inventory(&InventoryRequest {
+            changes: changes.clone(),
+        })?;
+        if inventory.len() != changes.len()
+            || inventory
+                .iter()
+                .any(|change| !change.revisions.is_empty() || !change.statements.is_empty())
+        {
+            return Err(SyncError::NotPrivate);
+        }
+        let _lock = self.store.lock_pushes()?;
+        let mapping = self.store.durable_write();
+        let mut fresh = HashMap::new();
+        for &change in &changes {
+            if self.published(change)? {
+                return Err(SyncError::NotPrivate);
+            }
+            let path = self.store.root().join("adopted").join(change.to_string());
+            let adopted = match std::fs::read_to_string(&path) {
+                Ok(saved) => {
+                    let (owner, id) = saved
+                        .trim_end()
+                        .split_once(' ')
+                        .ok_or_else(|| StoreError::Malformed(path.clone()))?;
+                    if owner != author.to_string() {
+                        return Err(SyncError::NotPrivate);
+                    }
+                    id.parse()
+                        .map_err(|source| StoreError::MalformedId { path, source })?
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let id = ChangeId::random().map_err(StoreError::Random)?;
+                    mapping
+                        .stage(path, format!("{author} {id}\n").as_bytes())
+                        .map_err(StoreError::from)?;
+                    id
+                }
+                Err(source) => return Err(StoreError::Io { path, source }.into()),
+            };
+            fresh.insert(change, adopted);
+        }
+        let mut revisions = Vec::new();
+        let mut ids = HashMap::new();
+        for (id, mut revision) in Self::bottom_up(stack) {
+            if revision.author != *local && revision.author != *author {
+                return Err(SyncError::NotPrivate);
+            }
+            revision.author = author.clone();
+            revision.change = fresh[&revision.change];
+            let base = match &mut revision.base {
+                Base::Revision(id) => Some(id),
+                Base::Acceptance(_) => None,
+            };
+            for dependency in base
+                .into_iter()
+                .chain(&mut revision.predecessors)
+                .chain(&mut revision.deps)
+            {
+                *dependency = *ids.get(dependency).ok_or(SyncError::NotPrivate)?;
+            }
+            let encoded = revision.encode();
+            ids.insert(id, encoded.id().into());
+            revisions.push(encoded);
+        }
+
+        let mut ready = ids.keys().copied().map(ObjectId::from).collect();
+        let mut waiting = self.about(&index, &changes, &ready)?;
+        waiting.retain(|(_, statement)| {
+            statement.issuer != self.node || statement.kind != Kind::DIVERGENT
+        });
+        let mut ordered = Vec::new();
+        Self::order(&mut waiting, &mut ordered, &mut ready);
+        let local_promotion = |statement: &Statement| {
+            statement.issuer == self.node && statement.promoted_from.is_some()
+        };
+        if waiting
+            .iter()
+            .any(|(_, statement)| !local_promotion(statement))
+        {
+            return Err(SyncError::NotPrivate);
+        }
+        let mut statements = Vec::new();
+        let mut copied = HashMap::new();
+        for (id, mut statement) in ordered {
+            if statement.issuer == *local {
+                statement.issuer = author.clone();
+            } else if statement.issuer != *author && !local_promotion(&statement) {
+                return Err(SyncError::NotPrivate);
+            }
+            statement.subject = match statement.subject {
+                RecordId::Revision(id) => RecordId::Revision(ids[&id]),
+                RecordId::Statement(id) => RecordId::Statement(copied[&id]),
+                _ => return Err(SyncError::NotPrivate),
+            };
+            for needed in statement
+                .supersedes
+                .iter_mut()
+                .chain(&mut statement.promoted_from)
+            {
+                *needed = copied[needed];
+            }
+            let encoded = statement.encode();
+            copied.insert(id, encoded.id().into());
+            statements.push(encoded);
+        }
+        mapping.commit().map_err(StoreError::from)?;
+        Ok(Some(Adoption {
+            head: ids[&head],
+            changes: fresh.into_values().collect(),
+            statements,
+            revisions,
+        }))
     }
 
     /// Shares `changes`, and the changes below them, with the remote, as the
@@ -1505,20 +1763,14 @@ impl<'a> Sync<'a> {
         }
     }
 
-    /// Returns the user's statements about the revisions of `changes`, and
-    /// about statements about them, that the remote lacks, each after those of
-    /// them it needs, and adds each to `shared`. Also returns the statements
-    /// that need a record not in `shared`, and those they supersede (see
-    /// [`Sync::hold_back`]); those stay unsent. A needed record about another
-    /// change is first looked for on the remote. Other users' statements are
-    /// theirs to share, and the remote issues this node's own, such as
-    /// divergence, itself.
-    fn statements(
+    /// Collects the statements on a stack and on those statements, skipping
+    /// the records in `shared`.
+    fn about(
         &self,
         index: &Index,
         changes: &[ChangeId],
-        shared: &mut HashSet<ObjectId>,
-    ) -> Result<Statements, SyncError> {
+        shared: &HashSet<ObjectId>,
+    ) -> Result<Vec<(StatementId, Statement)>, SyncError> {
         let mut subjects: Vec<RecordId> = changes
             .iter()
             .flat_map(|&change| index.revisions(change))
@@ -1535,12 +1787,24 @@ impl<'a> Sync<'a> {
                 if shared.contains(&id.into()) {
                     continue;
                 }
-                let statement = self.store.get(id)?;
-                if statement.issuer == self.user {
-                    waiting.push((id, statement));
-                }
+                waiting.push((id, self.store.get(id)?));
             }
         }
+        Ok(waiting)
+    }
+
+    /// Returns the user's statements missing from the remote for `changes`,
+    /// including replies, in dependency order. Adds sendable statements and
+    /// known remote dependencies to `shared`. Returns the IDs of statements
+    /// withheld by [`Sync::hold_back`] or missing dependencies in `unsent`.
+    fn statements(
+        &self,
+        index: &Index,
+        changes: &[ChangeId],
+        shared: &mut HashSet<ObjectId>,
+    ) -> Result<Statements, SyncError> {
+        let mut waiting = self.about(index, changes, shared)?;
+        waiting.retain(|(_, statement)| statement.issuer == self.user);
         let mut ordered = Vec::new();
         let mut asked: HashSet<ChangeId> = changes.iter().copied().collect();
         loop {
@@ -1708,6 +1972,7 @@ impl<'a> Sync<'a> {
             expect: List(transfer.expect(revisions)),
         };
         self.remote.push(pack, &query)?;
+        self.remember_published(query.expect.0.iter().map(|expected| expected.change))?;
         Ok(())
     }
 
@@ -1786,6 +2051,11 @@ impl<'a> Sync<'a> {
 /// A failure to sync with a remote.
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
+    /// The stack has been shared or includes records that cannot be copied.
+    #[error(
+        "cannot re-author shared work, another principal's records or dependencies outside the stack"
+    )]
+    NotPrivate,
     /// An author claimed a time outside the allowed clock skew.
     #[error("record {0} is more than five minutes in the future")]
     Future(ObjectId),

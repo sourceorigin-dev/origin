@@ -260,6 +260,8 @@ enum WorkspaceCommand {
     /// where its change went, or onto its target's new tip, keeping the edits
     /// made since.
     Pull,
+    /// Sign in with the configured remote token and adopt your current unshared stack.
+    Login,
     /// Show who the remote thinks you are.
     Whoami,
     /// Show what the remote lets you do: the paths you read and write, the
@@ -592,7 +594,10 @@ impl Cli {
             Command::Workspace(command) => command.run(config, &actor)?,
             Command::Plugin(args) => {
                 let cwd = env::current_dir().context("cannot read the current directory")?;
+                let worker =
+                    matches!(args.as_slice(), [name, mode, ..] if name == "ci" && mode == "worker");
                 let context = match Workspace::discover(&cwd, config, &actor) {
+                    Ok(workspace) if worker => Some(workspace.saved_context()?),
                     Ok(mut workspace) => Some(workspace.plugin_context()?),
                     Err(WorkspaceError::NotFound(_)) => None,
                     Err(error) => return Err(error.into()),
@@ -661,6 +666,7 @@ impl WorkspaceCommand {
             Self::Remote { url } => workspace.set_remote(url.as_deref())?,
             Self::Fetch { target, change } => workspace.fetch(&target, &change)?,
             Self::Pull => workspace.pull()?,
+            Self::Login => workspace.login()?,
             Self::Whoami => workspace.whoami()?,
             Self::Permissions => workspace.permissions()?,
             Self::Push { changes } => workspace.push(&changes)?,

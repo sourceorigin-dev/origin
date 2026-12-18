@@ -100,6 +100,9 @@ fn granting_read_access_restores_withheld_files() {
     let (server, _alice) = server();
     let bob = Repo::clone(&User::new("bob"), &server.url(), &[]);
     assert!(!bob.path("secrets/key").exists());
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
+    let sibling = dir.path().join("offline");
+    bob.workspace(&sibling, &[]);
 
     let rules = Repo::clone(&User::new("bob"), &server.url(), &["--target", "policy"]);
     let mut policy = rules.read("policy.toml");
@@ -119,6 +122,91 @@ fn granting_read_access_restores_withheld_files() {
     bob.ok(&["fetch"]);
     assert_eq!(bob.read("secrets/key"), "hunter2\n");
     assert!(bob.ok(&["status"]).ends_with("No changes.\n"));
+    drop(server);
+    fs::write(sibling.join("src/lib.rs"), "fn edit() {}\n").expect("the file is edited");
+    bob.ok_in(&sibling, &["describe", "Offline edit"]);
+    assert_eq!(
+        fs::read_to_string(sibling.join("secrets/key"))
+            .expect("the sibling restores the key offline"),
+        "hunter2\n"
+    );
+
+    let local = sibling.join("secrets/local");
+    fs::write(&local, "unsaved").expect("the file is written");
+    let error = bob.fails_in(&sibling, &["workspace", "rm", "."]);
+    assert!(error.contains("withheld"), "{error}");
+    assert_eq!(
+        fs::read_to_string(local).expect("the file remains"),
+        "unsaved"
+    );
+}
+
+#[test]
+fn removing_a_workspace_keeps_withheld_edits_under_ignored_directories() {
+    let (server, alice) = server();
+    let bob = Repo::clone(&User::new("bob"), &server.url(), &[]);
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
+    let sibling = dir.path().join("other");
+    alice.write(".gitignore", "secrets/\n");
+    alice.ok(&["land"]);
+    alice.workspace(&sibling, &[]);
+    let key = sibling.join("secrets/key");
+    fs::write(&key, "unsaved").expect("the tracked key is edited");
+    fs::remove_file(alice.path("secrets/key")).expect("Alice deletes the key upstream");
+    alice.ok(&["land"]);
+    let error = bob.fails_in(&sibling, &["pull"]);
+    assert!(error.contains("withheld"), "{error}");
+    let error = bob.fails_in(&sibling, &["workspace", "rm", "."]);
+    assert!(error.contains("withheld"), "{error}");
+    assert_eq!(
+        fs::read_to_string(&key).expect("the key remains"),
+        "unsaved"
+    );
+    fs::remove_file(key).expect("the key is moved away");
+    let ignored = sibling.join("secrets/ignored");
+    fs::write(&ignored, "scratch").expect("an ignored file is created");
+    let error = bob.fails_in(&sibling, &["workspace", "rm", "."]);
+    assert!(error.contains("secrets/ignored"), "{error}");
+    fs::remove_file(ignored).expect("the ignored file is moved away");
+    bob.ok_in(&sibling, &["workspace", "rm", "."]);
+}
+
+#[test]
+fn a_grant_restores_both_sides_of_a_rebased_change() {
+    let (server, alice) = server();
+    alice.write("secrets/key", "replacement\n");
+    alice.write("README.md", "Rotate the key\n");
+    alice.ok(&["push"]);
+    let change = alice.full_change();
+    let bob = Repo::clone(&User::new("bob"), &server.url(), &[]);
+    let policy = Repo::clone(&User::new("bob"), &server.url(), &["--target", "policy"]);
+    policy.ok(&["fetch", "--change", &change]);
+    policy.ok(&["edit", &change]);
+    bob.ok(&["fetch", "--change", &change]);
+    bob.ok(&["edit", &change]);
+
+    alice.ok(&["new", "--on", "main", "Advance main"]);
+    alice.write("src/other.rs", "fn other() {}\n");
+    alice.ok(&["land"]);
+    bob.ok(&["pull"]);
+    assert!(!bob.path("secrets/key").exists());
+
+    server.add_policy(
+        r#"
+[[paths]]
+path = "secrets"
+grants = { "user:bob" = "read" }
+"#,
+    );
+    bob.ok(&["fetch"]);
+    assert_eq!(bob.read("secrets/key"), "replacement\n");
+    assert!(bob.ok(&["diff"]).contains("-hunter2"));
+    policy.ok(&["fetch"]);
+    let diff = policy.ok(&["diff"]);
+    assert!(
+        diff.contains("-hello") && diff.contains("-hunter2"),
+        "{diff}"
+    );
 }
 
 #[test]

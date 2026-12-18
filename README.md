@@ -121,9 +121,14 @@ copy onto its target's new tip, like a landing elsewhere does.
 
 Changes are named by a unique prefix of their id, or `@` for the working
 copy's. A revision is `@`, a change (for its head), or a unique prefix of
-the revision's id. Your name and node key live in `$ORIGIN_CONFIG_DIR`, or
-else `origin` in `$XDG_CONFIG_HOME` or `~/.config`: set `user = "<name>"`
-in its `config.toml` if `$USER` isn't the name you want, and the token to
+the revision's id. Origin keeps your random local ID and node key
+in `$ORIGIN_CONFIG_DIR`, or else `origin` in `$XDG_CONFIG_HOME` or `~/.config`.
+Explicit `user` and `node` values in `config.toml` are stable encoded IDs.
+A signed-in remote's principal takes precedence over the local `user`
+for work in that clone, including local CI results. The first command that
+records work with a new token contacts the server to identify its holder.
+Later commands with that token can record work offline. After an anonymous clone,
+run `origin login` to adopt unshared local work. Configure the token to
 send each server under `[tokens]`, by its URL. For example, for
 `origin clone https://origin.example.com/team/demo`, use
 `"https://origin.example.com" = "<token>"`. Include the scheme, port if

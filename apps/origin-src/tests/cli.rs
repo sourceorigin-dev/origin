@@ -2135,12 +2135,26 @@ fn watch_prints_events_from_a_cursor_or_as_they_happen() {
     );
 }
 
+fn rebase_on_main(store: &Store, head: RevisionId) -> Revision {
+    let tip = store
+        .head(&origin_shared::TargetName::MAIN)
+        .expect("the tip is read")
+        .expect("main exists");
+    Revision {
+        predecessors: vec![head],
+        author: "node:ada".parse().expect("the text parses"),
+        base: origin_shared::Base::Acceptance(tip.acceptance),
+        ..store.get(head).expect("the record is stored")
+    }
+}
+
 /// The queue's rebase of the working copy lands while `describe` waits to
 /// publish: the change has moved on, so a revision on the old one would make
 /// it diverge.
 #[test]
 fn revisions_never_follow_one_the_queue_rebased_and_landed() {
     let repo = Repo::new();
+    repo.ok(&["new", "Stacked"]);
     repo.write("file", "work\n");
     repo.ok(&["describe", "Work"]);
     let head: RevisionId = repo.revision().parse().expect("the text parses");
@@ -2154,11 +2168,7 @@ fn revisions_never_follow_one_the_queue_rebased_and_landed() {
         .expect("the command starts");
     // wall-clock: `describe` reads the change before it waits for the lock.
     thread::sleep(Duration::from_millis(500));
-    let rebased = Revision {
-        predecessors: vec![head],
-        author: "node:queue".parse().expect("the text parses"),
-        ..store.get(head).expect("the record is stored")
-    };
+    let rebased = rebase_on_main(&store, head);
     let encoded = rebased.encode();
     store
         .write_all(slice::from_ref(&encoded))
@@ -2193,6 +2203,7 @@ fn revisions_never_follow_one_the_queue_rebased_and_landed() {
 #[test]
 fn revisions_never_follow_one_the_queue_rebased_meanwhile() {
     let repo = Repo::new();
+    repo.ok(&["new", "Stacked"]);
     repo.write("file", "work\n");
     repo.ok(&["describe", "Work"]);
     let head: RevisionId = repo.revision().parse().expect("the text parses");
@@ -2206,11 +2217,7 @@ fn revisions_never_follow_one_the_queue_rebased_meanwhile() {
         .expect("the command starts");
     // wall-clock: `describe` reads the change before it waits for the lock, which nothing signals.
     thread::sleep(Duration::from_millis(500));
-    let rebased = Revision {
-        predecessors: vec![head],
-        author: "node:queue".parse().expect("the text parses"),
-        ..store.get(head).expect("the record is stored")
-    };
+    let rebased = rebase_on_main(&store, head);
     store
         .write_all(&[rebased.encode()])
         .expect("the records are stored");

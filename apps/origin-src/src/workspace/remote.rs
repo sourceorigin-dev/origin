@@ -5,7 +5,7 @@
 //! its workspaces. A clone holds only the snapshots it read, and fetches the
 //! others when a command needs them. The remote's event cursor as of each
 //! user's last fetch, with its op log's generation, is kept with their rights
-//! ([`Workspace::access`]), so their next fetch only compares the changes that
+//! ([`Workspace::own_access`]), so their next fetch only compares the changes that
 //! moved since ([`Sync::moved`]). The design's "Sync" section describes both.
 
 use std::fs;
@@ -109,7 +109,7 @@ impl Workspace {
         url: &RemoteUrl,
         remote: Remote,
         target: &TargetName,
-        config: UserConfig,
+        mut config: UserConfig,
         actor: &Actor,
     ) -> Result<Self, WorkspaceError> {
         let meta = root.join(Self::META_DIR);
@@ -119,6 +119,7 @@ impl Workspace {
         let remote = remote.pinned(identity)?;
         let rights = remote.whoami()?;
         Self::save_access(&store, &url.to_string(), &config, &rights, true)?;
+        config.sign_in(rights.principal);
         let store = store.with_withheld(rights.paths);
         let sync = Sync::new(&store, &remote, config.node().clone(), config.user())?;
         let cursor = sync.moved(None)?.cursor;
@@ -256,8 +257,13 @@ impl Workspace {
 
     /// Returns a sync with `remote`, as this node, for its user.
     pub(super) fn sync<'s>(&'s self, remote: &'s Remote) -> Sync<'s> {
+        self.sync_with(&self.store, remote)
+    }
+
+    /// Returns a sync between `store` and `remote` for this node and user.
+    pub(super) fn sync_with<'s>(&self, store: &'s Store, remote: &'s Remote) -> Sync<'s> {
         Sync::connected(
-            &self.store,
+            store,
             remote,
             self.config.node().clone(),
             self.config.user(),
@@ -368,6 +374,7 @@ impl Workspace {
     /// Fails if there's no remote, a change cannot be found, is stale or is on a
     /// target the remote lacks, or the remote or the store fails.
     pub fn push(&mut self, changes: &[String]) -> Result<(), WorkspaceError> {
+        let rights = self.push_access()?;
         let working_copy = self.refresh()?;
         let changes = if changes.is_empty() {
             vec![working_copy.revision.change]
@@ -377,7 +384,6 @@ impl Workspace {
                 .map(|change| working_copy.find_change(change))
                 .collect::<Result<_, _>>()?
         };
-        let rights = self.push_access()?;
         let mut sync = self.sync(self.require_remote()?);
         if let Some(rights) = rights {
             sync = sync.writing(rights.paths);
