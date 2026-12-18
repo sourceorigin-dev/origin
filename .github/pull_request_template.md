@@ -3,7 +3,7 @@ Keep the pull request to one change; stack dependent ones. -->
 
 ## What and why
 
-<!-- The problem, then how this solves it, and the issue it closes, such as "Fixes #123". -->
+<!-- The problem, then how this solves it, and the Linear issue it closes, such as "Fixes ORI-123". -->
 
 ## Testing
 

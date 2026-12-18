@@ -16,4 +16,5 @@ scopes = [
   "store", "sync", "targets", "tree", "workspace", "workspaces", "worktree",
   "xtask",
 ]
+issue-prefix = "ORI-"
 approvers = ["PiquelChips"]
