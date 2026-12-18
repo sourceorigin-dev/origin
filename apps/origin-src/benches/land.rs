@@ -526,6 +526,44 @@ impl Repo {
     }
 }
 
+#[divan::bench(args=[1,100,10000],sample_count=50)]
+fn recorded_rename(bencher: Bencher<'_, '_>, count: usize) {
+    use origin_shared::RepoPath;
+    use origin_shared::object::work::{Paths, Recipe, Step, Work};
+    let repo = Repo::new("[]");
+    let text = Repo::sections(count, "base");
+    let changed = Repo::sections(count, "changed");
+    let base = repo.file_tree("old", text.as_bytes());
+    let onto = repo.file_tree("old", changed.as_bytes());
+    let expected = repo.file_tree("new", changed.as_bytes());
+    let key = |s| Recipe::key(&RepoPath::new(s).expect("path"));
+    let revision = Revision {
+        work: Work::Plan(Box::new(Recipe {
+            input: base,
+            digest: key("plan"),
+            steps: vec![Step::Rename(Paths {
+                from: key("old"),
+                to: key("new"),
+            })],
+        })),
+        change: ChangeId::from_bytes([1; 16]),
+        predecessors: Vec::new(),
+        base: Base::Acceptance(repo.tip()),
+        deps: Vec::new(),
+        snapshot: repo.file_tree("new", text.as_bytes()),
+        description: EncodedObject::blob(b"").id().into(),
+        author: "user:bench".parse().expect("user"),
+    };
+    let run = || {
+        repo.store
+            .replay_transfers(base, &revision, onto)
+            .expect("merge")
+            .expect("rename")
+    };
+    assert_eq!(run().tree, expected);
+    bencher.bench_local(run);
+}
+
 #[divan::bench(args=[1,10,100,1000],sample_count=20)]
 fn compose_agents(bencher: Bencher<'_, '_>, count: usize) {
     let repo = Repo::new("[]");

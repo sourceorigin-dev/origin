@@ -778,6 +778,21 @@ an unchanged destination. Insertions at either boundary travel with the
 move. A replacement requires an unchanged file. Review the result with
 `origin diff`, especially when repeated lines admit several alignments.
 
+When that recorded revision is based directly on the merge base,
+`pull` and the landing queue can also carry a concurrent edit through
+its moves or renames. They verify the source and destination against
+the recorded snapshot before using the operation. This requires full
+read access and an unchanged destination. If the target already
+removed the source text but left the destination alone, the new
+destination needs an explicit decision. Automatic replay only carries
+edits that preserve the line count. A changed multiline block must
+keep the indentation of each interior line. Its first and last lines
+must still bound the edit and cannot recur inside it, even with
+different whitespace at the edges. These checks compare lines. They
+cannot distinguish a replacement with the same layout from an edit
+to the original code. Other changes go through the snapshot merger.
+Use an explicit plan to move more text after inspecting the result.
+
 Origin validates the batch before checkout and records one revision for
 the edits. Both kinds of plans produce an `origin.plan` statement whose
 attachment contains the printed digest. It describes provenance and

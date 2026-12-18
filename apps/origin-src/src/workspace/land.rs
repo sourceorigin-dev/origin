@@ -324,6 +324,16 @@ impl Workspace {
         if working_copy.revision.snapshot != files {
             local = local.after_edit(&self.store, files)?;
         }
+        if local.is_empty()
+            && inherited.is_empty()
+            && working_copy.revision.snapshot == files
+            && let Some(merge) = self
+                .store
+                .replay_transfers(base, &working_copy.revision, state)?
+        {
+            self.write(&[merge.objects])?;
+            return Ok((merge.tree, merge.conflicts));
+        }
         self.merge_work(
             Some(base),
             inherited,
