@@ -402,3 +402,62 @@ fn carry_merged(bencher: Bencher<'_, '_>, reuse: bool) {
     assert_eq!(run().hunks().next().expect("marked").1.len(), 100);
     bencher.bench_local(run);
 }
+
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+#[divan::bench(args=[1,100,500],sample_count=12,sample_size=1)]
+fn replay_decisions(bencher: Bencher<'_, '_>, count: usize) {
+    let repo = common::Repo::new();
+    repo.write("file", &Repo::sections(count, "base"));
+    repo.ok(&["land"]);
+    let change = repo.change();
+    repo.write("file", &Repo::sections(count, "left"));
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("file", &Repo::sections(count, "right"));
+    repo.ok(&["land", &change]);
+    repo.ok(&["pull"]);
+    let mut choices: Vec<serde_json::Value> =
+        serde_json::from_str(&repo.ok(&["conflicts", "--json"])).expect("plan");
+    assert_eq!(choices.len(), count);
+    for choice in &mut choices {
+        choice["replacement"] = "fixed\n".into();
+    }
+    let file = repo.config().join("choices.json");
+    std::fs::write(&file, serde_json::to_vec(&choices).expect("plan")).expect("write");
+    let digest = repo.ok(&["resolve", "--plan", file.to_str().expect("path")]);
+    let expected = Repo::sections(count, "fixed");
+    bencher
+        .with_inputs(|| {
+            assert_eq!(repo.read("file"), expected);
+            repo.ok(&["undo"]);
+        })
+        .bench_local_values(|()| {
+            assert_eq!(repo.ok(&["resolve", "--plan", digest.trim()]), digest);
+        });
+}
+
+#[divan::bench(args=[1,100,10000],sample_count=12,sample_size=1)]
+fn replay_move(bencher: Bencher<'_, '_>, count: usize) {
+    let repo = common::Repo::new();
+    repo.write(
+        "parser",
+        &format!("head\n{}end\n", Repo::sections(count, "base")),
+    );
+    let mut plan: serde_json::Value =
+        serde_json::from_str(&repo.ok(&["operations"])).expect("plan");
+    plan["operations"] = serde_json::json!([{"op":"move","from":"parser","range":{"start":2,"count":count*2},"to":"syntax","before":1}]);
+    let file = repo.config().join("edits.json");
+    std::fs::write(&file, serde_json::to_vec(&plan).expect("plan")).expect("write");
+    let expected = Repo::sections(count, "fixed");
+    repo.write("parser", &format!("head\n{expected}end\n"));
+    let digest = repo.ok(&["apply", file.to_str().expect("path"), "--rebase"]);
+    bencher
+        .with_inputs(|| {
+            assert_eq!(repo.read("syntax"), expected);
+            repo.ok(&["undo"]);
+        })
+        .bench_local_values(|()| {
+            assert_eq!(repo.ok(&["apply", digest.trim(), "--rebase"]), digest);
+        });
+}

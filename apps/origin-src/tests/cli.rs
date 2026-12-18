@@ -2375,3 +2375,66 @@ fn replaying_decisions_checks_the_exact_block_and_survives_undo() {
     assert_eq!(repo.read("shared"), "intro\nchosen\ngap\n");
     repo.ok(&["land"]);
 }
+
+#[test]
+fn plans_move_concurrent_edits_and_replay_with_the_same_id() {
+    let repo = Repo::new();
+    repo.write("parser.rs", "header\nold\nfooter\n");
+    repo.write("name", "original\n");
+    let mut plan: serde_json::Value =
+        serde_json::from_str(&repo.ok(&["operations"])).expect("plan");
+    let file = repo.config().join("operations.json");
+    let args = ["apply", file.to_str().expect("path"), "--rebase"];
+    let write = |p: &serde_json::Value| {
+        fs::write(&file, serde_json::to_vec(p).expect("plan")).expect("write plan");
+    };
+    plan["operations"] = serde_json::json!([
+        {"op":"move","from":"parser.rs","range":{"start":2,"count":1},"to":"src/syntax.rs","before":1},
+        {"op":"rename","from":"name","to":"src/name"}
+    ]);
+    write(&plan);
+    repo.write("parser.rs", "header\nfixed\nmore\nfooter\n");
+    repo.write("name", "also fixed\n");
+    assert!(repo.fails(&args[..2]).contains("stale"));
+    let digest = repo.ok(&args);
+    assert_eq!(repo.read("parser.rs"), "header\nfooter\n");
+    assert_eq!(repo.read("src/syntax.rs"), "fixed\nmore\n");
+    assert_eq!(repo.read("src/name"), "also fixed\n");
+    assert!(!repo.path("name").exists());
+    repo.ok(&["undo"]);
+    assert_eq!(repo.read("parser.rs"), "header\nfixed\nmore\nfooter\n");
+    assert_eq!(repo.ok(&["apply", digest.trim(), "--rebase"]), digest);
+    repo.ok(&["land"]);
+}
+
+#[test]
+fn invalid_operation_batches_leave_every_file_untouched() {
+    let repo = Repo::new();
+    repo.write("a", "one\r\ntwo\n");
+    repo.write("b", "taken\n");
+    let mut plan: serde_json::Value =
+        serde_json::from_str(&repo.ok(&["operations"])).expect("plan");
+    let file = repo.config().join("edits.json");
+    let args = ["apply", file.to_str().expect("path")];
+    let write = |p: &serde_json::Value| {
+        fs::write(&file, serde_json::to_vec(p).expect("plan")).expect("write plan");
+    };
+    let insert = serde_json::json!({"op":"replace","path":"a","range":{"start":2,"count":0},"text":"inserted\n"});
+    for bad in [
+        serde_json::json!({"op":"rename","from":"a","to":"b"}),
+        serde_json::json!({"op":"replace","path":"a","range":{"start":0,"count":1},"text":""}),
+        serde_json::json!({"op":"replace","path":"a","range":{"start":1,"count":usize::MAX},"text":""}),
+        serde_json::json!({"op":"move","from":"a","range":{"start":1,"count":1},"to":"b","before":8}),
+        serde_json::json!({"op":"rename","from":"a","to":"../outside"}),
+    ] {
+        plan["operations"] = serde_json::json!([insert, bad]);
+        write(&plan);
+        repo.fails(&args);
+        assert_eq!(repo.read("a"), "one\r\ntwo\n");
+        assert_eq!(repo.read("b"), "taken\n");
+    }
+    plan["operations"] = serde_json::json!([insert,{"op":"replace","path":"a","range":{"start":3,"count":1},"text":""}]);
+    write(&plan);
+    repo.ok(&args);
+    assert_eq!(repo.read("a"), "one\r\ninserted\n");
+}

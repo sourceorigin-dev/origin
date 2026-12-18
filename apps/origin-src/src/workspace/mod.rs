@@ -26,11 +26,11 @@ mod annotate;
 mod land;
 mod ops;
 mod plan;
-pub use plan::Decision;
 mod registry;
 mod remote;
 
 pub use annotate::{Annotated, Payload};
+pub use plan::{Decision, Operation, OperationPlan};
 
 use std::collections::HashSet;
 use std::fmt;
