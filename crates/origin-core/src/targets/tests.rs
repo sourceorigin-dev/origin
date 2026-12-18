@@ -146,11 +146,19 @@ fn fetched_chains_start_at_the_first_acceptance_fetched() {
     assert!(matches!(error, StoreError::Conflict { .. }), "{error}");
 
     store
-        .append_fetched(&main, &[fetched(2)])
+        .append_fetched(&main, None, &[fetched(2)])
         .expect("a fetched chain starts anywhere");
+    let error = store
+        .append_fetched(&main, None, &[fetched(3)])
+        .expect_err("a chain fetched onto an empty target no longer is");
+    assert!(matches!(error, StoreError::Conflict { .. }), "{error}");
+    let from = Head {
+        seq: 2,
+        acceptance: ids[2],
+    };
     store
-        .append_all(&main, &[fetched(3)], &[])
-        .expect("the next acceptance follows");
+        .append_fetched(&main, Some(from), &[fetched(3)])
+        .expect("the next acceptance follows the head it was fetched onto");
     assert_eq!(
         store.held(main.id()).expect("the held range is read"),
         Some(2..=3)

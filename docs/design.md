@@ -1027,9 +1027,9 @@ Each node has an ed25519 key, kept outside the repository in
 `~/.config/origin/node.key` (or `$ORIGIN_CONFIG_DIR`). Its public key is
 published in the policy's `[nodes]`.
 
-- Authorities sign the acceptances they write. A fetch verifies every
-  acceptance against the key named by the policy that governs it, and only a
-  policy on the verified `policy` chain counts.
+- Authorities sign the acceptances they write. A fetch verifies signatures
+  against the keys on the [policy chain](#fetching-chains). A clone that
+  starts partway through `policy` trusts the remote for that starting point.
 - The node key also signs scoped tokens.
 - Other records are attributed by the node that receives them, which has
   already authenticated the sender.
@@ -1146,16 +1146,31 @@ non-`policy` target, a newly followed target reads its remote log and keeps its
 chain from seq 0 if it lands an acceptance on a held chain (or another fetched
 chain), from the earliest acceptance a held chain landed, or else only its tip,
 so targets created on other nodes can still be merged. A remote whose chain
-starts after the last acceptance this node holds can't serve the fetch. Each
-acceptance must follow the one before it, and must be signed by the authority
-that its governing policy (`Policy::governing`) names:
+starts after the last acceptance this node holds can't serve the fetch.
 
-- An acceptance of `policy` is governed by the acceptance before it. Only the
-  first acceptance of `policy` is checked against itself.
+The log must reach the advertised tip and agree with it at its sequence
+number; it may run past it if the remote advanced since. An advertised tip
+no newer than this node's must match the acceptance this node holds at that
+seq, if it holds one; otherwise the histories have diverged. Only seq 0 may
+omit `prev`, and every later entry must follow its predecessor.
+The store checks the whole batch before saving the start of a new chain,
+and appends it only onto the head the fetch started from, so a fetch that
+ran alongside another can't extend what that one appended.
+
+Each new policy snapshot must contain a valid `policy.toml` naming an
+authority for `policy`. The fetch reads an advance's snapshot only once
+its signature verifies. It checks signatures as follows.
+
+- At seq 0, `policy` verifies against its own key. When this node first
+  follows `policy` at a later seq, it trusts that one entry without fetching
+  its predecessor to check the signature. The entry must still name its
+  predecessor as its governing policy. Every advance, even in the same
+  fetch, must be signed by the authority its predecessor names.
 - Any other acceptance is governed by the policy it names, which must be on
   this node's verified chain of `policy`.
 - A policy from before this node's chain of `policy` starts counts if the
-  chain's first acceptance leads back to it through `prev`. This node fetches
+  chain's first acceptance leads back to it through `prev`, one policy
+  acceptance per seq, each naming the policy that governed it. This node fetches
   the acceptances it walks as it needs them, and keeps them, so it can serve
   them in turn. It takes the history before that first acceptance from the
   remote on trust: the client isn't the gatekeeper, the authority checks

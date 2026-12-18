@@ -109,13 +109,21 @@ fn policy_snapshot(store: &Store, key: &NodeKey) -> TreeId {
 
 /// Appends to `policy` on `server` an acceptance of the same policy.
 fn change_policy(server: &Repo) {
+    append_policy(
+        server,
+        policy_snapshot(&server.store, &NodeKey::from_bytes(&[7; 32])),
+    );
+}
+
+/// Appends to `policy` on `server` an acceptance of the snapshot `state`.
+fn append_policy(server: &Repo, state: TreeId) {
     let tip = server.tip(&TargetName::POLICY);
     let key = NodeKey::from_bytes(&[7; 32]);
     let policy = AcceptanceBody {
         target: TargetName::POLICY.id(),
         seq: tip.seq + 1,
         prev: Some(tip.acceptance),
-        state: policy_snapshot(&server.store, &key),
+        state,
         landed: Vec::new(),
         evidence: Vec::new(),
         policy: Some(tip.acceptance),
@@ -211,6 +219,7 @@ fn a_node_that_holds_nothing_of_a_chain_fetches_only_its_tip() {
     let server = Repo::new(MAIN_RULES);
     let first = server.change_on_main(1, &[("a", "a")]);
     server.land(1);
+    let previous = server.tip(&TargetName::POLICY).acceptance;
     change_policy(&server);
     let second = server.change_on_main(2, &[("b", "b")]);
     server.land(2);
@@ -224,6 +233,13 @@ fn a_node_that_holds_nothing_of_a_chain_fetches_only_its_tip() {
         let tip = server.tip(&target).acceptance;
         assert_eq!(client.store.log(&target).expect("the log is read"), [tip]);
     }
+    assert!(
+        !client
+            .store
+            .contains(previous.into())
+            .expect("the store answers"),
+        "neither tip needs the previous policy"
+    );
     let peer = Client::answered_in_parts(&client.store, Pack::LIMIT);
     peer.sync()
         .fetch_chains(&[TargetName::MAIN])
@@ -690,6 +706,37 @@ fn only_the_chain_of_policy_governs() {
 }
 
 #[test]
+fn a_policy_advance_needs_a_usable_policy_snapshot() {
+    let server = Repo::new(MAIN_RULES);
+    let client = Client::new(&server);
+    client
+        .sync()
+        .fetch_chains(&[])
+        .expect("the policy is fetched");
+    let policy = TargetName::POLICY;
+    let before = server.tip(&policy);
+    append_policy(&server, build(&server.store, &[]));
+    let error = client
+        .sync()
+        .fetch_chains(&[])
+        .expect_err("the snapshot has no policy");
+    assert!(
+        matches!(
+            error,
+            SyncError::Unverified {
+                why: Unverified::NoPolicy,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        client.store.head(&policy).expect("the head is read"),
+        Some(before)
+    );
+}
+
+#[test]
 fn each_acceptance_of_policy_is_governed_by_the_one_before() {
     let extended_by_the_old_key = |names_genesis: bool| {
         let server = Repo::new(MAIN_RULES);
@@ -723,12 +770,7 @@ fn each_acceptance_of_policy_is_governed_by_the_one_before() {
             target: TargetName::POLICY.id(),
             seq: 2,
             prev: Some(rotation),
-            state: server
-                .store
-                .get(genesis)
-                .expect("the record is stored")
-                .body()
-                .state,
+            state: build(&server.store, &[]),
             landed: Vec::new(),
             evidence: Vec::new(),
             policy: Some(if names_genesis { genesis } else { rotation }),
@@ -767,6 +809,79 @@ fn each_acceptance_of_policy_is_governed_by_the_one_before() {
         ),
         "{error}"
     );
+}
+
+#[test]
+fn the_log_must_reach_and_agree_with_the_advertised_tip() {
+    let policy = TargetName::POLICY;
+    let log = Repo::new(MAIN_RULES);
+    let advertised = Repo::new(MAIN_RULES);
+    change_policy(&log);
+    let [at_one, at_two] = [Client::new(&log), Client::new(&log)];
+    for client in [&at_one, &at_two] {
+        client
+            .sync()
+            .fetch_chains(&[])
+            .expect("the chains are fetched");
+    }
+    let held = log.tip(&policy);
+    change_policy(&log);
+    at_two
+        .sync()
+        .fetch_chains(&[])
+        .expect("the chains are fetched");
+    let conflicts = [(); 2].map(|()| {
+        append_policy(
+            &advertised,
+            policy_snapshot(&advertised.store, &NodeKey::from_bytes(&[8; 32])),
+        );
+        advertised.tip(&policy)
+    });
+    let ahead = Repo::new(MAIN_RULES);
+    for _ in 0..3 {
+        change_policy(&ahead);
+    }
+    let ahead = ahead.tip(&policy);
+    let fresh = Client::new(&log);
+    let fetch = |client: &Client, theirs| {
+        let sync = client.sync();
+        let chain = sync.chain(policy.clone(), theirs, false)?;
+        sync.verify(chain.as_slice())?;
+        Ok::<_, SyncError>(chain.map(|chain| chain.to.seq))
+    };
+    assert_eq!(
+        fetch(&fresh, held).expect("a remote that advanced since is followed"),
+        Some(2)
+    );
+    for client in [&at_one, &at_two] {
+        let error = fetch(client, conflicts[0]).expect_err("the tip isn't on the chain here");
+        assert!(matches!(error, SyncError::Diverged(_)), "{error}");
+    }
+    let error = fetch(&at_one, conflicts[1]).expect_err("the log disagrees with the tip");
+    assert!(
+        matches!(
+            error,
+            SyncError::Unverified {
+                seq: 2,
+                why: Unverified::Id(_),
+                ..
+            }
+        ),
+        "{error}"
+    );
+    for client in [&at_one, &fresh] {
+        let error = fetch(client, ahead).expect_err("the log stops before the tip");
+        assert!(
+            matches!(
+                error,
+                SyncError::Unverified {
+                    why: Unverified::Order,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+    }
 }
 
 #[test]
