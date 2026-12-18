@@ -70,6 +70,7 @@ impl Workspace {
         let mut workspace = Self::at(root, store, self.config.clone(), id);
         let empty = Tree::default().encode().id().into();
         let changes = workspace.changes(empty, RecordId::Revision(id))?;
+        workspace.write_durably(workspace.meta(Self::CREATING), format!("{id}\n").as_bytes())?;
         workspace.checkout(&changes, None)?;
         if Self::saved_remote(&workspace.store)?.is_some() {
             workspace.save_readable()?;
@@ -94,7 +95,7 @@ impl Workspace {
         for root in self.workspaces()? {
             let marker = if root == self.root { '@' } else { ' ' };
             let state = if root.is_dir() {
-                match Self::read_pointer(&root)? {
+                match Self::read_revision(&root, Self::POINTER)? {
                     Some(id) => self.headline(&self.store.get(id)?)?,
                     None => "(incomplete)".to_owned(),
                 }
@@ -125,7 +126,7 @@ impl Workspace {
         if !registered.exists() {
             return Err(WorkspaceError::UnknownWorkspace(root));
         }
-        if Self::read_pointer(&root)?.is_some() {
+        if Self::read_revision(&root, Self::POINTER)?.is_some() {
             let mut workspace = Self::open(&root, self.config.clone(), self.store.actor())?;
             if workspace.borrows_access()? {
                 workspace.refresh_access()?;
@@ -145,10 +146,15 @@ impl Workspace {
                 "Kept its working copy: {}",
                 workspace.headline(&working_copy.revision)?
             );
-        } else if let Some(file) =
-            Worktree::new(&root, &self.removal_access()?).withheld_for_removal(None)?
-        {
-            return Err(WorkspaceError::WithheldFile(file));
+        } else {
+            let snapshot = Self::read_revision(&root, Self::CREATING)?
+                .map(|id| self.store.get(id).map(|revision| revision.snapshot))
+                .transpose()?;
+            if let Some(file) =
+                Worktree::new(&root, &self.removal_access()?).withheld_for_removal(snapshot)?
+            {
+                return Err(WorkspaceError::WithheldFile(file));
+            }
         }
         match fs::remove_dir_all(&root) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
