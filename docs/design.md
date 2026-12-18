@@ -774,6 +774,21 @@ invalidates a choice. Duplicate, missing, overlapping or stale choices
 stop the whole plan. Inspect `origin conflicts` again before retrying.
 Use `origin status` for older blocks and whole-file conflicts.
 
+### Reuse a resolution up a stack
+
+From the lowest conflicted change, run
+`origin resolve --plan choices.json --through <tip>`. A digest or
+`rev:<revision-id>` works too. Pick the top change or revision explicitly.
+Origin follows its bases back to this exact revision, leaving siblings alone.
+First record any local edits. Each selected block must still have the same
+ID, path and digest in every layer. A mismatch stops the command before
+it publishes any resolutions. Each layer must be an unlanded, unique head.
+
+Origin records a successor for each layer, rebasing each child onto the
+resolved parent. The checkout stays on the lower change. Use `origin edit`
+to inspect the tip. Other workspaces stay on their previous revisions.
+Each new candidate needs its own checks when it lands.
+
 ### Submit edit operations
 
 Run `origin operations > /tmp/edits.json` in a workspace. This saves the
@@ -1976,7 +1991,7 @@ origin edit <change>                # move the working copy
 origin status | diff | show [<change>] | log [<target>] | evolog [<change>]
 origin converge <change>            # merge divergent heads
 origin conflicts [--json]           # inspect conflicts or export a plan
-origin resolve --plan <file-or-id>  # apply exact decisions
+origin resolve --plan <file-or-id> [--through <tip>]  # apply exact decisions
 origin resolve <path>...            # accept conflicted files as they are
 origin operations                   # record a draft and export an empty edit plan
 origin apply <file-or-id> [--rebase]

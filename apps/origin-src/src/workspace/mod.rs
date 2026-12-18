@@ -738,12 +738,22 @@ impl Workspace {
         let lock = self.store.lock_pushes()?;
         let index = Index::open(&self.store)?;
         let written: HashSet<RevisionId> = revisions.iter().map(|(id, _)| *id).collect();
+        let stack = revisions.len() > 1
+            && revisions
+                .iter()
+                .all(|(_, r)| matches!(r.work, origin_shared::object::work::Work::Plan(_)));
         for (_, revision) in &revisions {
             for &predecessor in &revision.predecessors {
                 if written.contains(&predecessor) && !self.store.contains(predecessor.into())? {
                     continue;
                 }
                 let before: Revision = self.store.get(predecessor)?;
+                if stack
+                    && (index.heads(before.change) != [predecessor]
+                        || self.store.landing(predecessor, &before)?.is_some())
+                {
+                    return Err(WorkspaceError::StackChanged(before.change));
+                }
                 let [head] = index.heads(before.change)[..] else {
                     continue;
                 };
@@ -1656,6 +1666,9 @@ impl Workspace {
 /// A failure to operate on a working copy.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
+    /// A selected stack no longer consists of unlanded, unique heads.
+    #[error("expected the current unlanded head of change {0}")]
+    StackChanged(ChangeId),
     /// A structured pull requires a current, conflict-free revision.
     #[error("structured pull requires a current, conflict-free change based directly on a target")]
     StructuredPull,
