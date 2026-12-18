@@ -1250,10 +1250,10 @@ impl Workspace {
         let merge = self
             .store
             .merge_marked(base, ours, theirs, labels, [inherited, &a, &b])?;
-        self.write(&[merge.objects])?;
+        self.write(std::slice::from_ref(&merge.objects))?;
         let mut conflicts = left
-            .after_edit(&self.store, merge.tree)?
-            .with(right.after_edit(&self.store, merge.tree)?);
+            .carry(&self.store, &merge)?
+            .with(right.carry(&self.store, &merge)?);
         for accepted in [accepted_left, accepted_right] {
             conflicts.remove(&accepted.intact(&self.store, merge.tree)?);
         }

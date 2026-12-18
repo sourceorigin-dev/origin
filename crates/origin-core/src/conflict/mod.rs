@@ -29,9 +29,9 @@ use origin_shared::{
 
 use crate::annotations::Claim;
 use crate::store::{Store, StoreError};
-use crate::tree::Snapshots;
+use crate::tree::{Merge, Snapshots};
 
-pub(crate) use identity::Origin;
+pub(crate) use identity::{Locations, Origin};
 pub(crate) use lines::TextMerge;
 
 /// A path a merge left conflicted, and the entry it wrote there.
@@ -379,7 +379,7 @@ impl Conflicts {
         store: &Store<P>,
         snapshot: TreeId,
     ) -> Result<Self, StoreError> {
-        self.filter(store, snapshot, Match::Entry)
+        self.filter(store, snapshot, Match::Entry, None)
     }
 
     /// Keeps conflicts at unchanged paths and updates the ranges of marked
@@ -393,7 +393,16 @@ impl Conflicts {
         store: &Store<P>,
         snapshot: TreeId,
     ) -> Result<Self, StoreError> {
-        self.filter(store, snapshot, Match::Boundaries)
+        self.filter(store, snapshot, Match::Boundaries, None)
+    }
+
+    /// Carries recorded conflicts to the merged tree after its objects are stored.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a required tree or blob cannot be read or decoded.
+    pub fn carry<P: Platform>(self, store: &Store<P>, merge: &Merge) -> Result<Self, StoreError> {
+        self.filter(store, merge.tree, Match::Boundaries, Some(merge))
     }
 
     /// Keeps only unchanged entries and byte-identical blocks in `snapshot`.
@@ -406,7 +415,7 @@ impl Conflicts {
         store: &Store<P>,
         snapshot: TreeId,
     ) -> Result<Self, StoreError> {
-        self.filter(store, snapshot, Match::IntactBlock)
+        self.filter(store, snapshot, Match::IntactBlock, None)
     }
 
     /// Removes the entries and individual blocks in `accepted` from
@@ -436,6 +445,7 @@ impl Conflicts {
         store: &Store<P>,
         snapshot: TreeId,
         matching: Match,
+        merge: Option<&Merge>,
     ) -> Result<Self, StoreError> {
         let mut snapshots = Snapshots::new(store);
         let mut remaining = Vec::with_capacity(self.0.len());
@@ -452,9 +462,18 @@ impl Conflicts {
                     conflicted.written,
                     entry.and_then(origin_shared::TreeEntry::file),
                 )
-                && let (Some(before), Some(after)) = (store.try_blob(old)?, store.try_blob(new.id)?)
             {
-                conflicted.relocate(&before, &after, matching);
+                if let Some(locations) = merge.and_then(|m| m.locations.get(&new.id))
+                    && conflicted.hunks.iter().all(|h| h.id.is_some())
+                {
+                    locations.carry(&mut conflicted.hunks);
+                } else if let (Some(before), Some(after)) =
+                    (store.try_blob(old)?, store.try_blob(new.id)?)
+                {
+                    conflicted.relocate(&before, &after, matching);
+                } else {
+                    continue;
+                }
                 if !conflicted.hunks.is_empty() {
                     conflicted.written = Some(new.id);
                     remaining.push(conflicted);
