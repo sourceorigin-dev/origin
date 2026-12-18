@@ -28,15 +28,15 @@ use origin_shared::landing::{Blocked, Pending, Proposal};
 use origin_shared::object::DecodeError;
 use origin_shared::pack::{Pack, Packer, Part};
 use origin_shared::{
-    AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, NodeKey, Object, ObjectId, ObjectKind,
-    Principal, PrincipalName, RecordId, RepoPath, Statement, StatementId, TargetName, TreeEntry,
-    TreeId,
+    AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, NodeKey, NodePublicKey, Object,
+    ObjectId, ObjectKind, Principal, PrincipalName, RecordId, RepoPath, Statement, StatementId,
+    TargetName, TreeEntry, TreeId,
 };
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use crate::annotations::{AnnotateError, Annotations};
 use crate::config::{ConfigError, LazyKey, UserConfig};
-use crate::events::{Events, Wakeup};
+use crate::events::{EventSink, Events, Wakeup};
 use crate::index::Index;
 pub use crate::permissions::Caller;
 use crate::permissions::{Batch, Forbidden, PutError, Reader, Writer};
@@ -135,9 +135,16 @@ impl OriginService {
         }
     }
 
+    /// Wakes `sink` alongside event long-polls when this service writes.
+    #[must_use]
+    pub fn with_event_sink(mut self, sink: impl EventSink + 'static) -> Self {
+        self.wakeup.sink = Some(Box::new(sink));
+        self
+    }
+
     /// Returns the service, answering fetches in parts of at most `limit` bytes.
-    #[cfg(test)]
-    pub(crate) fn with_pack_limit(self, limit: usize) -> Self {
+    #[must_use]
+    pub fn with_pack_limit(self, limit: usize) -> Self {
         Self {
             pack_limit: limit,
             ..self
@@ -288,6 +295,15 @@ impl OriginService {
     /// Fails if the policy cannot be read.
     pub fn whoami(&self, caller: &Caller) -> Result<Rights, ServiceError> {
         self.rights(caller)
+    }
+
+    /// Returns the public key for tokens this service signs.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the node key cannot be loaded or generated.
+    pub fn token_public_key(&self) -> Result<NodePublicKey, ServiceError> {
+        Ok(self.node.key()?.public())
     }
 
     /// Issues a token acting for the caller, with the request's scope, which their
@@ -646,7 +662,7 @@ impl OriginService {
         if *caller == Caller::Anonymous {
             return Err(Forbidden::Anonymous.into());
         }
-        let _held = self.store.hold_objects()?;
+        let objects = self.store.hold_objects()?;
         let held: HashMap<ObjectId, Option<ObjectKind>> = pack
             .objects
             .iter()
@@ -716,18 +732,12 @@ impl OriginService {
         self.check_writes(caller, &held, &decoded)?;
         let pushing = self.lock_heads(caller, !revisions.is_empty(), expect)?;
         self.check_roots(caller, &decoded)?;
-        new += self.put_statements(statements, revisions)?;
-        if !changes.is_empty() {
-            self.annotations_pushing(|annotations| {
-                for &change in &changes {
-                    annotations.flag_divergence(change, self.node.principal())?;
-                }
-                Ok(())
-            })?;
-        }
+        let published = self.publish(statements, revisions, changes);
         // INVARIANT: landings take their queue's lock, then this one, to rebase.
         drop(pushing);
+        drop(objects);
         self.wakeup.notify();
+        new += published?;
         self.resume(Some(&subjects))?;
         Ok(Stored { new: new as u64 })
     }
@@ -933,7 +943,7 @@ impl OriginService {
     /// # Errors
     ///
     /// Fails if the waiting landings cannot be read.
-    pub(crate) fn resume(&self, subjects: Option<&HashSet<RecordId>>) -> Result<(), ServiceError> {
+    pub fn resume(&self, subjects: Option<&HashSet<RecordId>>) -> Result<(), ServiceError> {
         if subjects.is_some_and(HashSet::is_empty) {
             return Ok(());
         }
@@ -947,10 +957,7 @@ impl OriginService {
                 onto: Some(pending.onto),
             };
             if let Err(error) = self.land(&submitter, &request) {
-                tracing::warn!(
-                    error = %anyhow::Error::from(error),
-                    "a waiting landing cannot continue"
-                );
+                tracing::warn!(error = %crate::ErrorChain(&error), "a waiting landing cannot continue");
             }
         }
         Ok(())
@@ -967,14 +974,15 @@ impl OriginService {
     }
 
     /// Writes the statements and revisions that [`OriginService::put_records`]
-    /// puts, and returns how many were new. Writes them in layers, each durable
-    /// before the next, as a workspace does: statements before the revisions they
-    /// are about, so a crash never publishes a revision without its
-    /// `core.conflict`, then promotions and what needs them, one round at a time.
-    fn put_statements(
+    /// puts, flags divergence in `changes` and returns the number of new records.
+    /// Each layer is durable before the next. Statements precede their
+    /// revisions so a crash never publishes a revision without its
+    /// `core.conflict`. Promotions follow in dependency order.
+    fn publish(
         &self,
         statements: StatementRounds,
         mut revisions: Vec<EncodedObject>,
+        changes: HashSet<ChangeId>,
     ) -> Result<usize, ServiceError> {
         let mut new = 0;
         for (
@@ -996,6 +1004,14 @@ impl OriginService {
                 }
             }
             new += self.put_promotions(promotions)?;
+        }
+        if !changes.is_empty() {
+            self.annotations_pushing(|annotations| {
+                for change in changes {
+                    annotations.flag_divergence(change, self.node.principal())?;
+                }
+                Ok(())
+            })?;
         }
         Ok(new)
     }
@@ -1534,7 +1550,7 @@ impl StatementRounds {
 /// retention may have dropped a payload. An acceptance needs nothing here: its
 /// chain brings what it refers to.
 #[derive(Debug, Default)]
-pub(crate) struct Dependencies {
+pub struct Dependencies {
     /// Revisions, statements and acceptances.
     pub records: Vec<(ObjectId, ObjectKind)>,
     /// Trees, blobs and attachments.
@@ -1542,7 +1558,9 @@ pub(crate) struct Dependencies {
 }
 
 impl Dependencies {
-    pub(crate) fn of(object: &Object) -> Self {
+    /// Returns the dependencies of `object`.
+    #[must_use]
+    pub fn of(object: &Object) -> Self {
         match object {
             Object::Blob(_) | Object::Attachment(_) | Object::Acceptance(_) => Self::default(),
             Object::Tree(tree) => Self {
@@ -1578,7 +1596,8 @@ impl Dependencies {
 
     /// Returns what a statement needs: its subject, and the statements it
     /// supersedes or promotes.
-    pub(crate) fn of_statement(statement: &Statement) -> Self {
+    #[must_use]
+    pub fn of_statement(statement: &Statement) -> Self {
         let mut dependencies = Self::default();
         let subject = (statement.subject.into(), statement.subject.kind());
         match statement.subject {
@@ -1800,13 +1819,13 @@ mod tests {
 
     use super::*;
     use crate::permissions::Scope;
-    use crate::queue::tests::{Repo, ci_test};
+    use crate::test_repo::{Repo, WriteRepo, ci_test};
 
     /// Landings hold indexes while they wait for the push lock, so a call holding
     /// it gets one even when every other index is taken.
     #[test]
     fn a_call_holding_the_push_lock_never_waits_for_an_index() {
-        let repo = crate::queue::tests::Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
+        let repo = Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
         let node = Node::new(
             "queue".parse().expect("the text parses"),
             NodeKey::from_bytes(&[7; 32]),
@@ -1852,7 +1871,7 @@ mod tests {
     /// Returns a service of `repo`, and the objects that put a revision with a
     /// conflict: its description, the conflict's payload, the revision and the
     /// conflict.
-    fn conflicted(repo: &crate::queue::tests::Repo) -> (OriginService, [EncodedObject; 4]) {
+    fn conflicted(repo: &Repo) -> (OriginService, [EncodedObject; 4]) {
         let node = Node::new(
             "queue".parse().expect("the text parses"),
             NodeKey::from_bytes(&[7; 32]),
@@ -1881,7 +1900,7 @@ mod tests {
 
     #[test]
     fn pushes_publish_statements_before_the_revisions_they_are_about() {
-        let repo = crate::queue::tests::Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
+        let repo = Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
         let (service, objects) = conflicted(&repo);
         let [_, _, revision, conflict] = objects.clone();
         let subject = RecordId::Revision(revision.id().into());
@@ -1914,7 +1933,7 @@ mod tests {
 
     #[test]
     fn conflicts_come_with_the_list_they_carry() {
-        let repo = crate::queue::tests::Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
+        let repo = Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
         let (service, [description, payload, revision, conflict]) = conflicted(&repo);
         let without = vec![description, revision, conflict.clone()];
         let refused = service.put_records(

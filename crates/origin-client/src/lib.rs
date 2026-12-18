@@ -6,7 +6,7 @@
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! let client = Client::new("https://origin.example.com")?.with_token("a long random secret");
-//! let repo = client.repo(RepoName::new("demo")?);
+//! let repo = client.repo(RepoName::new("team/demo")?);
 //! for target in repo.targets().await? {
 //!     println!("{} is at #{}", target.name, target.head.seq);
 //! }
@@ -238,20 +238,34 @@ pub struct Repo {
 
 impl Repo {
     /// Splits a repository URL into its server URL and repository name.
-    /// The server URL keeps any explicit port and path prefix and omits trailing slashes.
+    /// A single path segment is a bare name. Otherwise the final two segments
+    /// are the name, unless `//` separates a server prefix from a bare name.
+    /// The server URL keeps any explicit port and prefix and omits trailing slashes.
     ///
     /// # Errors
     ///
     /// Fails if the server URL or repository name is invalid.
     pub fn split_url(url: &str) -> Result<(&str, RepoName), Error> {
-        let server = Client::server_url(url)?;
-        let (base, name) = url
-            .trim_end_matches('/')
+        Client::server_url(url)?;
+        let url = url.trim_end_matches('/');
+        let (parent, repo) = url
             .rsplit_once('/')
-            .filter(|_| !server.path().trim_matches('/').is_empty())
+            .filter(|(parent, _)| parent.contains("://"))
             .ok_or(Error::InvalidUrl("missing repository name"))?;
-        let repo = RepoName::new(name)?;
-        Ok((base.trim_end_matches('/'), repo))
+        let Some((base, namespace)) = parent
+            .rsplit_once('/')
+            .filter(|(base, _)| base.contains("://"))
+        else {
+            return Ok((parent, RepoName::from_parts(None, repo)?));
+        };
+        if base.ends_with('/') {
+            return Err(Error::InvalidUrl("empty path segment in server prefix"));
+        }
+        let prefixed = base
+            .split_once("://")
+            .is_some_and(|(_, server)| server.contains('/'));
+        let namespace = (!prefixed || !namespace.is_empty()).then_some(namespace);
+        Ok((base, RepoName::from_parts(namespace, repo)?))
     }
 
     /// The repository's name.

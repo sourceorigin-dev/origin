@@ -20,7 +20,7 @@ use origin_shared::api::{
     List, LogQuery, PutQuery,
 };
 use origin_shared::event::EventKind;
-use origin_shared::object::{BadSignature, DecodeError};
+use origin_shared::object::DecodeError;
 use origin_shared::pack::{Pack, Packer, Part};
 use origin_shared::{
     Acceptance, AcceptanceId, Base, ChangeId, EncodedObject, Head, Object, ObjectId, ObjectKind,
@@ -31,6 +31,7 @@ use origin_shared::{
 use crate::annotations::Annotations;
 use crate::index::Index;
 use crate::permissions::{Effects, Forbidden};
+pub use crate::policy::Unverified;
 use crate::policy::{Policy, PolicyError};
 use crate::remote::{Remote, RemoteError};
 use crate::service::Dependencies;
@@ -845,15 +846,9 @@ impl<'a> Sync<'a> {
                         vacant.insert(policy)
                     }
                 };
-                let authority = policy
-                    .authority(&chain.target)
-                    .ok_or(unverified(Unverified::NoAuthority))?;
-                let key = policy
-                    .node_key(authority)
-                    .ok_or_else(|| unverified(Unverified::NoKey(authority.clone())))?;
-                acceptance
-                    .verify(key)
-                    .map_err(|error| unverified(Unverified::Signature(error)))?;
+                policy
+                    .verify(&chain.target, acceptance)
+                    .map_err(unverified)?;
                 if chain.target == TargetName::POLICY {
                     verified.insert(*id, body.state);
                 }
@@ -1748,35 +1743,6 @@ impl<'a> Sync<'a> {
             Err(error) => Err(error.into()),
         }
     }
-}
-
-/// Why a fetched acceptance doesn't verify.
-#[derive(Debug, thiserror::Error)]
-pub enum Unverified {
-    /// It doesn't match its id, or belongs to another target.
-    #[error("it isn't acceptance {0} of the target")]
-    Id(AcceptanceId),
-    /// It doesn't follow the acceptance before it.
-    #[error("it doesn't follow the acceptance before it")]
-    Order,
-    /// It names no policy, or a policy other than the one governing it.
-    #[error("it names the wrong policy")]
-    Policy(#[source] PolicyError),
-    /// The policy it names isn't on the chain of `policy`.
-    #[error("its policy {} isn't on the chain of `policy`", .0.short())]
-    OffChain(AcceptanceId),
-    /// Its policy has no `policy.toml`.
-    #[error("its policy has no policy.toml")]
-    NoPolicy,
-    /// Its policy names no authority for the target.
-    #[error("its policy names no authority for the target")]
-    NoAuthority,
-    /// Its policy lists no key for the authority.
-    #[error("its policy lists no key for node:{0}")]
-    NoKey(PrincipalName),
-    /// The authority didn't sign it.
-    #[error("its authority didn't sign it")]
-    Signature(#[source] BadSignature),
 }
 
 /// A failure to sync with a remote.

@@ -101,8 +101,7 @@ impl<P: Platform> Worktree<'_, P> {
                 && let Some(base) = base
                 && self
                     .store
-                    .readable
-                    .as_ref()
+                    .read_access()
                     .is_none_or(|access| access.reads_under(&dir.path))
             {
                 tree = snapshots
@@ -147,8 +146,7 @@ impl<P: Platform> Worktree<'_, P> {
             })?;
             let subtree = tracked.and_then(TreeEntry::subtree).filter(|_| {
                 self.store
-                    .readable
-                    .as_ref()
+                    .read_access()
                     .is_none_or(|access| access.reads_under(&dir.path.join(&name)))
             });
             let listed = if kind.is_dir() {
@@ -183,8 +181,7 @@ impl<P: Platform> Worktree<'_, P> {
         for (name, entry) in &tree {
             if self
                 .store
-                .readable
-                .as_ref()
+                .read_access()
                 .is_some_and(|access| !access.reads_entry(&dir.path.join(name), entry))
             {
                 continue;

@@ -1179,6 +1179,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "origin-core"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "origin-platform",
+ "origin-shared",
+ "parking_lot",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "tracing",
+ "zstd",
+]
+
+[[package]]
 name = "origin-platform"
 version = "0.1.0"
 dependencies = [
@@ -1188,6 +1204,23 @@ dependencies = [
  "rustix",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "origin-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "blake3",
+ "origin-core",
+ "origin-shared",
+ "serde",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "utoipa",
+ "utoipa-axum",
 ]
 
 [[package]]
@@ -1210,13 +1243,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "blake3",
  "clap",
  "divan",
  "getrandom 0.4.3",
  "gix-ignore",
  "origin-client",
+ "origin-core",
  "origin-platform",
+ "origin-server",
  "origin-shared",
  "origin-src",
  "parking_lot",
@@ -1230,9 +1264,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "utoipa",
- "utoipa-axum",
- "zstd",
 ]
 
 [[package]]

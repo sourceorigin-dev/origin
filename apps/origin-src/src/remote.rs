@@ -121,8 +121,8 @@ impl Remote {
         Self::open(url, Node::of(config), url.token(config))
     }
 
-    /// Opens the remote at `url`: an HTTPS or HTTP URL whose last segment names
-    /// the repository, called with `token` if there is one, or the path of a
+    /// Opens the remote at `url`: an HTTPS or HTTP repository URL, called
+    /// with `token` if there is one, or the path of a
     /// repository, which `node` serves in-process, to its owner.
     ///
     /// # Errors
@@ -203,12 +203,12 @@ impl RemoteUrl {
         Ok(Self::Path(path))
     }
 
-    /// The name a clone's directory takes by default: the repository's, or
-    /// the path's last component.
+    /// Returns the default clone directory name, the last component of the
+    /// repository name or local path, if present.
     #[must_use]
     pub fn name(&self) -> Option<String> {
         match self {
-            Self::Http { repo, .. } => Some(repo.to_string()),
+            Self::Http { repo, .. } => Some(repo.leaf().to_owned()),
             Self::Path(path) => Some(path.file_name()?.to_string_lossy().into_owned()),
         }
     }
@@ -217,7 +217,17 @@ impl RemoteUrl {
 impl fmt::Display for RemoteUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Http { base, repo } => write!(f, "{base}/{repo}"),
+            Self::Http { base, repo } => {
+                let prefixed = base
+                    .split_once("://")
+                    .is_some_and(|(_, host)| host.contains('/'));
+                let separator = if prefixed && repo.as_str() == repo.leaf() {
+                    "//"
+                } else {
+                    "/"
+                };
+                write!(f, "{base}{separator}{repo}")
+            }
             Self::Path(path) => write!(f, "{}", path.display()),
         }
     }
@@ -255,6 +265,7 @@ impl RemoteError {
     pub fn is_unreachable(&self) -> bool {
         match self {
             Self::Http(origin_client::Error::Transport(_)) => true,
+            Self::Http(origin_client::Error::Api(error)) => error.code == ErrorCode::Unavailable,
             Self::Http(origin_client::Error::Status(status)) => *status >= 500,
             _ => false,
         }
@@ -277,26 +288,43 @@ mod tests {
 
     #[test]
     fn parses_urls() {
-        let url = RemoteUrl::parse("http://localhost:7878/demo/").expect("the text parses");
-        assert_eq!(
-            url,
-            RemoteUrl::Http {
-                base: "http://localhost:7878".to_owned(),
-                repo: RepoName::new("demo").expect("the name is valid"),
-            }
-        );
-        assert_eq!(url.to_string(), "http://localhost:7878/demo");
-        assert_eq!(url.name().as_deref(), Some("demo"));
+        for (base, name, url) in [
+            (
+                "http://localhost:7878",
+                "demo",
+                "http://localhost:7878/demo",
+            ),
+            (
+                "http://localhost:7878",
+                "team/demo",
+                "http://localhost:7878/team/demo",
+            ),
+            ("https://host/proxy", "demo", "https://host/proxy//demo"),
+        ] {
+            let remote = RemoteUrl::parse(&format!("{url}/")).expect("the text parses");
+            assert_eq!(
+                remote,
+                RemoteUrl::Http {
+                    base: base.to_owned(),
+                    repo: RepoName::new(name).expect("the name is valid"),
+                }
+            );
+            assert_eq!(remote.to_string(), url);
+            assert_eq!(remote.name().as_deref(), Some("demo"));
+        }
         for invalid in [
             "http://localhost",
             "https://localhost//",
-            "http://localhost/.hidden",
-            "https:///demo",
-            "https://:443/demo",
-            "https://user@localhost/demo",
-            "https://localhost#fragment/demo",
-            "https://localhost?query/demo",
-            "ssh://localhost/demo",
+            "http://localhost/team/.hidden",
+            "https://localhost//demo",
+            "https://localhost/proxy///demo",
+            "https://localhost//team/demo",
+            "https:///team/demo",
+            "https://:443/team/demo",
+            "https://user@localhost/team/demo",
+            "https://localhost#fragment/team/demo",
+            "https://localhost?query/team/demo",
+            "ssh://localhost/team/demo",
         ] {
             assert!(RemoteUrl::parse(invalid).is_err(), "{invalid}");
         }
@@ -309,7 +337,7 @@ mod tests {
 
     #[test]
     fn a_server_prefix_is_part_of_the_base_url_only_with_a_scheme() {
-        let url = "sourceorigin.dev/sourceorigin-dev/sourceorigin";
+        let url = "sourceorigin.dev/proxy/sourceorigin-dev/sourceorigin";
         assert!(matches!(
             RemoteUrl::parse(url),
             Ok(RemoteUrl::Path(path)) if path.is_absolute() && path.ends_with(url)
@@ -318,7 +346,7 @@ mod tests {
         assert!(matches!(
             &http,
             Ok(RemoteUrl::Http { base, repo })
-                if base == "https://sourceorigin.dev/sourceorigin-dev" && repo.as_str() == "sourceorigin"
+                if base == "https://sourceorigin.dev/proxy" && repo.as_str() == "sourceorigin-dev/sourceorigin"
         ));
         assert_eq!(
             http.map(|http| http.to_string()).ok(),

@@ -44,7 +44,11 @@ impl std::fmt::Debug for Tokens {
 
 /// Writes the keys of `secrets` as a list, never their values: the debug
 /// output of a map of tokens.
-pub(crate) fn debug_keys<K: std::fmt::Debug>(
+///
+/// # Errors
+///
+/// Fails if the formatter cannot write the keys.
+pub fn debug_keys<K: std::fmt::Debug>(
     secrets: &BTreeMap<K, String>,
     f: &mut std::fmt::Formatter<'_>,
 ) -> std::fmt::Result {
@@ -63,8 +67,8 @@ struct ConfigFile {
 
 impl UserConfig {
     /// The configuration in `dir` of `user`, on the node of the same name.
-    #[cfg(test)]
-    pub(crate) fn new(dir: PathBuf, user: PrincipalName) -> Self {
+    #[must_use]
+    pub fn new(dir: PathBuf, user: PrincipalName) -> Self {
         Self {
             dir,
             node: user.clone(),

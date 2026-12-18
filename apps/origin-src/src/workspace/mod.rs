@@ -882,7 +882,7 @@ impl Workspace {
             },
             changes => changes?,
         };
-        if Self::remote_url(&self.store)?.is_some() {
+        if Self::saved_remote(&self.store)?.is_some() {
             let mut missing = Vec::new();
             for change in &changes {
                 if let Some(new) = change.new

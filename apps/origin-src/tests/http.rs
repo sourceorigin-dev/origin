@@ -3,9 +3,17 @@
 
 #![expect(clippy::expect_used, reason = "Test helpers fail by panicking.")]
 
+use origin_core::events::EventSink;
+use origin_core::permissions::{Caller, Scope};
+use origin_server::auth::{AuthError, Authenticator};
+use origin_server::server::{RepoCatalog, RepoState, Repository};
+use origin_server::{HostError, HostFuture};
+use origin_shared::access::Token;
 use std::collections::BTreeMap;
 use std::slice;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 use origin_client::{Client, Error, Repo};
 use origin_shared::api::{
@@ -24,11 +32,11 @@ use origin_shared::{
 use origin_src::auth::{Credentials, StaticTokens};
 use origin_src::http::Api;
 use origin_src::policy::Policy;
-use origin_src::server::Repositories;
+use origin_src::server::{Repositories, StaticCatalog};
 use origin_src::service::{Node, OriginService};
 
 /// A server hosting two repositories: `demo`, whose policy requires nothing,
-/// and `strict`. In `strict`, `main` requires a passing `ci.test` from
+/// and `team/demo`. In `team/demo`, `main` requires a passing `ci.test` from
 /// `user:ci`, only `user:ci` may issue `ci.*` statements, `secrets` is
 /// withheld from everyone except `user:ada`, and only `user:ada` may land.
 /// The server's node, `hosted`, orders both. `user:ada` and `user:ci` have
@@ -38,17 +46,27 @@ struct Server {
     /// The server's base URL.
     base: String,
     client: Client,
-    /// `demo` and `strict`, accessed as `user:ada`.
+    /// `demo`, accessed as `user:ada`.
     demo: Repo,
+    /// `team/demo`, accessed as `user:ada`.
     strict: Repo,
-    /// `strict`, accessed as `user:ci`.
+    /// `team/demo`, accessed as `user:ci`.
     ci: Repo,
-    /// `strict`, accessed anonymously.
+    /// `team/demo`, accessed anonymously.
     anonymous: Repo,
 }
 
 impl Server {
     const TOKENS: &str = "\"user:ada\" = \"ada-token\"\n\"user:ci\" = \"ci-token\"\n";
+
+    async fn serve(repositories: Repositories) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("`tokio::net::TcpListener::bind()` succeeds");
+        let address = listener.local_addr().expect("`local_addr()` succeeds");
+        tokio::spawn(async move { axum::serve(listener, Api::router(repositories)).await });
+        format!("http://{address}")
+    }
 
     async fn start() -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory is created");
@@ -72,31 +90,28 @@ impl Server {
             node.key().expect("the node key is valid").public()
         );
         let tokens: StaticTokens = toml::from_str(Self::TOKENS).expect("the TOML parses");
-        let mut repositories = Repositories::new(Credentials::new(
+        let credentials = Credentials::new(
             node.key().expect("the node key is valid").public(),
             Box::new(tokens),
-        ));
-        for (name, policy) in [("demo", open), ("strict", strict)] {
+        );
+        let mut catalog = StaticCatalog::default();
+        for (name, policy) in [("demo", open), ("team/demo", strict)] {
             let service = OriginService::create(dir.path().join(name), node.clone(), &policy)
                 .expect("`OriginService::create()` succeeds");
-            repositories.insert(name.parse().expect("`parse()` succeeds"), service);
+            catalog.insert(name.parse().expect("`parse()` succeeds"), service);
         }
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("`tokio::net::TcpListener::bind()` succeeds");
-        let address = listener.local_addr().expect("`local_addr()` succeeds");
-        tokio::spawn(async move { axum::serve(listener, Api::router(repositories)).await });
-        let anonymous = Client::new(&format!("http://{address}")).expect("the client initializes");
+        let base = Self::serve(Repositories::new(catalog, credentials)).await;
+        let anonymous = Client::new(&base).expect("the client initializes");
         let client = anonymous.clone().with_token("ada-token");
         let ci = anonymous.clone().with_token("ci-token");
         Self {
             _dir: dir,
-            base: format!("http://{address}"),
+            base,
             demo: client.repo("demo".parse().expect("the text parses")),
-            strict: client.repo("strict".parse().expect("the text parses")),
-            ci: ci.repo("strict".parse().expect("the text parses")),
-            anonymous: anonymous.repo("strict".parse().expect("the text parses")),
+            strict: client.repo("team/demo".parse().expect("the text parses")),
+            ci: ci.repo("team/demo".parse().expect("the text parses")),
+            anonymous: anonymous.repo("team/demo".parse().expect("the text parses")),
             client,
         }
     }
@@ -252,16 +267,162 @@ fn code(error: Error) -> ErrorCode {
     }
 }
 
+struct Identity;
+
+impl Authenticator for Identity {
+    fn authenticate<'a>(&'a self, token: &'a str) -> HostFuture<'a, Result<Caller, AuthError>> {
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            if token == "offline" {
+                return Err(HostError::new("provider offline").into());
+            }
+            Ok(Caller::Principal {
+                principal: "user:ada".parse().expect("the principal parses"),
+                scope: Some(Scope {
+                    capabilities: ["read /", "land *"]
+                        .map(|cap| cap.parse().expect("the capability parses"))
+                        .into(),
+                    expires: if token == "origin1.external" {
+                        Token::now() + 60
+                    } else {
+                        0
+                    },
+                }),
+            })
+        })
+    }
+}
+
+struct LiveCatalog(watch::Receiver<Option<(RepoName, Repository)>>);
+
+impl RepoCatalog for LiveCatalog {
+    fn resolve<'a>(
+        &'a self,
+        name: &'a RepoName,
+        caller: &'a Caller,
+    ) -> HostFuture<'a, Result<Option<Repository>, HostError>> {
+        Box::pin(async move { Ok(self.list(caller).await?.remove(name)) })
+    }
+
+    fn list<'a>(
+        &'a self,
+        _caller: &'a Caller,
+    ) -> HostFuture<'a, Result<BTreeMap<RepoName, Repository>, HostError>> {
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            let entry = self
+                .0
+                .borrow()
+                .clone()
+                .ok_or_else(|| HostError::new("catalog offline"))?;
+            Ok(BTreeMap::from([entry]))
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Wake(watch::Sender<()>);
+
+impl EventSink for Wake {
+    fn notify(&self) {
+        self.0.send_replace(());
+    }
+}
+
+#[tokio::test]
+async fn the_catalog_can_rename_and_suspend_an_open_repository() {
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
+    let key = NodeKey::from_bytes(&[7; 32]);
+    let credentials = Credentials::external(Box::new(Identity));
+    let node = Node::new("hosted".parse().expect("the node name parses"), key);
+    let policy = Policy::initial(
+        &node.name,
+        &node.key().expect("the key is loaded").public(),
+        None,
+    );
+    let (wake, reader) = watch::channel(());
+    let service = OriginService::create(dir.path().join("store"), node, &policy)
+        .expect("the repository is created")
+        .with_event_sink(Wake(wake));
+    let mut entry = Repository {
+        id: "42".into(),
+        state: RepoState::Active,
+        service: Arc::new(service),
+    };
+    let original = RepoName::new("one/demo").expect("the name parses");
+    let (catalog, live) = watch::channel(Some((original.clone(), entry.clone())));
+    let base = Server::serve(Repositories::new(LiveCatalog(live), credentials)).await;
+    let anonymous = Client::new(&base).expect("the client initializes");
+    let client = anonymous.clone().with_token("origin1.external");
+    let offline = anonymous.clone().with_token("offline");
+    assert_eq!(
+        code(offline.repos().await.expect_err("the provider is offline")),
+        ErrorCode::Unavailable
+    );
+    let expired = anonymous.with_token("expired");
+    assert_eq!(
+        code(expired.repos().await.expect_err("the scope expired")),
+        ErrorCode::Unauthorized
+    );
+    let old = client.repo(original);
+    let rights = old.whoami().await.expect("the host identifies the caller");
+    assert!(!rights.paths.writes(&RepoPath::root()));
+    let other = main_head(&old).await;
+    let new = client.repo(RepoName::new("two/demo").expect("the name parses"));
+    let update =
+        |entry: &Repository| catalog.send_replace(Some((new.name().clone(), entry.clone())));
+    entry.state = RepoState::ReadOnly;
+    update(&entry);
+    assert_eq!(
+        code(old.targets().await.expect_err("the old route is gone")),
+        ErrorCode::NotFound
+    );
+    assert_eq!(main_head(&new).await, other);
+    let limited = new.whoami().await.expect("read-only rights");
+    assert_eq!(limited.scope, rights.scope);
+    assert!(!limited.may_land(&TargetName::MAIN));
+    let target = NewTarget {
+        name: "release".parse().expect("the name parses"),
+        from: TargetName::MAIN,
+    };
+    assert_eq!(
+        code(
+            new.create_target(&target)
+                .await
+                .expect_err("writes are disabled")
+        ),
+        ErrorCode::Forbidden
+    );
+    entry.state = RepoState::Active;
+    update(&entry);
+    new.create_target(&target)
+        .await
+        .expect("the same write now succeeds");
+    assert!(reader.has_changed().expect("the host is listening"));
+    entry.state = RepoState::Suspended;
+    update(&entry);
+    assert_eq!(client.repos().await.expect("listing succeeds"), []);
+    assert_eq!(
+        code(new.targets().await.expect_err("suspended")),
+        ErrorCode::NotFound
+    );
+    catalog.send_replace(None);
+    assert_eq!(
+        code(new.targets().await.expect_err("offline")),
+        ErrorCode::Unavailable
+    );
+}
+
 #[tokio::test]
 async fn hosts_several_repositories() {
     let server = Server::start().await;
     let names: Vec<_> = server.client.repos().await.expect("`repos()` succeeds");
     let names: Vec<_> = names.iter().map(|repo| repo.name.as_str()).collect();
-    assert_eq!(names, ["demo", "strict"]);
+    assert_eq!(names, ["demo", "team/demo"]);
 
     let missing = server
         .client
-        .repo(RepoName::new("missing").expect("`RepoName::new()` succeeds"));
+        .repo(RepoName::new("team/missing").expect("`RepoName::new()` succeeds"));
     assert_eq!(
         code(missing.targets().await.expect_err("`targets()` fails")),
         ErrorCode::NotFound
@@ -1091,7 +1252,7 @@ async fn tells_callers_what_they_may_do_and_issues_narrower_tokens() {
     let agent = Client::new(&server.base)
         .expect("the client initializes")
         .with_token(issued.token)
-        .repo("strict".parse().expect("the text parses"));
+        .repo("team/demo".parse().expect("the text parses"));
     let rights = agent.whoami().await.expect("the server answers");
     assert!(rights.paths.writes(&path("src/lib.rs")));
     assert!(!rights.paths.reads(&path("README.md")));
@@ -1367,6 +1528,7 @@ async fn refuses_malformed_requests_as_api_errors() {
     let http = reqwest::Client::new();
     let repo = format!("{}/api/v1/repos/demo", server.base);
     for request in [
+        http.get(format!("{}/api/v1/repos/team%2Fdemo/targets", server.base)),
         http.get(format!("{repo}/events?wait=soon")),
         http.post(format!("{repo}/changes/inventory"))
             .header("content-type", "application/json")

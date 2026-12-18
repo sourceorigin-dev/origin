@@ -27,7 +27,7 @@ set -euo pipefail
 BIN=$(cd "$(dirname "$0")/../../.." && pwd)/target/release
 RUN=${RUN:-/tmp/origin-swarm}
 PORT=${PORT:-7979}
-URL=http://127.0.0.1:$PORT/demo
+URL=http://127.0.0.1:$PORT/team/demo
 
 serve() {
   echo $$ >"$RUN/serve.pid"

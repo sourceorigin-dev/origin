@@ -477,8 +477,10 @@ fn restoring_reads_every_content_before_changing_a_file() {
         .diff(old, new)
         .expect("`diff(old, new)` succeeds");
     let lost = EncodedObject::blob(b"content the store no longer has");
-    fs::remove_file(fixture.store.path(lost.id()))
-        .expect("`fs::remove_file(fixture.store.path(lost.id()))` succeeds");
+    fixture
+        .store
+        .remove(&[lost.id()])
+        .expect("the object is removed");
 
     fs::remove_file(fixture.dir.path().join("lost")).expect("`fs::remove_file()` succeeds");
     fixture.write("removed", "old");

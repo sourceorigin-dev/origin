@@ -1,13 +1,12 @@
+use origin_core::test_repo::{Repo, WriteRepo, build, ci_test};
 use origin_platform::Native;
 use origin_shared::event::Filter;
 use origin_shared::{AcceptanceBody, Kind, NodeKey, Verdict};
 
 use super::*;
 use crate::events::Events;
-use crate::queue::tests::{Repo, ci_test};
 use crate::service::{Node, OriginService};
 use crate::tree::Snapshots;
-use crate::tree::tests::build;
 
 const MAIN_RULES: &str = "[targets.main]\nauthority = \"node:queue\"\n";
 

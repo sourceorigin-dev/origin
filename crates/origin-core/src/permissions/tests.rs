@@ -9,10 +9,9 @@ use origin_shared::{
 
 use super::*;
 use crate::conflict::Conflicts;
-use crate::queue::tests::Repo;
 use crate::service::{Node, OriginService, ServiceError};
+use crate::test_repo::{Repo, WriteRepo, build};
 use crate::tree::Snapshots;
-use crate::tree::tests::build;
 
 /// Ada writes everything and changes the rules. Eve reads all but
 /// `secrets`, writes only `src`, and issues reviews and checks. Both

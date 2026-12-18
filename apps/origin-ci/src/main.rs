@@ -73,8 +73,10 @@ enum Command {
     /// the worker's user and can read anything it can, the token included. So
     /// run the worker as a user of its own, with a token scoped as above.
     Worker {
-        /// An HTTPS or HTTP repository URL, or a local path. By
-        /// default, this repository's remote.
+        /// A local path or an HTTP or HTTPS URL ending in `/<repo>` or
+        /// `/<namespace>/<repo>`. For a bare name behind a proxy prefix,
+        /// use `/<prefix>//<repo>`.
+        /// By default, this repository's remote.
         #[arg(long)]
         remote: Option<String>,
     },
@@ -82,6 +84,7 @@ enum Command {
 
 fn main() -> ExitCode {
     output::exit_quietly_on_broken_pipe();
+    let _warnings = output::log_core_warnings();
     match Cli::parse().run() {
         Ok(code) => code,
         Err(error) => {

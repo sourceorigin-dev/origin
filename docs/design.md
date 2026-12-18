@@ -515,6 +515,62 @@ Common workflows:
   `origin land <change> --onto release/v3` rebases it into a new revision of
   the same change, so its history shows every target it reached.
 
+## Hosting repositories
+
+Use `origin-server` to serve the same HTTP API as `origin serve`.
+Pass a `RepoCatalog` and `Credentials` to `Repositories::new`, then serve
+`Api::router(repositories)` on the host's runtime. The host installs the
+tracing subscriber. The stock CLI supplies a static TOML catalog, a node
+key and static bearer tokens. It opens each store, retries
+waiting landings and starts background compaction.
+
+The host assigns each repository a name independently of its storage path
+and the directories clients clone into. For example, `"team/demo" = "stores/42"`
+in the [server configuration](https://github.com/sourceorigin-dev/origin/blob/main/README.md#serving)
+publishes the store at `stores/42` as `team/demo`.
+
+The SDK appends `/api/v1/repos/<name>/<operation>` to the server base.
+The name can be bare (`demo`) or namespaced (`team/demo`). Both routes
+use the same handler. The catalog looks up the full name, so neither
+form falls back to the other.
+`GET /api/v1/repos` lists the repositories the caller can read.
+
+For a changing catalog, resolve the name on each request. Both catalog
+methods receive the caller so hosts can limit which stores they open.
+Return the stable catalog ID, current state and an `Arc<OriginService>`.
+Reuse open handles by stable ID across renames. Keep blocking store opens
+off the async executor. Check that the repository is active before retrying
+queued work. Stop serving a store before replacing its directory and open
+a new service afterwards.
+
+Keep a worker's address bound to one repository for the worker's lifetime.
+Before reassigning a name, stop its workers, drain outstanding requests
+and retire the old credentials. Start fresh workers for the new repository.
+
+- Active repositories use the caller's ordinary rights.
+- Read-only repositories allow reads, including fetches that use POST.
+  They report read-only rights in `whoami` and refuse pushes, promotions,
+  landings, target creation and token issuance with HTTP 403.
+- Suspended repositories disappear from listings and return HTTP 404.
+- If the catalog lookup fails or the server cannot read the policy to
+  check visibility, all callers get HTTP 503 and can retry. Listings log
+  and skip entries that fail the visibility check. The router keeps no previous
+  catalog answer. Visibility checks can use a cached policy. If the policy
+  blob later becomes unreadable, an operation that needs to read it again
+  can return HTTP 500 while the repository remains listed.
+
+An async `Authenticator` returns a `Caller::Principal`. Supply a `Scope`
+to narrow the principal's policy rights and set an expiry. Reject a bad
+token with `AuthError::Invalid` (401) and report a temporary provider
+failure with `AuthError::Unavailable` (503). With
+`Credentials::external`, the host checks every bearer token, including
+those starting with `origin1.`, and the server cannot issue tokens.
+With `Credentials::new`, supply the public key for the node serving the
+repositories. If it differs from a repository's token signing key, token
+issuance returns HTTP 503. Requests without credentials are anonymous.
+The HTTP handlers and in-process remotes both call the same
+`origin-core` service, which checks permissions and runs the queue.
+
 ## The landing queue
 
 The service behind every API call, `OriginService`, lives as long as its
@@ -630,13 +686,22 @@ Events are delivered at least once, and consumers deduplicate by record id.
   unless given `--local`.
 - **In server mode,** the server dispatches each event to the users
   subscribed to it, filtered by what each user may read. Subscribers
-  long-poll: `GET /api/v1/repos/<repo>/events?cursor=...&wait=30s` answers
+  long-poll: `GET /api/v1/repos/<name>/events?cursor=...&wait=30s` answers
   as soon as there are events after the cursor, with a JSON batch and the
   next cursor.
   - Without a cursor, only new events come. `wait` is capped at 60 s.
+    It covers waiting for a poll slot and for events. Allow additional time
+    for authentication and catalog lookup.
   - A cursor the log no longer holds gets 410, and the client starts over.
   - So does a cursor from another op log (it carries a random generation),
     for example after the remote was replaced.
+
+A host can attach an `EventSink` with `OriginService::with_event_sink`.
+Its synchronous notification should only wake a consumer. Read the
+durable events from a saved cursor at startup, on wakeup and periodically
+to catch writes from other processes and missed notifications. Save the
+next cursor after processing the batch. Handle duplicates and reconcile
+with repository state if the cursor expires.
 
 A cursor belongs to one node. Two nodes may deliver the same events in a
 different order.
@@ -651,8 +716,8 @@ and issuer.
 
 An entry whose write is in progress holds back the events after it until the
 write is published. An entry whose writer crashed delivers what that write
-published. Entries lost to damage deliver nothing, and the damage is reported
-on stderr.
+published. Entries lost to damage deliver nothing. The core library logs
+damage through `tracing`. Both `origin` and `origin-ci` send warnings to stderr.
 
 ## Plugins
 
@@ -933,12 +998,21 @@ keys, come later.
 
 ## Remote transport
 
-`origin clone https://origin.example.com/team/demo` uses the SDK at
-`https://origin.example.com/team`. The last segment names the repository,
-so requests go to `/team/api/v1/repos/demo/...`. A proxy serving that prefix
-strips `/team` before forwarding to Origin. The token lookup uses the full
-server URL, including the scheme and prefix. Local paths use the service
-in-process without a token.
+A remote URL with one path segment names a bare repository. With two
+or more segments, the last two name the repository and the rest belong
+to the server base. A double slash after a proxy prefix separates that
+prefix from a bare name. These examples use `https://origin.example.com`.
+
+| Remote path | Request for targets |
+| --- | --- |
+| `/demo` | `/api/v1/repos/demo/targets` |
+| `/team/demo` | `/api/v1/repos/team/demo/targets` |
+| `/proxy//demo` | `/proxy/api/v1/repos/demo/targets` |
+| `/proxy/team/demo` | `/proxy/api/v1/repos/team/demo/targets` |
+
+A proxy serving that prefix strips `/proxy` before forwarding to Origin.
+The token lookup uses the full server URL, including the scheme and prefix.
+Local paths use the service in-process without a token.
 
 The SDK uses rustls and the platform's trust store for HTTPS. It prefers
 the hybrid X25519MLKEM768 key exchange when the peer supports it. A TLS
@@ -1217,6 +1291,10 @@ Each clone and fetch saves the user's rights on the remote in the repository's
 are and their token's scope. So users, or tokens of one user, whose
 workspaces share the repository never check their work against each other's
 rights, and a new token with the same scope keeps what the old one knew.
+For a clone saved before namespaces were supported, offline reads still
+check the token configured for the old server prefix. New token keys
+include the server base. Pushes and event cursors use only the current
+address format.
 Until a user syncs, they get the rights of whoever cloned the repository.
 - The paths a user may not read are withheld: their content never reaches the
   repository, they are never in the working copy, and snapshots keep them as
@@ -1334,7 +1412,8 @@ new one, and once `commit` returns, a crash loses none of them.
 
 ## On disk
 
-A repository is a directory. Its store:
+The main working copy keeps its store in `.origin/`. A server can keep the same
+store layout directly in the directory configured for the repository.
 
 ```
 .origin/

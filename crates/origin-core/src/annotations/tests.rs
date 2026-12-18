@@ -7,7 +7,7 @@ use origin_shared::{
 };
 
 use super::*;
-use crate::tree::tests::build;
+use crate::test_repo::build;
 
 pub(super) fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().expect("`tempfile::tempdir()` succeeds");

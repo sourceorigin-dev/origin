@@ -54,7 +54,7 @@ node = "hosted"
 key = "node.key"
 
 [repos]
-demo = "repos/demo"
+"team/demo" = "repos/demo"
 
 [tokens]
 "user:lead" = "lead-secret"
@@ -70,7 +70,7 @@ for you: it changes the policy, creates `swarm`, and lands it on `main`.
 ## 3. The fixture and the policy
 
 ```sh
-R=/tmp/origin-swarm S=$PWD/.agents/skills/swarm-scenario/swarm URL=http://127.0.0.1:7979/demo
+R=/tmp/origin-swarm S=$PWD/.agents/skills/swarm-scenario/swarm URL=http://127.0.0.1:7979/team/demo
 $S mark "3. fixture and policy"
 $R/bin/lead clone $URL $R/lead
 (cd $R/lead && $S checks && $R/bin/lead describe "Add the checks" && $R/bin/lead land)
@@ -123,7 +123,7 @@ few seconds, `/tmp/origin-swarm/worker.log` should show `ci.test pass in
 ## 6. Workspaces and agents
 
 ```sh
-R=/tmp/origin-swarm S=$PWD/.agents/skills/swarm-scenario/swarm URL=http://127.0.0.1:7979/demo
+R=/tmp/origin-swarm S=$PWD/.agents/skills/swarm-scenario/swarm URL=http://127.0.0.1:7979/team/demo
 $S mark "6. agents"
 (cd $R/lead && $R/bin/lead target new swarm --from main)
 $R/bin/lead clone $URL $R/clone --target swarm
@@ -265,7 +265,7 @@ shows.
 The target chains are the same in a fresh clone:
 
 ```sh
-R=/tmp/origin-swarm S=$PWD/.agents/skills/swarm-scenario/swarm URL=http://127.0.0.1:7979/demo
+R=/tmp/origin-swarm S=$PWD/.agents/skills/swarm-scenario/swarm URL=http://127.0.0.1:7979/team/demo
 $S mark "9. verify"
 (cd $R/lead && $R/bin/lead fetch --target swarm && $R/bin/lead log main && $R/bin/lead log swarm)
 $R/bin/lead clone $URL $R/fresh --target swarm && (cd $R/fresh && $R/bin/lead fetch --target main)

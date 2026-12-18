@@ -43,10 +43,12 @@ enum Command {
     /// target, and the target's tip, then starts a new change on that tip.
     /// Other snapshots are fetched when something reads them.
     Clone {
-        /// An HTTPS or HTTP repository URL, or a local path.
+        /// A local path or an HTTP or HTTPS URL ending in `/<repo>` or
+        /// `/<namespace>/<repo>`. For a bare name behind a proxy prefix,
+        /// use `/<prefix>//<repo>`.
         url: String,
-        /// Where to create the clone: by default, a directory named after the
-        /// repository.
+        /// Local directory for the clone. Defaults to the last part of the URL
+        /// or local path.
         path: Option<PathBuf>,
         /// The target to follow and start the new change on.
         #[arg(short, long, default_value = "main")]
@@ -77,7 +79,7 @@ enum RepoCommand {
     /// Create a repository with no working copy, for a server to host. The
     /// server's node becomes the authority of `policy` and `main`.
     Create {
-        /// The directory to create it in.
+        /// Store directory. Set the public name separately in `[repos]`.
         path: PathBuf,
         /// The server configuration file.
         #[arg(short, long, default_value = "origin-server.toml")]
@@ -236,7 +238,9 @@ enum WorkspaceCommand {
     Undo,
     /// Show the remote, or set it.
     Remote {
-        /// An HTTPS or HTTP repository URL, or a local path.
+        /// A local path or an HTTP or HTTPS URL ending in `/<repo>` or
+        /// `/<namespace>/<repo>`. For a bare name behind a proxy prefix,
+        /// use `/<prefix>//<repo>`.
         url: Option<String>,
     },
     /// Fetch the remote's new acceptances on the followed targets, and the
@@ -567,6 +571,7 @@ impl Cli {
             | Command::Workspace(_)
             | Command::Plugin(_) => {}
         }
+        let _warnings = crate::output::log_core_warnings();
         let config = UserConfig::load()?;
         let args: Vec<_> = env::args_os()
             .skip(1)

@@ -26,7 +26,7 @@ use origin_shared::{
 use origin_src::auth::{Credentials, StaticTokens};
 use origin_src::http::Api;
 use origin_src::remote::{Remote, RemoteUrl};
-use origin_src::server::Repositories;
+use origin_src::server::{Repositories, StaticCatalog};
 use origin_src::service::{Caller, Node, OriginService};
 use tokio::runtime::Runtime;
 
@@ -69,12 +69,13 @@ impl Hosted {
         let runtime = Runtime::new().expect("the runtime starts");
         let tokens: StaticTokens =
             toml::from_str("\"user:ci\" = \"ci\"").expect("the tokens parse");
-        let mut repositories = Repositories::new(Credentials::new(
+        let credentials = Credentials::new(
             node.key().expect("the key is read").public(),
             Box::new(tokens),
-        ));
-        repositories.insert(
-            "demo".parse().expect("the text parses"),
+        );
+        let mut catalog = StaticCatalog::default();
+        catalog.insert(
+            "team/demo".parse().expect("the text parses"),
             OriginService::open(root, node.clone()).expect("the repository opens"),
         );
         let url = runtime.block_on(async {
@@ -82,8 +83,14 @@ impl Hosted {
                 .await
                 .expect("the port is bound");
             let address = listener.local_addr().expect("the listener has an address");
-            tokio::spawn(async move { axum::serve(listener, Api::router(repositories)).await });
-            format!("http://{address}/demo")
+            tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    Api::router(Repositories::new(catalog, credentials)),
+                )
+                .await
+            });
+            format!("http://{address}/team/demo")
         });
         let url = RemoteUrl::parse(&url).expect("the url parses");
         let state = || State::new(&dir.path().join("state"), &url).expect("the state opens");

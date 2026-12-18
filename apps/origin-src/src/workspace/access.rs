@@ -20,7 +20,6 @@ use origin_shared::{Base, Digest, Period, RepoPath};
 
 use super::{Workspace, WorkspaceError};
 use crate::config::UserConfig;
-use crate::remote::RemoteUrl;
 use crate::store::Store;
 use crate::tree::{FileChange, Snapshots};
 use crate::worktree::Worktree;
@@ -32,7 +31,7 @@ impl Workspace {
     /// holds `rights`, their rights on the remote as JSON, and the remote's event
     /// cursor as of their last fetch, which skips the events their rights hide.
     /// `tokens/<hash>` holds the holder name of a token, by the hash of the
-    /// remote's URL and the token, so a new token for the same user, with the same
+    /// server base, remote URL and token, so a new token for the same user, with the same
     /// scope, keeps their cursor. `clone/rights` holds the rights of whoever cloned
     /// the repository, for the users who haven't synced yet.
     const ACCESS: &str = "access";
@@ -42,9 +41,18 @@ impl Workspace {
 
     /// Returns the file in [`Workspace::ACCESS`] that names who the remote at `url`
     /// says the user of `config`, with their token, is.
-    fn token_file(store: &Store, url: &RemoteUrl, config: &UserConfig) -> PathBuf {
-        let token = url.token(config).unwrap_or_default();
-        let token = Digest::of(format!("{url}\n{token}").as_bytes());
+    fn token_file(store: &Store, url: &str, config: &UserConfig) -> PathBuf {
+        if Path::new(url).is_absolute() {
+            return Self::token_path(store, &format!("{url}\n"));
+        }
+        let base = origin_client::Repo::split_url(url).map_or("", |(base, _)| base);
+        let token = config.token(base).unwrap_or_default();
+        Self::token_path(store, &format!("{base}\n{url}\n{token}"))
+    }
+
+    /// Returns the cache path for a token lookup key.
+    fn token_path(store: &Store, key: &str) -> PathBuf {
+        let token = Digest::of(key.as_bytes());
         let tokens = store.root().join(Self::ACCESS).join(Self::TOKENS);
         tokens.join(token.to_hex())
     }
@@ -66,7 +74,7 @@ impl Workspace {
 
     /// Returns the directory in [`Workspace::ACCESS`] of the user named `name` (see
     /// [`Workspace::holder_name`]), on the remote at `url`.
-    fn principal_dir(store: &Store, url: &RemoteUrl, name: &str) -> PathBuf {
+    fn principal_dir(store: &Store, url: &str, name: &str) -> PathBuf {
         let user = Digest::of(format!("{url}\n{name}").as_bytes());
         store.root().join(Self::ACCESS).join(user.to_hex())
     }
@@ -75,14 +83,22 @@ impl Workspace {
     /// the remote at `url`, once the remote said who they are.
     fn user_dir(
         store: &Store,
-        url: &RemoteUrl,
+        url: &str,
         config: &UserConfig,
     ) -> Result<Option<PathBuf>, WorkspaceError> {
-        let path = Self::token_file(store, url, config);
-        match fs::read_to_string(&path) {
+        Self::holder_dir(store, url, &Self::token_file(store, url, config))
+    }
+
+    /// Looks up the holder of a cached token and returns their directory.
+    fn holder_dir(
+        store: &Store,
+        url: &str,
+        path: &Path,
+    ) -> Result<Option<PathBuf>, WorkspaceError> {
+        match fs::read_to_string(path) {
             Ok(name) => Ok(Some(Self::principal_dir(store, url, name.trim_end()))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(WorkspaceError::io(&path, source)),
+            Err(source) => Err(WorkspaceError::io(path, source)),
         }
     }
 
@@ -94,7 +110,7 @@ impl Workspace {
         config: &UserConfig,
         name: &str,
     ) -> Result<Option<PathBuf>, WorkspaceError> {
-        let Some(url) = Self::remote_url(store)? else {
+        let Some(url) = Self::saved_remote(store)? else {
             return Ok(None);
         };
         Ok(Self::user_dir(store, &url, config)?.map(|dir| dir.join(name)))
@@ -127,24 +143,35 @@ impl Workspace {
 
     /// Returns the rights of the user of `config` on the remote, as of their last
     /// sync, or else as of the clone, if the repository has a remote.
+    /// For offline reads, also try the old token key with only the final
+    /// segment removed from the URL, preserving any server path prefix.
     pub(super) fn access(
         store: &Store,
         config: &UserConfig,
     ) -> Result<Option<Rights>, WorkspaceError> {
-        if Self::remote_url(store)?.is_none() {
+        let Some(url) = Self::saved_remote(store)? else {
             return Ok(None);
+        };
+        if let Some(rights) = Self::own_access(store, config)? {
+            return Ok(Some(rights));
         }
-        match Self::own_access(store, config)? {
-            Some(rights) => Ok(Some(rights)),
-            None => Self::read_access(&store.root().join(Self::ACCESS).join("clone/rights")),
+        if !Path::new(&url).is_absolute()
+            && let Some((base, _)) = url.rsplit_once('/')
+        {
+            let token = config.token(base).unwrap_or_default();
+            let legacy = Self::token_path(store, &format!("{url}\n{token}"));
+            if let Some(dir) = Self::holder_dir(store, &url, &legacy)? {
+                return Self::read_access(&dir.join("rights"));
+            }
         }
+        Self::read_access(&store.root().join(Self::ACCESS).join("clone/rights"))
     }
 
     /// Returns the user's rights on the remote that a push is checked against: as
     /// of their last sync, or, if they never synced, as the remote says now. Never
     /// the clone's rights, since another user may have made the clone.
     pub(super) fn push_access(&mut self) -> Result<Option<Rights>, WorkspaceError> {
-        if Self::remote_url(&self.store)?.is_some()
+        if Self::saved_remote(&self.store)?.is_some()
             && Self::own_access(&self.store, &self.config)?.is_none()
         {
             self.refresh_access()?;
@@ -166,7 +193,7 @@ impl Workspace {
     #[expect(clippy::expect_used, reason = "Rights always serialize to JSON.")]
     pub(super) fn save_access(
         store: &Store,
-        url: &RemoteUrl,
+        url: &str,
         config: &UserConfig,
         rights: &Rights,
         cloning: bool,
@@ -194,7 +221,7 @@ impl Workspace {
     /// couldn't before.
     pub(super) fn refresh_access(&mut self) -> Result<(), WorkspaceError> {
         let rights = self.require_remote()?.whoami()?;
-        let url = Self::remote_url(&self.store)?.ok_or(WorkspaceError::NoRemote)?;
+        let url = Self::saved_remote(&self.store)?.ok_or(WorkspaceError::NoRemote)?;
         let name = Self::holder_name(&rights);
         let dir = Self::principal_dir(&self.store, &url, &name);
         let saved = Self::read_access(&dir.join("rights"))?;

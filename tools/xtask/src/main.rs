@@ -467,7 +467,7 @@ impl Server {
         fs::write(
             dir.join("origin-server.toml"),
             format!(
-                "listen = \"127.0.0.1:0\"\nnode = \"hosted\"\n[repos]\ndemo = \"demo\"\n\
+                "listen = \"127.0.0.1:0\"\nnode = \"hosted\"\n[repos]\n\"team/demo\" = \"demo\"\n\
                  [tokens]\n\"user:bench\" = \"{}\"\n",
                 Self::TOKEN
             ),
@@ -506,7 +506,7 @@ impl Server {
             &user,
             format!("{toml}[tokens]\n\"{base}\" = \"{}\"\n", Self::TOKEN),
         )?;
-        server.url = format!("{base}/demo");
+        server.url = format!("{base}/team/demo");
         Ok(server)
     }
 }

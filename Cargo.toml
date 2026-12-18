@@ -4,6 +4,8 @@ members = [
   "apps/origin-ci",
   "apps/origin-src",
   "crates/origin-client",
+  "crates/origin-core",
+  "crates/origin-server",
   "crates/origin-platform",
   "crates/origin-shared",
   "tools/xtask",
@@ -21,6 +23,8 @@ repository = "https://github.com/sourceorigin-dev/origin"
 [workspace.dependencies]
 # Internal
 origin-client = { version = "0.1.0", path = "crates/origin-client" }
+origin-core = { version = "0.1.0", path = "crates/origin-core" }
+origin-server = { version = "0.1.0", path = "crates/origin-server" }
 origin-platform = { version = "0.1.0", path = "crates/origin-platform" }
 origin-shared = { version = "0.1.0", path = "crates/origin-shared" }
 origin-src    = { version = "0.1.0", path = "apps/origin-src"       }

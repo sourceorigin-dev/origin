@@ -18,7 +18,7 @@ async fn serves_the_repositories_it_created() {
     let repos = client.repos().await.expect("the server answers");
     assert_eq!(repos.len(), 1);
     let targets = client
-        .repo(RepoName::new("demo").expect("`RepoName::new()` succeeds"))
+        .repo(RepoName::new("team/demo").expect("`RepoName::new()` succeeds"))
         .targets()
         .await
         .expect("`targets()` succeeds");

@@ -410,7 +410,7 @@ impl Server {
         fs::write(
             &config,
             format!(
-                "listen = \"127.0.0.1:0\"\nnode = \"hosted\"\n[repos]\ndemo = \"repos/demo\"\n\
+                "listen = \"127.0.0.1:0\"\nnode = \"hosted\"\n[repos]\n\"team/demo\" = \"repos/demo\"\n\
                  [tokens]\n{tokens}"
             ),
         )
@@ -484,7 +484,7 @@ impl Server {
 
     /// Returns the URL of `demo`.
     pub fn url(&self) -> String {
-        format!("{}/demo", self.base)
+        format!("{}/team/demo", self.base)
     }
 
     /// Adds `rules` to `demo`'s `policy.toml` and lands them on `policy`. It

@@ -22,7 +22,7 @@ use origin_shared::{
 use origin_src::auth::{Credentials, StaticTokens};
 use origin_src::http::Api;
 use origin_src::policy::Policy;
-use origin_src::server::Repositories;
+use origin_src::server::{Repositories, StaticCatalog};
 use origin_src::service::{Caller, Node, OriginService};
 use origin_src::store::Store;
 use tokio::runtime::Runtime;
@@ -118,20 +118,29 @@ impl Hosted {
             self.node.key().expect("the node key is valid").public(),
             Box::new(tokens),
         );
-        let mut repositories = Repositories::new(credentials);
-        repositories.insert("demo".parse().expect("the text parses"), self.service());
+        let mut catalog = StaticCatalog::default();
+        catalog.insert(
+            "team/demo".parse().expect("the text parses"),
+            self.service(),
+        );
         let url = runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("`tokio::net::TcpListener::bind()` succeeds");
             let address = listener.local_addr().expect("`local_addr()` succeeds");
-            tokio::spawn(async move { axum::serve(listener, Api::router(repositories)).await });
+            tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    Api::router(Repositories::new(catalog, credentials)),
+                )
+                .await
+            });
             format!("http://{address}")
         });
         let repo = origin_client::Client::new(&url)
             .expect("the client initializes")
             .with_token("bench")
-            .repo("demo".parse().expect("the text parses"));
+            .repo("team/demo".parse().expect("the text parses"));
         (runtime, repo)
     }
 }

@@ -15,7 +15,7 @@
 //!   <first sequence number>    segments of entries, 16 hex digits each
 //! ```
 //!
-//! Segments of [frames](crate::frames) hold the entries, and readers stop at
+//! Segments of frames hold the entries, and readers stop at
 //! the first one still being written ([`OpLog::settled`]): `docs/design.md`.
 
 use std::ffi::OsStr;
@@ -202,7 +202,8 @@ pub enum Why {
 
 impl Why {
     /// Parses what [`Why`]'s `Display` writes.
-    pub(crate) fn parse(text: &str) -> Option<Self> {
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
         Some(match text {
             "draft" => Self::Draft,
             "command" => Self::Command,
@@ -595,7 +596,7 @@ impl<'a, P: Platform> OpLog<'a, P> {
     }
 
     /// Returns the entries after the sequence number `after`, oldest first,
-    /// and any damage it read past, which is also reported on stderr.
+    /// and any damage it read past, which is also logged as a warning.
     ///
     /// # Errors
     ///
@@ -625,7 +626,7 @@ impl<'a, P: Platform> OpLog<'a, P> {
                     .filter(|entry| entry.seq > after),
             );
             if let Some(damage) = segment.damage.filter(|damage| damage.after >= after) {
-                eprintln!("warning: {damage}");
+                tracing::warn!("{damage}");
                 read.damage = Some(damage);
             }
         }
@@ -949,7 +950,7 @@ impl<P: Platform> Store<P> {
     /// # Errors
     ///
     /// Fails if an entry cannot be appended or the write committed.
-    pub(crate) fn commit_logged(
+    pub fn commit_logged(
         &self,
         write: DurableWrite<'_, P>,
         effects: &[Effect],

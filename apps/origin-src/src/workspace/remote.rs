@@ -32,9 +32,9 @@ impl Workspace {
     const REMOTE: &str = "remote";
 
     /// `origin clone <url> [<path>] [--target <target>]`: creates a repository in
-    /// `path`, by default named after the remote's, that follows `policy` and
-    /// `target`, and starts a change on the target's tip. Only that snapshot is
-    /// fetched.
+    /// `path`, which defaults to the last component of `url`. The clone follows
+    /// `policy` and `target` and starts a change on the target's tip. Only that
+    /// snapshot is fetched.
     ///
     /// # Errors
     ///
@@ -116,7 +116,7 @@ impl Workspace {
         let store = Store::new(meta, Native::default()).with_actor(actor.in_workspace(&root));
         store.init()?;
         let rights = remote.whoami()?;
-        Self::save_access(&store, url, &config, &rights, true)?;
+        Self::save_access(&store, &url.to_string(), &config, &rights, true)?;
         let store = store.with_withheld(rights.paths);
         let sync = Sync::new(&store, &remote, config.node().clone(), config.user());
         let cursor = sync.moved(None)?.cursor;
@@ -203,9 +203,17 @@ impl Workspace {
 
     /// Returns the URL of the remote of the repository in `store`, if it has one.
     pub(super) fn remote_url(store: &Store) -> Result<Option<RemoteUrl>, WorkspaceError> {
+        Self::saved_remote(store)?
+            .map(|url| RemoteUrl::parse(&url).map_err(WorkspaceError::from))
+            .transpose()
+    }
+
+    /// Returns the stored remote address without parsing it, or `None` if
+    /// absent. Fails if the file cannot be read.
+    pub(super) fn saved_remote(store: &Store) -> Result<Option<String>, WorkspaceError> {
         let path = store.root().join(Self::REMOTE);
         match fs::read_to_string(&path) {
-            Ok(url) => Ok(Some(RemoteUrl::parse(url.trim_end())?)),
+            Ok(url) => Ok(Some(url.trim_end().to_owned())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(source) => Err(WorkspaceError::io(&path, source)),
         }
@@ -231,7 +239,7 @@ impl Workspace {
     fn open_remote(url: &RemoteUrl, config: &UserConfig) -> Result<Remote, WorkspaceError> {
         let remote = Remote::open_for(url, config)?;
         if let Remote::Local(service) = &remote
-            && Self::remote_url(service.store())?.is_some()
+            && Self::saved_remote(service.store())?.is_some()
         {
             return Err(WorkspaceError::RemoteWithRemote(url.clone()));
         }
@@ -263,7 +271,7 @@ impl Workspace {
     /// written.
     pub fn set_remote(&self, url: Option<&str>) -> Result<(), WorkspaceError> {
         let Some(url) = url else {
-            match Self::remote_url(&self.store)? {
+            match Self::saved_remote(&self.store)? {
                 Some(url) => println!("{url}"),
                 None => println!("No remote: set one with `origin remote <url>`."),
             }
