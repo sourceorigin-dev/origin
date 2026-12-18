@@ -183,6 +183,11 @@ impl Tree {
         self.entries.insert(name, entry);
     }
 
+    /// Removes the named entry and returns it if present.
+    pub fn remove(&mut self, name: &str) -> Option<TreeEntry> {
+        self.entries.remove(name)
+    }
+
     /// Looks up an entry by name.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&TreeEntry> {

@@ -1,4 +1,7 @@
-//! Checked, reusable decisions for tagged conflicts.
+//! Checked edits and reusable decisions for tagged conflicts.
+
+mod operations;
+pub use operations::{Operation, OperationPlan};
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -42,7 +45,8 @@ impl Workspace {
         Ok(decisions)
     }
 
-    /// Prints the unresolved text and lists paths requiring manual resolution.
+    /// Prints unresolved text and lists paths requiring manual resolution.
+    /// Takes the shared collection lock.
     ///
     /// # Errors
     ///
@@ -151,16 +155,7 @@ impl Workspace {
     /// Also fails if the plan, files or revision cannot be read or written.
     pub fn apply_decisions(&mut self, source: &str) -> Result<Digest> {
         let plans = self.store.root().join("resolutions");
-        let saved = source.parse::<Digest>().ok();
-        let file = saved.map_or_else(
-            || Path::new(source).to_owned(),
-            |id| plans.join(id.to_hex()),
-        );
-        let bytes = fs::read(&file).with_context(|| format!("read {}", file.display()))?;
-        ensure!(
-            saved.is_none_or(|id| id == Digest::of(&bytes)),
-            "damaged resolution plan"
-        );
+        let bytes = Self::read_plan(&plans, source)?;
         let mut decisions: Vec<Decision> = serde_json::from_slice(&bytes)?;
         decisions.retain(|d| d.replacement.is_some());
         decisions.sort_by_key(|d| d.id);
@@ -219,12 +214,26 @@ impl Workspace {
             let blob = EncodedObject::blob(&output);
             entry.id = blob.id();
             self.store.write_all(&[blob])?;
-            tree = self.set_file(tree, path, entry)?;
+            tree = self.set_file(tree, path, Some(entry))?;
         }
         ensure!(pending.is_empty(), "unknown or already resolved conflict");
         self.write_durably(plans.join(plan.to_hex()), &encoded)?;
-        self.commit_edit(copy, tree)?;
+        self.commit_edit(copy, tree, plan)?;
         Ok(plan)
+    }
+
+    fn read_plan(plans: &Path, source: &str) -> Result<Vec<u8>> {
+        let saved = source.parse::<Digest>().ok();
+        let file = saved.map_or_else(
+            || Path::new(source).to_owned(),
+            |id| plans.join(id.to_hex()),
+        );
+        let bytes = fs::read(&file).with_context(|| format!("read {}", file.display()))?;
+        ensure!(
+            saved.is_none_or(|id| id == Digest::of(&bytes)),
+            "damaged plan"
+        );
+        Ok(bytes)
     }
 
     fn editable(store: &Store, tree: TreeId, path: &RepoPath) -> Result<(TreeEntry, Vec<u8>)> {
@@ -245,32 +254,57 @@ impl Workspace {
         Ok((entry, bytes))
     }
 
-    fn set_file(&self, tree: TreeId, path: &RepoPath, mut entry: TreeEntry) -> Result<TreeId> {
+    fn set_file(
+        &self,
+        tree: TreeId,
+        path: &RepoPath,
+        mut entry: Option<TreeEntry>,
+    ) -> Result<TreeId> {
+        ensure!(
+            !path.is_root() && self.store.read_access().is_none_or(|a| a.reads(path)),
+            "invalid file path {path}"
+        );
         let mut current = Some(tree);
         let mut parents = Vec::new();
-        for name in path.components() {
-            let directory: Tree = self
-                .store
-                .get(current.context("missing parent directory")?)?;
-            current = directory.get(name).and_then(|e| e.subtree());
+        let mut parts = path.components().peekable();
+        while let Some(name) = parts.next() {
+            let directory: Tree = current
+                .map(|id| self.store.get(id))
+                .transpose()?
+                .unwrap_or_default();
+            if parts.peek().is_some() {
+                current = directory
+                    .get(name)
+                    .map(|e| e.subtree().context("parent is not a directory"))
+                    .transpose()?;
+            }
             parents.push((directory, EntryName::new(name)?));
         }
-        ensure!(!parents.is_empty(), "expected a file path");
         let mut objects = Vec::new();
-        for (mut directory, name) in parents.into_iter().rev() {
-            directory.insert(name, entry);
-            let object = directory.encode();
-            entry = TreeEntry {
-                kind: EntryKind::Tree,
-                id: object.id(),
-            };
-            objects.push(object);
+        while let Some((mut directory, name)) = parents.pop() {
+            if let Some(new) = entry {
+                directory.insert(name, new);
+            } else {
+                directory
+                    .remove(name.as_str())
+                    .context("missing file to remove")?;
+            }
+            if directory.is_empty() && !parents.is_empty() {
+                entry = None;
+            } else {
+                let object = directory.encode();
+                entry = Some(TreeEntry {
+                    kind: EntryKind::Tree,
+                    id: object.id(),
+                });
+                objects.push(object);
+            }
         }
         self.store.write_all(&objects)?;
-        Ok(entry.id.into())
+        Ok(entry.context("missing root")?.id.into())
     }
 
-    fn commit_edit(&mut self, copy: WorkingCopy, tree: TreeId) -> Result<()> {
+    fn commit_edit(&mut self, copy: WorkingCopy, tree: TreeId, plan: Digest) -> Result<()> {
         ensure!(tree != copy.files, "unchanged plan");
         let conflicts = copy.conflicts.clone().after_edit(&self.store, tree)?;
         let draft = self.record_snapshot(copy)?;
@@ -282,7 +316,19 @@ impl Workspace {
             ..copy.revision.clone()
         };
         let encoded = revision.encode();
-        let layers = self.revision_layers(Vec::new(), &encoded, &conflicts);
+        let payload = EncodedObject::attachment(plan.to_hex().as_bytes());
+        let statement = origin_shared::Statement {
+            subject: origin_shared::RecordId::Revision(encoded.id().into()),
+            kind: origin_shared::Kind::new("origin.plan")?,
+            verdict: None,
+            issuer: self.config.user(),
+            inputs: None,
+            payload: Some(payload.id().into()),
+            supersedes: None,
+            promoted_from: None,
+        };
+        let mut layers = self.revision_layers(vec![payload], &encoded, &conflicts);
+        layers[1].push(statement.encode());
         self.switch_to(&copy, encoded.id().into(), &revision, &layers, Why::Command)?;
         copy.index.add(layers.iter().flatten())?;
         self.flag_divergence(&copy.index, encoded.id().into())?;
