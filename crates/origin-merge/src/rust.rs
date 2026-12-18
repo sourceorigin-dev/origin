@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 
@@ -10,31 +11,60 @@ use super::{Driver, Insertion};
 pub(super) struct Rust;
 
 impl Rust {
-    fn within_budget(source: &str) -> bool {
-        let mut word = false;
-        let mut tokens = 0;
-        for byte in source.bytes() {
-            let identifier = byte.is_ascii_alphanumeric() || byte == b'_';
-            if !(byte.is_ascii_whitespace() || word && identifier) {
-                tokens += 1;
-                if tokens > 128 {
-                    return false;
+    fn bounded(input: TokenStream) -> Option<TokenStream> {
+        let mut pending = vec![input.clone()];
+        let mut remaining = 128_usize;
+        while let Some(stream) = pending.pop() {
+            for token in stream {
+                remaining = remaining.checked_sub(1)?;
+                if let TokenTree::Group(group) = token {
+                    pending.push(group.stream());
                 }
             }
-            word = identifier;
         }
-        true
+        Some(input)
     }
 
-    fn fields(item: &syn::Item) -> Option<&syn::FieldsNamed> {
-        let syn::Item::Struct(item) = item else {
+    fn fields(tokens: TokenStream) -> Option<syn::FieldsNamed> {
+        let item = syn::parse2::<syn::ItemStruct>(Self::bounded(tokens)?).ok()?;
+        let syn::Fields::Named(fields) = item.fields else {
             return None;
         };
-        let syn::Fields::Named(fields) = &item.fields else {
-            return None;
-        };
-        (item.attrs.is_empty() && fields.named.iter().all(|field| field.attrs.is_empty()))
+        let mut attrs = item
+            .attrs
+            .iter()
+            .chain(fields.named.iter().flat_map(|f| &f.attrs));
+        attrs
+            .all(|attr| attr.path().is_ident("doc"))
             .then_some(fields)
+    }
+
+    fn changed_fields(base: &str, merged: &str) -> Option<[syn::FieldsNamed; 2]> {
+        let mut header = Vec::new();
+        let old = base.parse::<TokenStream>().ok()?;
+        let new = merged.parse::<TokenStream>().ok()?;
+        if old.clone().into_iter().count() != new.clone().into_iter().count() {
+            return None;
+        }
+        for (a, b) in old.into_iter().zip(new) {
+            match (&a, &b) {
+                (TokenTree::Group(left), TokenTree::Group(right))
+                    if left.delimiter() == Delimiter::Brace
+                        && right.delimiter() == Delimiter::Brace =>
+                {
+                    if left.stream().into_iter().count() != right.stream().into_iter().count() {
+                        let [before, after] = [a, b].map(|body| {
+                            Self::fields(header.iter().cloned().chain([body]).collect())
+                        });
+                        return Some([before?, after?]);
+                    }
+                    header.clear();
+                }
+                (TokenTree::Punct(p), _) if p.as_char() == ';' => header.clear(),
+                _ => header.push(a),
+            }
+        }
+        None
     }
 }
 
@@ -53,39 +83,30 @@ impl Driver for Rust {
         if additions
             .iter()
             .any(|s| !s.ends_with('\n') || s.contains(['/', '#', '!']))
-            || !Self::within_budget(merged)
         {
             return None;
         }
+        let [before, after] = Self::changed_fields(base, merged)?;
         let mut added = BTreeSet::new();
         for line in additions.into_iter().flat_map(str::lines) {
+            let tokens = line.trim().strip_suffix(',')?.parse().ok()?;
             let field = syn::Field::parse_named
-                .parse_str(line.trim().strip_suffix(',')?)
+                .parse2(Self::bounded(tokens)?)
                 .ok()?;
             if !added.insert(field.ident?.unraw().to_string()) {
                 return None;
             }
         }
-        let before = syn::parse_file(base).ok()?;
-        let after = syn::parse_file(merged).ok()?;
-        if !before.attrs.is_empty() || before.items.len() != after.items.len() {
+        if after.named.len() != before.named.len() + added.len() {
             return None;
         }
-        for (old, new) in before.items.iter().zip(&after.items) {
-            let (Some(a), Some(b)) = (Self::fields(old), Self::fields(new)) else {
-                continue;
-            };
-            if b.named.len() != a.named.len() + added.len() {
-                continue;
+        let mut names = BTreeSet::new();
+        for field in after.named {
+            let name = field.ident?.unraw().to_string();
+            if added.contains(&name) && !field.attrs.is_empty() || !names.insert(name) {
+                return None;
             }
-            let mut names = BTreeSet::new();
-            for field in &b.named {
-                if !names.insert(field.ident.as_ref()?.unraw().to_string()) {
-                    return None;
-                }
-            }
-            return added.is_subset(&names).then_some(());
         }
-        None
+        added.is_subset(&names).then_some(())
     }
 }
