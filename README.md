@@ -71,8 +71,8 @@ origin ci worker --remote <url>     # run the checks a server's landings wait fo
 ```
 
 Landing rebases a change onto the target's tip, checks the
-statements `policy.toml` requires (promoting results whose inputs didn't
-change), and appends an acceptance signed by your node, which must be the
+statements `policy.toml` requires on the exact candidate revision,
+and appends an acceptance signed by your node, which must be the
 target's authority. A landing that conflicts or lacks evidence waits: issue
 the statements, or a new revision, and run `origin land` again. Policy is a
 target too: edit it with `origin new --on policy`, then `origin land`.
@@ -170,9 +170,9 @@ external = true          # reads the network: never promoted
 Each check runs in a checkout of the revision of its own, removed
 afterwards, and issues a `ci.<name>` statement: `pass` if the command exits
 with 0, with the last 64 KiB of its output as the payload, declaring its
-inputs, `checks.toml` always among them, command and toolchain output, so
-its result is promoted to every revision where they're the same. A check a
-result of the same issuer already covers, ran or promoted, is skipped.
+inputs, including `checks.toml`, command and toolchain output. A retry of
+the same revision can use its direct results. Every new revision needs
+fresh evidence, including after a rebase, merge or conflict resolution.
 `origin ci run` reads the checks from the revision it checks. A worker
 reads them from the tip of the target being landed on, never from the
 candidate, so a change can't redefine the checks that guard the target: an
@@ -188,10 +188,7 @@ Each command runs in a process group of its own. On Linux, what it leaves
 running in that group is killed once it ends, or if the run was killed, by
 the next run; a process that leaves the group escapes.
 On macOS, where origin can't tell which processes are still the check's,
-nothing a check leaves running is killed, so stop it yourself. The
-landing queue promotes results without running the toolchain command, so
-new tools with unchanged inputs don't stop old results from being
-promoted: pin the toolchain in an input, such as `rust-toolchain.toml`.
+nothing a check leaves running is killed, so stop it yourself.
 `origin ci run` checks a revision of this repository as you, and fails if a
 check fails. `origin ci exec <name> [--rev <rev>] [--inputs <path>...]
 [--toolchain <cmd>] [--external] -- <command...>` runs a command as the

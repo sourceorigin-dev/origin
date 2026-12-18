@@ -3,9 +3,8 @@
 //!
 //! The runner reads the checks from the `checks.toml` of a snapshot it is
 //! given, an [`At`]: the record's own for `origin ci run`, the target's tip
-//! for a worker. It asks the remote to promote results with the same input
-//! digest to the record, then runs each check in a checkout of its own,
-//! unless a result of its issuer already covers it, and issues a statement
+//! for a worker. It runs each check in a checkout of its own unless a direct
+//! result of its issuer already covers this record. It issues a statement
 //! superseding the issuer's previous result about the record.
 
 use std::fmt;
@@ -18,9 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use origin_client::{Snapshot, SnapshotError};
-use origin_shared::api::{
-    Annotation, At, FetchRecords, PromoteRequest, StatementsQuery, TargetInfo,
-};
+use origin_shared::api::{Annotation, At, FetchRecords, StatementsQuery, TargetInfo};
 use origin_shared::object::DecodeError;
 use origin_shared::pack::Pack;
 use origin_shared::{
@@ -78,10 +75,8 @@ pub enum Outcome {
         kind: Kind,
         /// The verdict of that result, if its claim has one.
         verdict: Option<Verdict>,
-        /// The statement about the record: the result, or its promotion.
+        /// The statement about the record.
         statement: StatementId,
-        /// Whether the statement promotes a result about another record.
-        promoted: bool,
     },
 }
 
@@ -168,7 +163,6 @@ impl Runner {
             })?],
             None => checks.iter().collect(),
         };
-        self.remote.promote(&PromoteRequest { subject })?;
         let statements = self.claims(subject)?;
         selected
             .into_iter()
@@ -303,41 +297,14 @@ impl Runner {
         Ok(records)
     }
 
-    /// Returns the statements about `subject` whose claims hold, as the server
-    /// counts them for the landing queue (see [`Annotation::holds`]). Each
-    /// comes with the claim it makes: itself, or for a promotion, its
-    /// original.
-    fn claims(&self, subject: RecordId) -> Result<Vec<(Annotation, Statement)>, RunError> {
-        let current: Vec<Annotation> = self
+    /// Returns current results issued directly on this record.
+    fn claims(&self, subject: RecordId) -> Result<Vec<Annotation>, RunError> {
+        Ok(self
             .remote
             .statements(&StatementsQuery { subject })?
             .into_iter()
-            .filter(|annotation| annotation.holds)
-            .collect();
-        let originals: Vec<ObjectId> = current
-            .iter()
-            .filter_map(|annotation| annotation.statement.promoted_from)
-            .map(ObjectId::from)
-            .collect();
-        let originals = self.fetch(&originals)?;
-        current
-            .into_iter()
-            .map(|annotation| {
-                let Some(original) = annotation.statement.promoted_from else {
-                    let claim = annotation.statement.clone();
-                    return Ok((annotation, claim));
-                };
-                let id = ObjectId::from(original);
-                let object = originals
-                    .iter()
-                    .find(|object| object.id() == id)
-                    .ok_or(RunError::Missing(id))?;
-                let claim = object
-                    .decode_as()
-                    .map_err(|source| RunError::Decode { id, source })?;
-                Ok((annotation, claim))
-            })
-            .collect()
+            .filter(|a| a.holds && a.statement.promoted_from.is_none())
+            .collect())
     }
 
     /// Runs `check` in a checkout of `snapshot`. Skips it if `rerun` allows
@@ -347,7 +314,7 @@ impl Runner {
         snapshot: &Snapshot,
         subject: RecordId,
         check: &Check,
-        statements: &[(Annotation, Statement)],
+        statements: &[Annotation],
         rerun: Rerun,
     ) -> Result<Outcome, RunError> {
         let mut checkout = None;
@@ -360,15 +327,15 @@ impl Runner {
         };
         let inputs = check.inputs(&toolchain);
         let mine = |claim: &Statement| claim.kind == check.kind && claim.issuer == self.issuer;
-        let covering = statements.iter().find(|(_, claim)| {
+        let covering = statements.iter().find(|annotation| {
+            let claim = &annotation.statement;
             mine(claim) && !claim.withdraws() && claim.inputs.as_ref() == Some(&inputs)
         });
-        if let Some((annotation, claim)) = covering.filter(|_| rerun == Rerun::Uncovered) {
+        if let Some(annotation) = covering.filter(|_| rerun == Rerun::Uncovered) {
             return Ok(Outcome::Covered {
                 kind: check.kind.clone(),
-                verdict: claim.verdict,
+                verdict: annotation.statement.verdict,
                 statement: annotation.id,
-                promoted: annotation.statement.promoted_from.is_some(),
             });
         }
         let checkout = match checkout {
@@ -384,10 +351,7 @@ impl Runner {
             Verdict::Fail
         };
         let payload = (!output.is_empty()).then(|| EncodedObject::attachment(&output));
-        let supersedes = statements
-            .iter()
-            .find(|(annotation, claim)| mine(claim) && annotation.statement.promoted_from.is_none())
-            .map(|(annotation, _)| annotation.id);
+        let supersedes = statements.iter().find(|a| mine(&a.statement)).map(|a| a.id);
         let statement = Statement {
             timestamp: origin_shared::Timestamp::now(),
             subject,
@@ -569,14 +533,12 @@ impl fmt::Display for Outcome {
                 kind,
                 verdict,
                 statement,
-                promoted,
             } => {
                 let verdict =
                     verdict.map_or_else(|| "none".to_owned(), |verdict| verdict.to_string());
-                let how = if *promoted { "promoted" } else { "already ran" };
                 write!(
                     f,
-                    "{kind} {verdict}, {how}: statement {}",
+                    "{kind} {verdict}, already ran: statement {}",
                     statement.short()
                 )
             }

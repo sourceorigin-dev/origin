@@ -18,10 +18,10 @@ use origin_shared::{
 };
 
 use crate::ancestry::Ancestry;
-use crate::annotations::{AnnotateError, Annotations, Claim};
+use crate::annotations::{Annotations, Claim};
 use crate::conflict::Conflicts;
 use crate::oplog::Effect;
-use crate::permissions::{Forbidden, Reader};
+use crate::permissions::Forbidden;
 use crate::policy::{Policy, PolicyError};
 use crate::store::{Store, StoreError};
 
@@ -202,10 +202,7 @@ impl<P: Platform> Session<'_, '_, P> {
 
     /// Checks the policy for `candidate`, and lands it if its evidence is there
     /// or else keeps it waiting. Makes each layer durable before the next
-    /// refers to it. Writes blobs and trees before any new revision, then
-    /// promoted statements before the acceptance. It [holds the
-    /// objects](Store::hold_objects) throughout, because the promotions refer
-    /// to their originals' payloads without writing them.
+    /// refers to it. Takes the shared collection lock.
     pub(super) fn submit(&mut self, candidate: Candidate) -> Result<Landing, LandError> {
         let store = self.queue.store;
         let _held = store.hold_objects()?;
@@ -236,29 +233,13 @@ impl<P: Platform> Session<'_, '_, P> {
             None
         };
         let mut records: Vec<EncodedObject> = candidate.revision.into_iter().collect();
-        let requirements = if candidate.state == self.state {
-            Vec::new()
-        } else {
-            self.policy.requirements(&self.onto).to_vec()
-        };
+        let requirements = self.policy.requirements(&self.onto).to_vec();
         let mut evidence = Vec::new();
         let mut missing = Vec::new();
         if !requirements.is_empty() {
             store.write_all(&records)?;
             records.clear();
-            let mut reader = Reader::new(store, &self.queue.paths);
-            let promotions = self.annotations.promotions(
-                candidate.subject,
-                &self.queue.principal(),
-                |record| reader.sees(record),
-            )?;
-            let mut claims = self.annotations.claims(candidate.subject)?;
-            for promotion in promotions {
-                let encoded = promotion.encode();
-                let claim = store.claim(encoded.id().into(), promotion)?;
-                claims.push(claim.map_err(AnnotateError::from)?);
-                records.push(encoded);
-            }
+            let claims = self.annotations.claims(candidate.subject)?;
             for requirement in requirements {
                 match self.evidence(&claims, &requirement) {
                     Some(id) if !evidence.contains(&id) => evidence.push(id),
@@ -268,7 +249,6 @@ impl<P: Platform> Session<'_, '_, P> {
             }
         }
         if !missing.is_empty() {
-            store.write_all(&records)?;
             let pending = Pending {
                 onto: self.onto.clone(),
                 proposal: candidate.kept_as,
@@ -316,14 +296,14 @@ impl<P: Platform> Session<'_, '_, P> {
     }
 
     /// Returns the first of `claims` that meets `requirement`: of the required
-    /// kind and verdict, from an issuer the policy admits. For a promotion, the
-    /// original's issuer counts.
+    /// kind and verdict, from an issuer the policy admits, issued directly on the candidate.
     fn evidence(&self, claims: &[Claim], requirement: &Requirement) -> Option<StatementId> {
         claims
             .iter()
             .find(|claim| {
-                let claimed = claim.claimed();
-                claimed.kind == requirement.kind
+                let claimed = claim.statement();
+                claimed.promoted_from.is_none()
+                    && claimed.kind == requirement.kind
                     && claimed.verdict == Some(requirement.verdict)
                     && self.policy.admits(&requirement.issuer, &claimed.issuer)
             })

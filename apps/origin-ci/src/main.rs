@@ -30,7 +30,7 @@ struct Cli {
 enum Command {
     /// Run a revision's checks here, as its own `checks.toml` defines them,
     /// and issue their results as you, in this repository. Skips checks that a
-    /// result of yours, run or promoted, already covers. Fails if a check
+    /// direct result of yours already covers. Fails if a check
     /// fails.
     Run {
         /// The revision: `@` for the working copy, a change's full id for its
@@ -49,7 +49,7 @@ enum Command {
         #[arg(long, default_value = "@")]
         rev: String,
         /// The files and directories the check reads: the whole snapshot by
-        /// default. Its result is promoted to revisions where they are the same.
+        /// default. Explicit promotion compares these inputs.
         #[arg(long, num_args = 1..)]
         inputs: Vec<RepoPath>,
         /// A shell command whose output identifies the tools it runs with.

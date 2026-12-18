@@ -1559,18 +1559,26 @@ impl<'a> Sync<'a> {
             } else if statement.issuer != *author && !local_promotion(&statement) {
                 return Err(SyncError::NotPrivate);
             }
+            if statement.verdict.is_some()
+                || statement.inputs.is_some()
+                || statement.promoted_from.is_some()
+                || statement
+                    .supersedes
+                    .is_some_and(|id| !copied.contains_key(&id))
+            {
+                continue;
+            }
             statement.subject = match statement.subject {
                 RecordId::Revision(id) => RecordId::Revision(ids[&id]),
-                RecordId::Statement(id) => RecordId::Statement(copied[&id]),
+                RecordId::Statement(id) => {
+                    let Some(&subject) = copied.get(&id) else {
+                        continue;
+                    };
+                    RecordId::Statement(subject)
+                }
                 _ => return Err(SyncError::NotPrivate),
             };
-            for needed in statement
-                .supersedes
-                .iter_mut()
-                .chain(&mut statement.promoted_from)
-            {
-                *needed = copied[needed];
-            }
+            statement.supersedes = statement.supersedes.map(|id| copied[&id]);
             let encoded = statement.encode();
             copied.insert(id, encoded.id().into());
             statements.push(encoded);

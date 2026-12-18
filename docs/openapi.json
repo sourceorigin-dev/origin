@@ -3853,7 +3853,7 @@
         "properties": {
           "holds": {
             "type": "boolean",
-            "description": "Whether the landing queue would count the claim as evidence. It must not\nbe superseded. A promotion must also be valid, its original must not be\nsuperseded, and no result about the record may replace it."
+            "description": "Whether the claim is current. Landing also requires a direct statement\non the candidate. A promotion must be valid, its original must not be\nsuperseded, and no result about the record may replace it."
           },
           "id": {
             "$ref": "#/components/schemas/StatementId",
@@ -4323,7 +4323,7 @@
       },
       "Inputs": {
         "type": "object",
-        "description": "The inputs a statement depended on.\n\nA record's input digest hashes the ids that its snapshot stores at\n`paths`, the ids that the state of its target stores at `target_paths`,\n`definition` and `toolchain`. A statement that declares inputs and isn't\n`external` is promoted to every revision on the same target with the\nsame input digest.",
+        "description": "The inputs a statement depended on.\n\nA record's input digest hashes the ids that its snapshot stores at\n`paths`, the ids that the state of its target stores at `target_paths`,\n`definition` and `toolchain`. Explicit promotion can show matching results\non the same target when the digests agree and `external` is false.\nOnly statements issued directly on the candidate can satisfy landing\nrequirements.",
         "required": [
           "paths",
           "definition",

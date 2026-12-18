@@ -333,9 +333,10 @@ impl Field for Verdict {
 ///
 /// A record's input digest hashes the ids that its snapshot stores at
 /// `paths`, the ids that the state of its target stores at `target_paths`,
-/// `definition` and `toolchain`. A statement that declares inputs and isn't
-/// `external` is promoted to every revision on the same target with the
-/// same input digest.
+/// `definition` and `toolchain`. Explicit promotion can show matching results
+/// on the same target when the digests agree and `external` is false.
+/// Only statements issued directly on the candidate can satisfy landing
+/// requirements.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct Inputs {
     /// The files and directories read. Each covers everything under it.
