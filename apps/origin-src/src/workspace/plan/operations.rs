@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use anyhow::{Context, Result, ensure};
 use origin_shared::landing::LineRange;
+use origin_shared::object::work::{Paths, Step, Transfer, Write};
 use origin_shared::{Digest, EncodedObject, EntryKind, RepoPath, TreeEntry, TreeId};
 use serde::{Deserialize, Serialize};
 
@@ -152,7 +153,8 @@ impl Workspace {
         );
         let mut touched = BTreeSet::new();
         let mut tree = copy.files;
-        let mut independent = true;
+        let mut steps = Vec::with_capacity(plan.operations.len());
+        let mut repeated = BTreeSet::new();
         for op in &plan.operations {
             let (source, destination) = match op {
                 Operation::Replace { path, .. } => (path, None),
@@ -161,10 +163,16 @@ impl Workspace {
                 }
             };
             let (entry, bytes) = Self::editable(&self.store, tree, source)?;
-            independent &=
-                touched.insert(source) && destination.is_none_or(|to| touched.insert(to));
+            for path in std::iter::once(source).chain(destination) {
+                if !touched.insert(path) {
+                    repeated.insert(path.clone());
+                }
+            }
             let previous = if rebasing {
-                ensure!(independent, "a rebased plan can touch each file once");
+                ensure!(
+                    repeated.is_empty(),
+                    "a rebased plan can touch each file once"
+                );
                 let (old, original) = Self::editable(&self.store, plan.base, source)?;
                 ensure!(old.kind == entry.kind, "source kind changed");
                 Some(original)
@@ -188,13 +196,17 @@ impl Workspace {
                     "changed or repeated destination"
                 );
             }
+            let paths = |to: &RepoPath| Paths {
+                from: source.clone(),
+                to: to.clone(),
+            };
             match op {
                 Operation::Replace { range, text, .. } => {
                     ensure!(
                         previous.is_none_or(|original| original == bytes),
                         "changed replacement input"
                     );
-                    tree = self.splice(
+                    let (result, written) = self.splice(
                         tree,
                         source,
                         entry,
@@ -202,8 +214,11 @@ impl Workspace {
                         Operation::span(&bytes, *range)?,
                         text.as_bytes(),
                     )?;
+                    tree = result;
+                    steps.push(Step::change(source.clone(), Some(written)));
                 }
                 Operation::Rename { to, .. } => {
+                    steps.push(Step::Rename(paths(to)));
                     ensure!(target.is_none(), "destination already exists");
                     tree = self.set_file(tree, source, None)?;
                     tree = self.set_file(tree, to, Some(entry))?;
@@ -217,6 +232,19 @@ impl Workspace {
                         &bytes,
                         *range,
                     )?;
+                    let count = u64::try_from(
+                        bytes[span.clone()].split_inclusive(|&b| b == b'\n').count(),
+                    )?;
+                    let gap = u64::try_from(*before)?;
+                    steps.push(Step::Move(Transfer {
+                        original: None,
+                        paths: paths(to),
+                        start: u64::try_from(range.start)?,
+                        count,
+                        before: gap,
+                        replaced: 0,
+                        output: Some(origin_shared::object::work::Span { start: gap, count }),
+                    }));
                     let (dest, content) = if target.is_some() {
                         Self::editable(&self.store, tree, to)?
                     } else {
@@ -235,8 +263,8 @@ impl Workspace {
                             count: 0,
                         },
                     )?;
-                    tree = self.splice(tree, to, dest, &content, gap, &bytes[span.clone()])?;
-                    tree = self.splice(tree, source, entry, &bytes, span, &[])?;
+                    (tree, _) = self.splice(tree, to, dest, &content, gap, &bytes[span.clone()])?;
+                    (tree, _) = self.splice(tree, source, entry, &bytes, span, &[])?;
                 }
             }
         }
@@ -247,7 +275,25 @@ impl Workspace {
             self.store.root().join("operations").join(id.to_hex()),
             &encoded,
         )?;
-        self.commit_edit(copy, tree, id)?;
+        if !repeated.is_empty() {
+            let mut transferred = BTreeSet::new();
+            steps.retain(|step| {
+                let paths = match step {
+                    Step::Rename(paths) => paths,
+                    Step::Move(t) => &t.paths,
+                    _ => return false,
+                };
+                if repeated.contains(&paths.from) || repeated.contains(&paths.to) {
+                    return false;
+                }
+                transferred.extend([paths.from.clone(), paths.to.clone()]);
+                true
+            });
+            let mut writes = self.writes(copy.files, tree)?;
+            writes.retain(|step| !matches!(step, Step::Write(Write { path, .. }) | Step::Delete(path) if transferred.contains(path)));
+            steps.extend(writes);
+        }
+        self.commit_edit(copy, tree, id, steps)?;
         Ok(id)
     }
 
@@ -259,7 +305,7 @@ impl Workspace {
         bytes: &[u8],
         span: Range<usize>,
         replacement: &[u8],
-    ) -> Result<TreeId> {
+    ) -> Result<(TreeId, TreeEntry)> {
         ensure!(
             !replacement.contains(&0)
                 && (replacement.is_empty()
@@ -271,6 +317,6 @@ impl Workspace {
             EncodedObject::blob(&[&bytes[..span.start], replacement, &bytes[span.end..]].concat());
         entry.id = blob.id();
         self.store.write_all(&[blob])?;
-        self.set_file(tree, path, Some(entry))
+        Ok((self.set_file(tree, path, Some(entry))?, entry))
     }
 }
