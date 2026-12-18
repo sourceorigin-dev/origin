@@ -70,6 +70,15 @@ fn every_statement_revision_landing_and_request_fires_an_event() {
         .issue(&ci_test(code, "node:ci"), None)
         .expect("`issue()` succeeds");
     repo.land(1);
+    let [origin_shared::landing::Landing::Pending(pending)] = &repo.land(2)[..] else {
+        panic!("the rebase needs fresh evidence")
+    };
+    let RecordId::Revision(rebased) = pending.subject else {
+        panic!()
+    };
+    repo.annotations()
+        .issue(&ci_test(rebased, "node:ci"), None)
+        .expect("issued");
     repo.land(2);
     repo.land(3);
     let base = Base::Acceptance(repo.tip(&TargetName::MAIN).acceptance);
@@ -100,7 +109,7 @@ fn every_statement_revision_landing_and_request_fires_an_event() {
     assert_eq!(
         named("statement.issued", Some("ci.test")),
         2,
-        "issued and promoted"
+        "issued on each candidate"
     );
     assert_eq!(named("statement.issued", Some("core.conflict")), 1);
     assert_eq!(named("statement.issued", Some("core.divergent")), 1);

@@ -5,7 +5,7 @@ use origin_shared::{Statement, Verdict};
 use super::*;
 
 #[test]
-fn missing_evidence_waits_and_promoted_results_count() {
+fn rebasing_requires_fresh_evidence_even_with_identical_inputs() {
     let repo = Repo::new(
         "[groups]\nrunners = [\"node:ci\"]\n[targets.main]\nauthority = \"node:queue\"\n\
          require = [{ kind = \"ci.test\", verdict = \"pass\", issuer = \"group:runners\" }]\n",
@@ -45,25 +45,23 @@ fn missing_evidence_waits_and_promoted_results_count() {
         []
     );
 
-    let [landing] = &repo.land(2)[..] else {
+    let [Landing::Pending(pending)] = &repo.land(2)[..] else {
+        panic!("the rebased revision needs its own result")
+    };
+    let RecordId::Revision(rebased) = pending.subject else {
         panic!()
     };
-    let rebased = landed(landing);
+    let direct = repo
+        .annotations()
+        .issue(&ci_test(rebased, "node:ci"), None)
+        .expect("a fresh result");
+    assert_eq!(landed(&repo.land(2)[0]), rebased);
     assert_ne!(rebased, docs);
     let acceptance = repo
         .store
         .get(repo.tip(&TargetName::MAIN).acceptance)
         .expect("`get(repo.tip(&TargetName::MAIN).acceptance)` succeeds");
-    let [evidence] = acceptance.body().evidence[..] else {
-        panic!()
-    };
-    let promoted = repo.store.get(evidence).expect("`get(evidence)` succeeds");
-    assert_eq!(promoted.subject, RecordId::Revision(rebased));
-    assert_eq!(promoted.promoted_from, Some(result));
-    assert_eq!(
-        promoted.issuer,
-        "node:queue".parse().expect("`parse()` succeeds")
-    );
+    assert_eq!(acceptance.body().evidence, [direct]);
 }
 
 #[test]
@@ -119,38 +117,6 @@ fn results_from_another_target_never_count() {
 }
 
 #[test]
-fn promotes_only_what_the_submitter_sees() {
-    let repo = Repo::new(
-        "[targets.main]\nauthority = \"node:queue\"\n\
-         require = [{ kind = \"ci.test\", verdict = \"pass\", issuer = \"node:ci\" }]\n",
-    );
-    let hidden = repo.change_on_main(1, &[("secrets/key", "hunter2")]);
-    repo.annotations()
-        .issue(&ci_test(hidden, "node:ci"), None)
-        .expect("the annotation is issued");
-    repo.change_on_main(2, &[("docs/guide.md", "# Guide")]);
-    let secrets = RepoPath::new("secrets").expect("the path is valid");
-    let blind = PathAccess::new(Level::Write, [(secrets, Level::None)]);
-    let waiting = repo
-        .queue()
-        .submitted_by(
-            Caller::Principal {
-                principal: "user:eve".parse().expect("the text parses"),
-                scope: None,
-            },
-            blind,
-        )
-        .land_change(
-            &mut repo.annotations(),
-            ChangeId::from_bytes([2; 16]),
-            &TargetName::MAIN,
-        )
-        .expect("the landing runs");
-    assert!(matches!(waiting[..], [Landing::Pending(_)]), "{waiting:?}");
-    assert!(matches!(repo.land(2)[..], [Landing::Landed { .. }]));
-}
-
-#[test]
 fn forged_promotions_are_no_evidence() {
     let repo = requiring_ci();
     let failed = repo.change_on_main(1, &[("src/lib.rs", "bad")]);
@@ -192,14 +158,14 @@ fn forged_promotions_are_no_evidence() {
 }
 
 #[test]
-fn replaced_results_are_promoted_again() {
+fn an_explicit_promotion_cannot_satisfy_policy() {
     let repo = requiring_ci();
     let old = repo.change_on_main(1, &[("src/lib.rs", "code")]);
     let new = repo.change_on_main(2, &[("src/lib.rs", "code"), ("docs", "new")]);
     let original = ci_test(old, "user:ci");
     let annotations =
         Annotations::open(&repo.store).expect("`Annotations::open(&repo.store)` succeeds");
-    let id = annotations
+    annotations
         .issue(&original, None)
         .expect("`issue(&original, None)` succeeds");
     Annotations::open(&repo.store)
@@ -210,16 +176,5 @@ fn replaced_results_are_promoted_again() {
             |_| Ok(true),
         )
         .expect("the promotion is checked");
-    let rerun = Statement {
-        supersedes: Some(id),
-        ..original
-    };
-    annotations
-        .issue(&rerun, None)
-        .expect("`issue(&rerun, None)` succeeds");
-    let landings = repo.land(2);
-    assert!(
-        matches!(landings[..], [Landing::Landed { .. }]),
-        "{landings:?}"
-    );
+    assert!(matches!(repo.land(2)[..], [Landing::Pending(_)]));
 }

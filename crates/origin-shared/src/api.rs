@@ -282,8 +282,8 @@ pub struct Annotation {
     pub statement: Statement,
     /// The first statement from the same issuer that supersedes it.
     pub superseded_by: Option<StatementId>,
-    /// Whether the landing queue would count the claim as evidence. It must not
-    /// be superseded. A promotion must also be valid, its original must not be
+    /// Whether the claim is current. Landing also requires a direct statement
+    /// on the candidate. A promotion must be valid, its original must not be
     /// superseded, and no result about the record may replace it.
     pub holds: bool,
 }

@@ -148,6 +148,13 @@ fn a_merge_that_changes_nothing_still_records_the_tip() {
     land(1, &a, &[("f", "f")]);
     land(2, &b, &[("f", "f")]);
     let state = repo.state(&b);
+    let Landing::Pending(pending) = queue
+        .land_target(&mut repo.annotations(), &a, &b)
+        .expect("target merge")
+    else {
+        panic!("an unchanged tree still needs merge evidence")
+    };
+    pass(pending.subject);
     assert!(matches!(
         queue
             .land_target(&mut repo.annotations(), &a, &b)
