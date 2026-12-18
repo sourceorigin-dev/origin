@@ -167,6 +167,7 @@ impl<P: Platform> Session<'_, '_, P> {
         // INVARIANT: held until the rebased revision is published, so no push diverges the change.
         let _publishing = self.publishing(revision.change, id)?;
         let rebased = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             predecessors: vec![id],
             base: tip,
             snapshot: merge.tree,

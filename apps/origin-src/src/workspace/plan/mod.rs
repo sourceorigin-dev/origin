@@ -310,6 +310,7 @@ impl Workspace {
         let draft = self.record_snapshot(copy)?;
         let mut copy = self.publish_draft(draft)?;
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             predecessors: vec![copy.id],
             snapshot: tree,
             author: self.config.user(),

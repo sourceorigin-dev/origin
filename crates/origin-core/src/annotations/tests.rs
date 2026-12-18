@@ -65,6 +65,7 @@ pub(super) fn revision_on_state(
     .sign(&NodeKey::from_bytes(&[1; 32]))
     .encode();
     let encoded = Revision {
+        work: origin_shared::object::work::Work::Snapshot,
         change: ChangeId::from_bytes([change; 16]),
         predecessors: predecessors.to_vec(),
         base: Base::Acceptance(acceptance.id().into()),

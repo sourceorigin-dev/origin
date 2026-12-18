@@ -66,6 +66,7 @@ impl Client {
             .collect();
         let description = EncodedObject::attachment(b"work");
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::from_bytes([change; 16]),
             predecessors: predecessors.to_vec(),
             base,
@@ -1419,6 +1420,7 @@ fn each_part_of_a_push_expects_the_heads_the_parts_before_left() {
 fn revisions_go_with_their_reserved_statements() {
     let [first, second] = [1, 2].map(|n| RevisionId::from(ObjectId::from_bytes([n; 32])));
     let revision = |change| Revision {
+        work: origin_shared::object::work::Work::Snapshot,
         change: ChangeId::from_bytes([change; 16]),
         predecessors: Vec::new(),
         base: Base::Revision(first),
@@ -1568,6 +1570,7 @@ fn a_push_in_parts_never_lands_an_abandoned_revision() {
             .expect("the chains are fetched");
         let revision = if fill {
             let mut revision = Revision {
+                work: origin_shared::object::work::Work::Snapshot,
                 change: ChangeId::from_bytes([1; 16]),
                 predecessors: Vec::new(),
                 base: main_tip(&client.store),

@@ -154,6 +154,7 @@ impl Made {
         let tree = tree.encode();
         let description = EncodedObject::attachment(b"A change");
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change,
             predecessors,
             base,
@@ -175,6 +176,7 @@ impl Made {
         let tree = Self::tree(files, &mut objects);
         let description = EncodedObject::attachment(b"A change");
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change,
             predecessors: Vec::new(),
             base,
@@ -579,6 +581,7 @@ async fn puts_refuse_objects_named_as_another_kind() {
     let blob = EncodedObject::blob(b"not a tree");
     let description = EncodedObject::attachment(b"A change");
     let revision = Revision {
+        work: origin_shared::object::work::Work::Snapshot,
         change: change(1),
         predecessors: Vec::new(),
         base,
@@ -617,6 +620,7 @@ async fn puts_refuse_objects_named_as_another_kind() {
     .await
     .expect("`put_records` succeeds");
     let both = Revision {
+        work: origin_shared::object::work::Work::Snapshot,
         change: change(3),
         predecessors: Vec::new(),
         base,

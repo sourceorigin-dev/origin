@@ -70,14 +70,14 @@ Encodings in detail:
   `u32` length then UTF-8, lists are a `u32` count then the items, and options
   and enums are a tag byte then the value. An acceptance ends with a 64-byte
   ed25519 signature of everything before it.
-Each kind's encoding is as follows:
-- A blob is its content, as is.
-- A tree is its entries, as `Tree` documents.
-- A revision, statement or acceptance is its fields in declaration order.
-  Integers are little endian, ids their raw bytes, names and paths a `u32`
-  length and UTF-8, lists a `u32` count and the items, and options and enums
-  a tag byte and the value. An acceptance ends with its 64-byte ed25519
-  signature of everything before it.
+- A snapshot-only revision ends after its author, preserving existing
+  ids. A revision with operations appends a version byte (1), the input
+  tree id, the plan digest and a list of steps. Positions and lengths
+  are little-endian u64 values. Path keys are BLAKE3 digests of the
+  repository paths. A write references the result entry, a move or
+  rename names both paths, and a resolution references a byte range in
+  the result. File contents stay in the snapshot. Upgrade readers before
+  publishing revisions with this extension.
 
 ```rust
 /// One immutable version of a change.
@@ -89,6 +89,7 @@ struct Revision {
     snapshot: TreeId,
     description: AttachmentId,      // the intent, written for humans and agents
     author: Principal,
+    work: Work,
 }
 
 /// An attributable claim about another record.

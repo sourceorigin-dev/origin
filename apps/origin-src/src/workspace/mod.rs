@@ -230,6 +230,7 @@ impl Workspace {
         let empty_description = EncodedObject::attachment(b"");
 
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Acceptance(main),
@@ -490,6 +491,7 @@ impl Workspace {
         }
         self.may_move()?;
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             predecessors: vec![working_copy.id],
             snapshot: working_copy.files,
             author: self.config.user(),
@@ -1071,6 +1073,7 @@ impl Workspace {
         self.log_draft(&working_copy);
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Revision(working_copy.id),
@@ -1218,6 +1221,7 @@ impl Workspace {
         let abandoned: Revision = self.store.get(head)?;
         let empty = EncodedObject::attachment(b"");
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: abandoned.base,
@@ -1318,6 +1322,7 @@ impl Workspace {
             )?;
         }
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             predecessors: heads.clone(),
             snapshot,
             author: self.config.user(),
@@ -1929,6 +1934,7 @@ mod tests {
             .expect("the objects are stored");
         let draft = working_copy.revision.clone();
         let revision = |predecessor: RevisionId, author: &str, snapshot: TreeId| Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             predecessors: vec![predecessor],
             author: author.parse().expect("the text parses"),
             snapshot,

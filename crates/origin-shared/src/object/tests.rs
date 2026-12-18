@@ -28,6 +28,7 @@ fn id<T: From<ObjectId>>(seed: &str) -> T {
 
 fn sample_revision() -> Revision {
     Revision {
+        work: crate::object::work::Work::Snapshot,
         change: ChangeId::from_bytes([7; 16]),
         predecessors: vec![id("old")],
         base: Base::Acceptance(id("main")),
@@ -234,4 +235,22 @@ fn typed_decoders_check_the_kind() {
     let statement = sample_statement().encode();
     assert!(statement.decode_as::<Statement>().is_ok());
     assert!(statement.decode_as::<Revision>().is_err());
+}
+
+#[test]
+fn revision_recipes_round_trip_and_reject_unknown_versions() {
+    use super::work::{Recipe, Step, Work};
+    let mut revision = sample_revision();
+    let prefix = revision.encode().into_bytes();
+    revision.work = Work::Plan(Box::new(Recipe {
+        input: id("input"),
+        digest: Digest::of(b"plan"),
+        steps: vec![Step::Write(Recipe::key(&RepoPath::root()))],
+    }));
+    let object = revision.encode();
+    assert!(object.bytes().starts_with(&prefix));
+    assert_eq!(object.decode_as::<Revision>(), Ok(revision));
+    let mut bytes = object.into_bytes();
+    bytes[prefix.len()] = 0;
+    assert!(EncodedObject::hash(bytes).decode_as::<Revision>().is_err());
 }

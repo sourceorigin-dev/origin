@@ -178,6 +178,7 @@ fn records(count: usize) -> Vec<EncodedObject> {
             if i % 10 == 0 {
                 let change = i / 10 % heads.len();
                 let encoded = Revision {
+                    work: origin_shared::object::work::Work::Snapshot,
                     change: ChangeId::from_bytes(
                         [u8::try_from(change).expect("`u8::try_from(change)` succeeds"); 16],
                     ),

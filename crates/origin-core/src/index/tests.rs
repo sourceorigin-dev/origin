@@ -24,6 +24,7 @@ fn change(seed: u8) -> ChangeId {
 /// `seed`.
 fn revision(change: ChangeId, predecessors: &[&EncodedObject], seed: &str) -> EncodedObject {
     Revision {
+        work: origin_shared::object::work::Work::Snapshot,
         change,
         predecessors: predecessors.iter().map(|p| p.id().into()).collect(),
         base: Base::Acceptance(ObjectId::from_bytes([0; 32]).into()),
