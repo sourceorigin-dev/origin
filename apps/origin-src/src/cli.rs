@@ -88,6 +88,9 @@ enum RepoCommand {
         /// default, only the server's operator may, through the repository's path.
         #[arg(long)]
         admin: Option<Principal>,
+        /// The permanent identity provider URL. Omit for local principals.
+        #[arg(long)]
+        issuer: Option<String>,
     },
 }
 
@@ -550,8 +553,9 @@ impl Cli {
                 path,
                 config,
                 admin,
+                issuer,
             }) => {
-                return ServerConfig::load(&config)?.create_repo(&path, admin.as_ref());
+                return ServerConfig::load(&config)?.create_repo(&path, admin.as_ref(), issuer);
             }
             Command::Token(TokenCommand::Issue {
                 scope,

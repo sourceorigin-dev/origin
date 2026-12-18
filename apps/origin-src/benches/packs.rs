@@ -32,6 +32,7 @@ fn statements(seed: usize, count: usize) -> Vec<EncodedObject> {
     (seed..seed + count)
         .map(|seed| {
             Statement {
+                timestamp: origin_shared::Timestamp(0),
                 subject: RecordId::Revision(EncodedObject::blob(&seed.to_le_bytes()).id().into()),
                 kind: Kind::new("ci.test").expect("`Kind::new()` succeeds"),
                 verdict: Some(Verdict::Pass),

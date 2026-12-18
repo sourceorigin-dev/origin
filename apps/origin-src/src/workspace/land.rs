@@ -283,6 +283,7 @@ impl Workspace {
         )?;
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
+            timestamp: self.store.now(),
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Acceptance(tip.acceptance),
@@ -356,6 +357,7 @@ impl Workspace {
             [Self::OURS, &rebased.short()],
         )?;
         let revision = Revision {
+            timestamp: self.store.now(),
             predecessors: vec![rebased],
             snapshot: merge.tree,
             author: self.config.user(),
@@ -394,6 +396,7 @@ impl Workspace {
             [Self::OURS, &tip_label],
         )?;
         let revision = Revision {
+            timestamp: self.store.now(),
             predecessors: vec![working_copy.id],
             base: Base::Acceptance(tip.acceptance),
             snapshot: merge.tree,

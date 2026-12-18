@@ -98,6 +98,7 @@ fn input_digest_on_target(bencher: Bencher<'_, '_>) {
         ..inputs
     };
     let acceptance = AcceptanceBody {
+        timestamp: origin_shared::Timestamp::now(),
         target: TargetName::MAIN.id(),
         seq: 0,
         prev: None,
@@ -115,6 +116,7 @@ fn input_digest_on_target(bencher: Bencher<'_, '_>) {
     let mut top = None;
     for change in 0..3 {
         let revision = Revision {
+            timestamp: origin_shared::Timestamp(0),
             change: ChangeId::from_bytes([change; 16]),
             predecessors: Vec::new(),
             base,
@@ -215,6 +217,7 @@ fn snapshot(version: usize, docs: usize) -> Vec<EncodedObject> {
 fn promotion_store() -> (tempfile::TempDir, Store, RevisionId) {
     let (dir, store) = store();
     let main = AcceptanceBody {
+        timestamp: origin_shared::Timestamp::now(),
         target: TargetName::MAIN.id(),
         seq: 0,
         prev: None,
@@ -237,6 +240,7 @@ fn promotion_store() -> (tempfile::TempDir, Store, RevisionId) {
         let mut id = [0; 16];
         id[..8].copy_from_slice(&(change as u64).to_le_bytes());
         let encoded = Revision {
+            timestamp: origin_shared::Timestamp(0),
             change: ChangeId::from_bytes(id),
             predecessors: Vec::new(),
             base: Base::Acceptance(main.id().into()),
@@ -257,6 +261,7 @@ fn promotion_store() -> (tempfile::TempDir, Store, RevisionId) {
         let revision = revision(&store, version, version, version % 7);
         statements.extend(CHECKS.map(|(kind, paths)| {
             Statement {
+                timestamp: origin_shared::Timestamp(0),
                 subject: RecordId::Revision(revision),
                 kind: Kind::new(kind).expect("`Kind::new(kind)` succeeds"),
                 verdict: Some(Verdict::Pass),

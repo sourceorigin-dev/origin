@@ -5,7 +5,7 @@
 //!
 //! ```toml
 //! [nodes]                     # each node's ed25519 public key, in hex
-//! hosted = "3b6a27bc..."
+//! hosted = "ed25519:3b6a27bc..."
 //!
 //! [groups]                    # users and nodes
 //! maintainers = ["user:alice"]
@@ -58,6 +58,8 @@ use crate::store::{Store, StoreError};
 #[derive(Debug, Default, Deserialize)]
 #[serde(try_from = "PolicyFile")]
 pub struct Policy {
+    /// The one identity provider for this repository. None denotes local IDs.
+    pub issuer: Option<String>,
     nodes: BTreeMap<PrincipalName, NodePublicKey>,
     groups: BTreeMap<PrincipalName, Vec<Principal>>,
     targets: BTreeMap<TargetName, TargetRules>,
@@ -96,6 +98,18 @@ pub enum Grantee {
 impl Policy {
     /// The file holding the policy, at the root of the `policy` target.
     pub const FILE: &str = "policy.toml";
+
+    /// Checks that `next` keeps the same principal namespace.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the next policy changes the issuer.
+    pub fn successor(&self, next: &Self) -> Result<(), PolicyError> {
+        if self.issuer != next.issuer {
+            return Err(PolicyError::Issuer);
+        }
+        Ok(())
+    }
 
     /// Returns the acceptance of `policy` whose `policy.toml` governs the acceptance
     /// `id`, with body `body`: the policy that says who must have signed it.
@@ -360,6 +374,7 @@ impl Policy {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PolicyFile {
+    issuer: Option<String>,
     #[serde(rename = "repository_seed")]
     _repository_seed: Option<origin_shared::Digest>,
     #[serde(default)]
@@ -399,6 +414,24 @@ struct PathRuleFile {
 }
 
 impl PolicyFile {
+    fn check_issuer(&self) -> Result<(), RuleError> {
+        if let Some(issuer) = &self.issuer {
+            let url: url::Url = Self::parse("issuer URL", issuer.clone())?;
+            let (_, rest) = issuer.split_once("://").ok_or(RuleError::Issuer)?;
+            let authority = rest.split('/').next().ok_or(RuleError::Issuer)?;
+            if !matches!(url.scheme(), "https" | "http")
+                || authority.is_empty()
+                || authority.contains('@')
+                || authority.ends_with(':')
+                || issuer.contains(['\\', '?', '#'])
+                || issuer.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(RuleError::Issuer);
+            }
+        }
+        Ok(())
+    }
+
     /// Parses `value` as a `T`. If it doesn't parse, the error says the value
     /// was meant to be a `what`.
     fn parse<T>(what: &'static str, value: String) -> Result<T, RuleError>
@@ -418,6 +451,7 @@ impl TryFrom<PolicyFile> for Policy {
     type Error = RuleError;
 
     fn try_from(file: PolicyFile) -> Result<Self, Self::Error> {
+        file.check_issuer()?;
         let nodes = file
             .nodes
             .into_iter()
@@ -440,6 +474,7 @@ impl TryFrom<PolicyFile> for Policy {
             })
             .collect::<Result<_, RuleError>>()?;
         let mut policy = Self {
+            issuer: file.issuer,
             nodes,
             groups,
             targets: BTreeMap::new(),
@@ -597,6 +632,9 @@ impl FromStr for Grantee {
 /// An invalid rule in `policy.toml`.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RuleError {
+    /// An identity provider must have a fixed URL.
+    #[error("issuer must be an HTTP(S) URL without credentials, query or fragment")]
+    Issuer,
     /// A value doesn't parse.
     #[error("{what}: {reason}")]
     Invalid {
@@ -704,6 +742,9 @@ pub enum RetentionError {
 /// A failure to read the policy.
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
+    /// A policy change would reinterpret existing principals.
+    #[error("the identity issuer cannot change after genesis")]
+    Issuer,
     /// The repository has no `policy` target, or it holds no `policy.toml`.
     #[error("the repository has no policy: `policy` holds no policy.toml")]
     Missing,

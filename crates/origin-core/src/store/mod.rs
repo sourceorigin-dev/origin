@@ -42,6 +42,7 @@ pub mod packs;
 #[derive(Clone, Debug)]
 pub struct Store<P = Native> {
     root: PathBuf,
+    pub(crate) clock: fn() -> origin_shared::Timestamp,
     /// The platform used for file operations.
     pub platform: P,
     packs: Arc<Packs>,
@@ -51,6 +52,8 @@ pub struct Store<P = Native> {
 }
 
 impl<P: Platform> Store<P> {
+    const LAYOUT: &[u8] = b"1\n";
+
     /// The zstd compression level. It is low because higher levels shrink
     /// source code little and slow down every snapshot.
     const COMPRESSION_LEVEL: i32 = 1;
@@ -64,11 +67,17 @@ impl<P: Platform> Store<P> {
     pub fn new(root: impl Into<PathBuf>, platform: P) -> Self {
         Self {
             root: root.into(),
+            clock: origin_shared::Timestamp::now,
             platform,
             packs: Arc::default(),
             actor: Actor::default(),
             readable: None,
         }
+    }
+
+    /// Reads the record clock for this repository.
+    pub fn now(&self) -> origin_shared::Timestamp {
+        (self.clock)()
     }
 
     /// Returns the store, writing as `actor` from now on.
@@ -108,10 +117,23 @@ impl<P: Platform> Store<P> {
     ///
     /// # Errors
     ///
-    /// Fails if the store is on a network file system or its file system
-    /// cannot be inspected.
+    /// Fails if the layout marker is missing or unsupported, or the file
+    /// system is remote or cannot be inspected.
     pub fn open_writable(root: impl Into<PathBuf>, platform: P) -> Result<Self, StoreError> {
         let store = Self::new(root, platform);
+        let path = store.root.join("layout");
+        match fs::read(&path) {
+            Ok(bytes) if bytes == Self::LAYOUT => {}
+            Ok(bytes) => {
+                return Err(StoreError::Layout(
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(StoreError::Unversioned(path));
+            }
+            Err(source) => return Err(StoreError::io(&path, source)),
+        }
         store.platform.check_writable(&store.root)?;
         Ok(store)
     }
@@ -178,6 +200,13 @@ impl<P: Platform> Store<P> {
     pub fn init(&self) -> Result<(), StoreError> {
         fs::create_dir_all(&self.root).map_err(|source| StoreError::io(&self.root, source))?;
         self.platform.check_writable(&self.root)?;
+        if fs::read_dir(&self.root)
+            .map_err(|source| StoreError::io(&self.root, source))?
+            .next()
+            .is_some()
+        {
+            return Err(StoreError::NotEmpty(self.root.clone()));
+        }
         let loose = self.loose();
         for shard in 0..=u8::MAX {
             let shard = loose.join(format!("{shard:02x}"));
@@ -192,7 +221,10 @@ impl<P: Platform> Store<P> {
         for dir in [&loose, &objects, &self.root, parent] {
             self.sync_dir(dir)?;
         }
-        self.write_index(&[], &[], 0)
+        self.write_index(&[], &[], 0)?;
+        let write = self.durable_write();
+        write.stage(self.root.join("layout"), Self::LAYOUT)?;
+        Ok(write.commit()?)
     }
 
     /// The directory holding the store: a repository's `.origin`.
@@ -814,6 +846,15 @@ impl<P: Platform> Batch<'_, P> {
 /// A failure to read or write the store.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    /// The directory to initialize is not empty.
+    #[error("{} is not empty", .0.display())]
+    NotEmpty(PathBuf),
+    /// The repository has no layout marker.
+    #[error("missing {}: unversioned repositories are unsupported", .0.display())]
+    Unversioned(PathBuf),
+    /// A layout this build cannot read.
+    #[error("unsupported repository layout {0:?}, expected version 1 followed by a newline")]
+    Layout(String),
     /// The store does not have the object.
     #[error("object {0} not found")]
     NotFound(ObjectId),

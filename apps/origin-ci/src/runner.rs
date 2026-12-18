@@ -403,6 +403,7 @@ impl Runner {
             .find(|(annotation, claim)| mine(claim) && annotation.statement.promoted_from.is_none())
             .map(|(annotation, _)| annotation.id);
         let statement = Statement {
+            timestamp: origin_shared::Timestamp::now(),
             subject,
             kind: check.kind.clone(),
             verdict: Some(verdict),

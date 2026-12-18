@@ -108,6 +108,7 @@ impl<'a, P: Platform> Queue<'a, P> {
         }
         let genesis = |target: &TargetName, state: &EncodedObject, policy| {
             AcceptanceBody {
+                timestamp: self.store.now(),
                 target: target.id(),
                 seq: 0,
                 prev: None,
@@ -219,7 +220,8 @@ impl<'a, P: Platform> Queue<'a, P> {
         let mut change = [0; ChangeId::LEN];
         change.copy_from_slice(&digest.as_bytes()[..ChangeId::LEN]);
         let description = EncodedObject::attachment(b"");
-        let merged = Revision {
+        let mut merged = Revision {
+            timestamp: self.store.now(),
             change: ChangeId::from_bytes(change),
             predecessors: Vec::new(),
             base: Base::Acceptance(onto_tip),
@@ -227,8 +229,20 @@ impl<'a, P: Platform> Queue<'a, P> {
             snapshot: merge.tree,
             description: description.id().into(),
             author: self.principal(),
+        };
+        for &id in session.annotations.index().revisions(merged.change) {
+            let existing = self.store.get(id)?;
+            if existing
+                == (Revision {
+                    timestamp: existing.timestamp,
+                    ..merged.clone()
+                })
+            {
+                merged = existing;
+                break;
+            }
         }
-        .encode();
+        let merged = merged.encode();
         let mut trees = merge.trees;
         trees.push(description);
         session.submit(Candidate {
@@ -261,6 +275,7 @@ impl<'a, P: Platform> Queue<'a, P> {
             .head(from)?
             .ok_or_else(|| LandError::UnknownTarget(from.clone()))?;
         let acceptance = AcceptanceBody {
+            timestamp: self.store.now(),
             target: name.id(),
             seq: 0,
             prev: None,
@@ -406,8 +421,9 @@ impl<'a, P: Platform> Queue<'a, P> {
             .store
             .head(onto)?
             .ok_or_else(|| LandError::UnknownTarget(onto.clone()))?;
+        let current = self.store.get(tip.acceptance)?;
         let (policy_head, policy) = if *onto == TargetName::POLICY {
-            let state = self.store.get(tip.acceptance)?.body().state;
+            let state = current.body().state;
             (tip.acceptance, Self::check_policy(self.store, state)?)
         } else {
             Policy::in_force(self.store)?
@@ -418,7 +434,8 @@ impl<'a, P: Platform> Queue<'a, P> {
             onto: onto.clone(),
             policy,
             policy_head,
-            state: self.store.get(tip.acceptance)?.body().state,
+            state: current.body().state,
+            timestamp: current.body().timestamp,
             tip,
             annotations,
             _lock: lock,

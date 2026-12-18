@@ -89,6 +89,7 @@ impl Hosted {
         let mut change = [0; 16];
         change[..8].copy_from_slice(&n.to_le_bytes());
         let revision = Revision {
+            timestamp: origin_shared::Timestamp(0),
             change: ChangeId::from_bytes(change),
             predecessors: Vec::new(),
             base: Base::Acceptance(tip),
@@ -156,6 +157,7 @@ fn statements(subject: RevisionId, start: usize, count: usize) -> Vec<EncodedObj
     (start..start + count)
         .map(|n| {
             Statement {
+                timestamp: origin_shared::Timestamp(0),
                 subject: RecordId::Revision(subject),
                 kind: Kind::new(format!("bench.k{n}")).expect("the kind is valid"),
                 verdict: Some(Verdict::Pass),

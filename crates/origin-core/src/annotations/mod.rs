@@ -245,20 +245,26 @@ impl<'a, P: Platform> Annotations<'a, P> {
             .map(|annotation| annotation.id))
     }
 
-    /// If `change` has more than one head, issues a `core.divergent`
-    /// statement as `issuer` and returns its id; otherwise returns `None`. The
-    /// statement is about the head with the smallest id, and its payload lists
-    /// every head, one id per line. The same heads always make the same
-    /// statement, so flagging them again writes nothing new.
+    /// Returns `None` if `change` has fewer than two heads. Otherwise, under
+    /// the supersession lock, returns the ID of `issuer`'s `core.divergent`
+    /// statement for these heads, issuing it if absent. Its subject is the
+    /// head with the smallest ID and its payload lists every head, one per line.
+    /// Issuing a new statement also takes the shared collection lock.
     ///
     /// # Errors
     ///
-    /// Fails if the statement cannot be written.
+    /// Fails if locking, refreshing the index, reading a statement, or writing
+    /// the flag fails.
     pub fn flag_divergence(
-        &self,
+        &mut self,
         change: ChangeId,
         issuer: Principal,
     ) -> Result<Option<StatementId>, StoreError> {
+        if !self.index.is_divergent(change) {
+            return Ok(None);
+        }
+        let _lock = self.store.lock_supersession()?;
+        self.refresh()?;
         let mut heads = self.index.heads(change);
         if heads.len() < 2 {
             return Ok(None);
@@ -269,8 +275,17 @@ impl<'a, P: Platform> Annotations<'a, P> {
             .map(|head| head.to_hex() + "\n")
             .collect::<String>();
         let payload = EncodedObject::attachment(list.as_bytes());
+        let subject = RecordId::Revision(heads[0]);
+        if let Some(flag) = self.listed(subject)?.into_iter().find(|entry| {
+            entry.statement.kind == Kind::DIVERGENT
+                && entry.statement.issuer == issuer
+                && entry.statement.payload == Some(payload.id().into())
+        }) {
+            return Ok(Some(flag.id));
+        }
         let statement = Statement {
-            subject: RecordId::Revision(heads[0]),
+            timestamp: self.store.now(),
+            subject,
             kind: Kind::DIVERGENT,
             verdict: None,
             issuer,

@@ -10,7 +10,12 @@ use super::*;
 
 #[test]
 fn lands_rebases_and_skips_what_the_target_has() {
-    let repo = Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
+    let mut repo = Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
+    let initial = repo
+        .store
+        .get(repo.tip(&TargetName::MAIN).acceptance)
+        .expect("genesis is stored");
+    repo.store.clock = || origin_shared::Timestamp(1);
     let a = repo.change_on_main(1, &[("a", "a")]);
     let b = repo.change_on_main(2, &[("b", "b")]);
 
@@ -22,6 +27,7 @@ fn lands_rebases_and_skips_what_the_target_has() {
         .store
         .get(repo.tip(&TargetName::MAIN).acceptance)
         .expect("`get(repo.tip(&TargetName::MAIN).acceptance)` succeeds");
+    assert_eq!(acceptance.body().timestamp, initial.body().timestamp);
     acceptance
         .verify(&repo.key.public())
         .expect("`verify(&repo.key.public())` succeeds");
@@ -95,6 +101,7 @@ fn refuses_divergent_and_abandoned_changes() {
 
     let given_up = repo.change_on_main(2, &[("b", "b")]);
     let abandon = Statement {
+        timestamp: origin_shared::Timestamp(0),
         subject: RecordId::Revision(given_up),
         kind: Kind::ABANDON,
         verdict: None,
@@ -248,6 +255,7 @@ fn only_the_creator_of_a_change_abandons_it() {
     let revision = repo.change_on_main(1, &[("file", "work")]);
     let given_up = repo.change_on_main(2, &[("other", "work")]);
     let abandon = |issuer: &str, revision| Statement {
+        timestamp: origin_shared::Timestamp(0),
         subject: RecordId::Revision(revision),
         kind: Kind::ABANDON,
         verdict: None,

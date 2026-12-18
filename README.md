@@ -312,9 +312,11 @@ A clone remembers which repository it came from. If it moves, run
 `origin remote <new-url>` in the clone. The next connection checks that
 the new address still serves the same repository. If the name was reused
 for another repository, clone that one into a separate directory.
-Upgrade the server and CLI together. Older servers lack the identity
-endpoint, and older clients reject the new `repository_seed` field in
-the initial policy. See [repository identity](docs/design.md#repository-identity).
+Upgrade the server and CLI together. Layout v1 requires timestamped records
+and tagged signatures. To keep files from an unversioned prototype, export
+them with its original binary and import them into a new repository.
+See [repository identity](docs/design.md#repository-identity) and
+[on-disk layout](docs/design.md#on-disk).
 
 With a proxy prefix, the last two URL segments normally name the repository.
 Use `https://host/proxy/team/demo` for `team/demo` and

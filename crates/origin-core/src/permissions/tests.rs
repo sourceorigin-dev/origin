@@ -107,6 +107,7 @@ impl Fixture {
     ) -> (RevisionId, Vec<EncodedObject>) {
         let description = EncodedObject::attachment(b"work");
         let revision = Revision {
+            timestamp: origin_shared::Timestamp(0),
             change: ChangeId::from_bytes([change; 16]),
             predecessors,
             base,
@@ -176,6 +177,7 @@ fn records_never_carry_a_file_as_their_attachment() {
 
     let base = fixture.tip(&TargetName::MAIN);
     let crafted = Revision {
+        timestamp: origin_shared::Timestamp(0),
         change: ChangeId::from_bytes([2; 16]),
         predecessors: Vec::new(),
         base,
@@ -199,6 +201,7 @@ fn records_never_carry_a_file_as_their_attachment() {
         "{error}"
     );
     let statement = Statement {
+        timestamp: origin_shared::Timestamp(0),
         subject: RecordId::Revision(fixture.repo.change_on_main(3, &[])),
         kind: Kind::new("review").expect("the kind is valid"),
         verdict: None,
@@ -625,6 +628,7 @@ fn successors_resolve_no_conflict_their_writer_cannot_write() {
     }]);
     let listing = |subject, issuer: &str, supersedes| {
         let (payload, statement) = conflicts.statement(
+            origin_shared::Timestamp(0),
             RecordId::Revision(subject),
             issuer.parse().expect("the text parses"),
             supersedes,
@@ -648,6 +652,7 @@ fn successors_resolve_no_conflict_their_writer_cannot_write() {
         .expect("the object is stored");
 
     let (payload, empty) = Conflicts::default().statement(
+        origin_shared::Timestamp(0),
         RecordId::Revision(taken),
         "user:eve".parse().expect("the text parses"),
         Some(kept_id),
@@ -696,6 +701,7 @@ fn revisions_add_no_conflict_their_writer_cannot_write() {
             written: readme,
         }]);
         let (payload, statement) = conflicts.statement(
+            origin_shared::Timestamp(0),
             RecordId::Revision(subject),
             issuer.parse().expect("the text parses"),
             None,
@@ -736,6 +742,7 @@ fn revisions_add_no_conflict_their_writer_cannot_write() {
     }]);
     let carry = |subject, issuer: &str| {
         let (payload, statement) = conflicts.statement(
+            origin_shared::Timestamp(0),
             RecordId::Revision(subject),
             issuer.parse().expect("the text parses"),
             None,
@@ -778,6 +785,7 @@ fn listing(
             .map(|entry| entry.id),
     });
     let (payload, statement) = Conflicts::new(conflicted.collect()).statement(
+        origin_shared::Timestamp(0),
         RecordId::Revision(subject),
         issuer.parse().expect("the text parses"),
         supersedes,
@@ -978,6 +986,7 @@ fn tokens_narrowed_out_of_admin_abandon_nothing() {
 /// A statement of `kind` by `issuer` about `subject`.
 fn statement(subject: RecordId, kind: &str, issuer: &str) -> Statement {
     Statement {
+        timestamp: origin_shared::Timestamp(0),
         subject,
         kind: Kind::new(kind).expect("the kind is valid"),
         verdict: None,

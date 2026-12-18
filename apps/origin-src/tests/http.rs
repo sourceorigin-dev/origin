@@ -154,6 +154,7 @@ impl Made {
         let tree = tree.encode();
         let description = EncodedObject::attachment(b"A change");
         let revision = Revision {
+            timestamp: origin_shared::Timestamp(0),
             change,
             predecessors,
             base,
@@ -175,6 +176,7 @@ impl Made {
         let tree = Self::tree(files, &mut objects);
         let description = EncodedObject::attachment(b"A change");
         let revision = Revision {
+            timestamp: origin_shared::Timestamp(0),
             change,
             predecessors: Vec::new(),
             base,
@@ -244,6 +246,7 @@ async fn main_head(repo: &Repo) -> AcceptanceId {
 
 fn ci_test(subject: RevisionId, issuer: &str) -> EncodedObject {
     Statement {
+        timestamp: origin_shared::Timestamp(0),
         subject: RecordId::Revision(subject),
         kind: Kind::new("ci.test").expect("`Kind::new()` succeeds"),
         verdict: Some(Verdict::Pass),
@@ -579,6 +582,7 @@ async fn puts_refuse_objects_named_as_another_kind() {
     let blob = EncodedObject::blob(b"not a tree");
     let description = EncodedObject::attachment(b"A change");
     let revision = Revision {
+        timestamp: origin_shared::Timestamp(0),
         change: change(1),
         predecessors: Vec::new(),
         base,
@@ -617,6 +621,7 @@ async fn puts_refuse_objects_named_as_another_kind() {
     .await
     .expect("`put_records` succeeds");
     let both = Revision {
+        timestamp: origin_shared::Timestamp(0),
         change: change(3),
         predecessors: Vec::new(),
         base,
@@ -696,6 +701,7 @@ async fn promotions_must_match_their_original() {
         .await
         .expect("`put_records(&same.pack())` succeeds");
     let original = Statement {
+        timestamp: origin_shared::Timestamp(0),
         subject: RecordId::Revision(made.id),
         kind: Kind::new("ci.test").expect("`Kind::new()` succeeds"),
         verdict: Some(Verdict::Pass),
