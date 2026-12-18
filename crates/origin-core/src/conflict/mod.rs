@@ -21,7 +21,7 @@ mod lines;
 use std::collections::HashSet;
 
 use origin_platform::Platform;
-use origin_shared::landing::{Blocked, ConflictHunk, LineRange};
+use origin_shared::landing::{Blocked, ConflictHunk, LineRange, Projection};
 use origin_shared::{
     Digest, EncodedObject, Kind, ObjectId, Principal, RecordId, RepoPath, Revision, Statement,
     StatementId, TreeId,
@@ -32,7 +32,7 @@ use crate::store::{Store, StoreError};
 use crate::tree::{Merge, Snapshots};
 
 pub(crate) use identity::{Locations, Origin};
-pub(crate) use lines::TextMerge;
+pub(crate) use lines::{Render, TextMerge};
 
 /// A path a merge left conflicted, and the entry it wrote there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +60,7 @@ enum Match {
 
 impl Conflicts {
     /// How to resolve the paths listed by status and a refused landing.
-    pub const GUIDANCE: &str = "Replace the marked blocks or edit the unmarked files. \
+    pub const GUIDANCE: &str = "Replace the marked blocks or submit a resolution plan. \
         Run `origin resolve <path>...` to accept files as they are.";
 
     /// The marker that starts our side, followed by its label.
@@ -83,12 +83,37 @@ impl Conflicts {
             }
             if older.written == newer.written && !older.hunks.is_empty() {
                 newer.hunks.append(&mut older.hunks);
-                newer
-                    .hunks
-                    .sort_by_key(|hunk| hunk.marked.map(|span| span.start));
-                newer
-                    .hunks
-                    .dedup_by(|a, b| a == b || a.marked.is_some() && a.marked == b.marked);
+                newer.hunks.sort_by_key(|h| {
+                    (
+                        h.marked
+                            .or_else(|| h.projection?.span)
+                            .map(|span| span.start),
+                        h.base.start,
+                    )
+                });
+                newer.hunks.dedup_by(|a, b| {
+                    a == b
+                        || a.marked.is_some() && a.marked == b.marked
+                        || a.projection.is_some()
+                            && b.projection.is_some()
+                            && a.id.is_some()
+                            && a.id == b.id
+                });
+                let mut previous = None::<LineRange>;
+                let invalid = newer.hunks.iter().filter_map(|h| h.projection).any(|p| {
+                    let Some(span) = p.span else {
+                        return true;
+                    };
+                    previous.replace(span).is_some_and(|last| {
+                        last.start == span.start
+                            || last.start.saturating_add(last.count) > span.start
+                    })
+                });
+                if invalid {
+                    for p in newer.hunks.iter_mut().filter_map(|h| h.projection.as_mut()) {
+                        p.span = None;
+                    }
+                }
             }
             true
         });
@@ -236,6 +261,18 @@ impl Conflicts {
                     list.push(',');
                     list.push_str(&range.count.to_string());
                 }
+                if let Some(p) = hunk.projection {
+                    list.push_str(" ~");
+                    list.push_str(&p.source.to_string());
+                    list.push(' ');
+                    list.push_str(&p.target.to_string());
+                    if let Some(span) = p.span {
+                        list.push(' ');
+                        list.push_str(&span.start.to_string());
+                        list.push(',');
+                        list.push_str(&span.count.to_string());
+                    }
+                }
                 if let Some(id) = hunk.id {
                     list.push_str(" #");
                     list.push_str(&id.to_hex());
@@ -310,6 +347,31 @@ impl Conflicts {
             Some((ranges, id)) => (ranges, id.parse().ok()),
             None => (fields, None),
         };
+        let (fields, projection) = match fields.split_once(" ~") {
+            Some((ranges, data)) => {
+                let mut data = data.split_ascii_whitespace();
+                let source = data.next()?.parse().ok()?;
+                let target = data.next()?.parse().ok()?;
+                let span = if let Some(position) = data.next() {
+                    let (start, count) = position.split_once(',')?;
+                    Some(LineRange {
+                        start: start.parse().ok()?,
+                        count: count.parse().ok()?,
+                    })
+                } else {
+                    None
+                };
+                (
+                    ranges,
+                    Some(Projection {
+                        source,
+                        target,
+                        span,
+                    }),
+                )
+            }
+            None => (fields, None),
+        };
         let mut fields = fields.split_ascii_whitespace();
         let mut range = || {
             let (start, count) = fields.next()?.split_once(',')?;
@@ -324,6 +386,7 @@ impl Conflicts {
             ours: range()?,
             theirs: range()?,
             marked: range(),
+            projection,
         })
     }
 
@@ -452,6 +515,17 @@ impl Conflicts {
         for mut conflicted in self.0.drain(..) {
             let entry = snapshots.entry_at(snapshot, &conflicted.path)?;
             if entry.map(|entry| entry.id) == conflicted.written {
+                remaining.push(conflicted);
+            } else if matching == Match::Boundaries
+                && conflicted.hunks.iter().any(|h| h.projection.is_some())
+            {
+                for hunk in &mut conflicted.hunks {
+                    hunk.marked = None;
+                    if let Some(p) = &mut hunk.projection {
+                        p.span = None;
+                    }
+                }
+                conflicted.written = entry.map(|e| e.id);
                 remaining.push(conflicted);
             } else if matching != Match::Entry
                 && !conflicted.hunks.is_empty()

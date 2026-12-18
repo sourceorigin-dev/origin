@@ -206,6 +206,13 @@ impl<'a> Lines<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Render<'a> {
+    None,
+    Markers([&'a str; 2]),
+    Project(origin_shared::landing::Projection),
+}
+
 /// The merged bytes, when available, and any unresolved overlaps.
 pub(crate) struct TextMerge {
     pub content: Option<Vec<u8>>,
@@ -215,13 +222,12 @@ pub(crate) struct TextMerge {
 impl TextMerge {
     /// Merges `ours` and `theirs` against `base` by line. Treats each block
     /// in `recorded` as one unit, in the order base, ours and theirs.
-    /// On conflict, returns the unresolved ranges and, with `labels`,
-    /// the merged bytes with those ranges marked.
+    /// Returns unresolved ranges and renders them as requested.
     pub fn merge(
         base: &[u8],
         ours: &[u8],
         theirs: &[u8],
-        labels: Option<[&str; 2]>,
+        render: Render<'_>,
         recorded: [&[ConflictHunk]; 3],
         origin: Option<Origin<'_>>,
     ) -> Self {
@@ -269,22 +275,40 @@ impl TextMerge {
             let mut conflict = |content: &mut Vec<u8>, parts: [Range<usize>; 3]| {
                 let [base, ours, theirs] = [0, 1, 2].map(|i| texts[i].range(&parts[i]));
                 let id = origin.map(|origin| origin.id(hunks.len()));
-                let marked = labels.map(|labels| {
-                    let start = line + Conflicts::lines(&content[offset..]).count();
-                    let count = ours.count + theirs.count + 3;
-                    Conflicts::write_markers(
-                        content,
-                        &sides[0][parts[1].clone()].concat(),
-                        &sides[1][parts[2].clone()].concat(),
-                        labels,
-                        id,
-                    );
-                    line = start + count;
-                    offset = content.len();
-                    LineRange { start, count }
-                });
+                let mut projection = None;
+                let start = || line + Conflicts::lines(&content[offset..]).count();
+                let marked = match render {
+                    Render::None => None,
+                    Render::Project(mut pending) => {
+                        let start = start();
+                        pending.span = Some(LineRange {
+                            start,
+                            count: ours.count,
+                        });
+                        projection = Some(pending);
+                        Self::append(content, &sides[0][parts[1].clone()]);
+                        line = start + ours.count;
+                        offset = content.len();
+                        None
+                    }
+                    Render::Markers(labels) => {
+                        let start = start();
+                        let count = ours.count + theirs.count + 3;
+                        Conflicts::write_markers(
+                            content,
+                            &sides[0][parts[1].clone()].concat(),
+                            &sides[1][parts[2].clone()].concat(),
+                            labels,
+                            id,
+                        );
+                        line = start + count;
+                        offset = content.len();
+                        Some(LineRange { start, count })
+                    }
+                };
                 hunks.push(ConflictHunk {
                     id,
+                    projection,
                     base,
                     ours,
                     theirs,
@@ -317,7 +341,7 @@ impl TextMerge {
         }
         Self::append(&mut content, &base[cursor..]);
         Self {
-            content: (hunks.is_empty() || labels.is_some()).then_some(content),
+            content: (hunks.is_empty() || !matches!(render, Render::None)).then_some(content),
             hunks,
         }
     }

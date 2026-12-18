@@ -16,13 +16,13 @@ use std::path::PathBuf;
 
 use origin_platform::Platform;
 use origin_shared::access::{Level, PathAccess};
-use origin_shared::landing::ConflictHunk;
+use origin_shared::landing::{ConflictHunk, Projection};
 use origin_shared::{
     Base, Digest, EncodedObject, EntryKind, EntryName, InputSource, Inputs, ObjectId, Record,
     RecordId, RepoPath, Tree, TreeEntry, TreeId,
 };
 
-use crate::conflict::{Conflicted, Conflicts, Locations, Origin, TextMerge};
+use crate::conflict::{Conflicted, Conflicts, Locations, Origin, Render, TextMerge};
 use crate::store::{Batch, Store, StoreError};
 
 /// A file that differs between two trees.
@@ -158,6 +158,7 @@ enum OnConflict<'l> {
     KeepOurs,
     /// Mark each unresolved text overlap with these labels.
     Mark([&'l str; 2], [&'l Conflicts; 3]),
+    Project(Projection),
     /// `Store::UNKNOWN`, an entry neither side can have.
     Unknown,
 }
@@ -197,6 +198,33 @@ impl<P: Platform> Store<P> {
         conflicts: [&Conflicts; 3],
     ) -> Result<Merge, StoreError> {
         self.merge_with(base, ours, theirs, OnConflict::Mark(labels, conflicts))
+    }
+
+    /// Merges `ours` and `theirs` against `base` without markers. Keeps our
+    /// text at each unresolved text overlap and records its range,
+    /// source revision and target acceptance.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a required tree or file cannot be read.
+    pub fn project(
+        &self,
+        base: TreeId,
+        ours: TreeId,
+        theirs: TreeId,
+        source: origin_shared::RevisionId,
+        target: origin_shared::AcceptanceId,
+    ) -> Result<Merge, StoreError> {
+        self.merge_with(
+            Some(base),
+            ours,
+            theirs,
+            OnConflict::Project(Projection {
+                source,
+                target,
+                span: None,
+            }),
+        )
     }
 
     /// The entry a merge of merge bases leaves where they conflict. Its id
@@ -398,11 +426,13 @@ impl<P: Platform> Store<P> {
         mode: OnConflict<'_>,
         merge: &mut Merge,
     ) -> Result<Option<TreeEntry>, StoreError> {
-        let (labels, recorded) = match mode {
-            OnConflict::Mark(labels, conflicts) => {
-                (Some(labels), conflicts.map(|side| side.at(&path)))
-            }
-            _ => (None, [&[][..]; 3]),
+        let (render, recorded) = match mode {
+            OnConflict::Mark(labels, conflicts) => (
+                Render::Markers(labels),
+                conflicts.map(|side| side.at(&path)),
+            ),
+            OnConflict::Project(p) => (Render::Project(p), [&[][..]; 3]),
+            _ => (Render::None, [&[][..]; 3]),
         };
         let mut written = match mode {
             OnConflict::Unknown => Some(Self::UNKNOWN),
@@ -424,7 +454,7 @@ impl<P: Platform> Store<P> {
             };
             if entries.iter().all(Option::is_some) {
                 let text =
-                    TextMerge::merge(&original, &left, &right, labels, recorded, Some(origin));
+                    TextMerge::merge(&original, &left, &right, render, recorded, Some(origin));
                 hunks = text.hunks;
                 if let [overlap] = hunks.as_slice()
                     && overlap.base.count == 0
@@ -448,10 +478,15 @@ impl<P: Platform> Store<P> {
                         return Ok(written);
                     }
                 }
-            } else if let Some(labels) = labels {
+            } else if matches!(render, Render::Markers(_))
+                || matches!(render, Render::Project(_)) && ours.is_some()
+            {
                 let id = Some(origin.id(0));
                 let mut marked = Vec::new();
-                Conflicts::write_markers(&mut marked, &left, &right, labels, id);
+                if let Render::Markers(labels) = render {
+                    Conflicts::write_markers(&mut marked, &left, &right, labels, id);
+                    written = Some(merge.blob(kind, &marked));
+                }
                 let span =
                     |bytes: &[u8]| (0..bytes.split_inclusive(|&b| b == b'\n').count()).into();
                 hunks.push(ConflictHunk {
@@ -459,9 +494,22 @@ impl<P: Platform> Store<P> {
                     base: span(&original),
                     ours: span(&left),
                     theirs: span(&right),
-                    marked: Some(span(&marked)),
+                    marked: (!marked.is_empty()).then(|| span(&marked)),
+                    projection: match render {
+                        Render::Project(p) => Some(Projection {
+                            span: Some(span(&left)),
+                            ..p
+                        }),
+                        _ => None,
+                    },
                 });
-                written = Some(merge.blob(kind, &marked));
+            }
+            if matches!(render, Render::Project(_))
+                && [&original, &left, &right]
+                    .iter()
+                    .any(|bytes| str::from_utf8(bytes).is_err())
+            {
+                hunks.clear();
             }
         }
         // INVARIANT: paths come in order, each once.

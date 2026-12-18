@@ -264,7 +264,7 @@ impl Workspace {
         if !independent {
             steps = self.writes(copy.files, tree)?;
         }
-        self.commit_edit(copy, tree, id, steps)?;
+        self.commit_edit(copy, tree, id, steps, &[])?;
         Ok(id)
     }
 

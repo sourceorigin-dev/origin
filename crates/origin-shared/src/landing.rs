@@ -91,6 +91,19 @@ impl fmt::Display for LineRange {
     }
 }
 
+/// Inputs and working-copy location of a marker-free overlap.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
+pub struct Projection {
+    /// Revision before the pull.
+    pub source: crate::RevisionId,
+    /// Target tip merged into the revision.
+    pub target: crate::AcceptanceId,
+    /// Provisional lines. Absent after manual edits to the file.
+    pub span: Option<LineRange>,
+}
+
 /// One overlap that a three-way text merge could not resolve.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
@@ -108,6 +121,9 @@ pub struct ConflictHunk {
     /// The marked block in a working copy, including both marker lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marked: Option<LineRange>,
+    /// A pending explicit decision in a marker-free working copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<Projection>,
 }
 
 /// Why a landing waits.

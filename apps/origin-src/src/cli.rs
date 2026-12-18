@@ -281,7 +281,12 @@ enum WorkspaceCommand {
     /// Fetch from the remote, if there is one, then move the working copy to
     /// where its change went, or onto its target's new tip, keeping the edits
     /// made since.
-    Pull,
+    Pull {
+        /// When rebasing directly onto a target, keep local text at unresolved
+        /// overlaps without adding markers. Resolve each conflict explicitly.
+        #[arg(long)]
+        structured: bool,
+    },
     /// Show who the remote thinks you are.
     Whoami,
     /// Show what the remote lets you do: the paths you read and write, the
@@ -700,7 +705,7 @@ impl WorkspaceCommand {
             Self::Undo => workspace.undo()?,
             Self::Remote { url } => workspace.set_remote(url.as_deref())?,
             Self::Fetch { target, change } => workspace.fetch(&target, &change)?,
-            Self::Pull => workspace.pull()?,
+            Self::Pull { structured } => workspace.pull(structured)?,
             Self::Whoami => workspace.whoami()?,
             Self::Permissions => workspace.permissions()?,
             Self::Push { changes } => workspace.push(&changes)?,

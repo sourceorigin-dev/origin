@@ -243,7 +243,7 @@ fn overlapping_edits_merge_once_or_conflict_in_either_order() {
                 base.as_bytes(),
                 ours.as_bytes(),
                 theirs.as_bytes(),
-                None,
+                lines::Render::None,
                 [&[]; 3],
                 None,
             );
@@ -262,7 +262,7 @@ fn an_interior_edit_keeps_the_insertion_at_the_far_edge_in_the_conflict() {
         b"a\nb\nc\n",
         b"A\nB\nX\nc\n",
         b"a\nY\nb\nZ\nc\n",
-        Some(["ours", "main"]),
+        lines::Render::Markers(["ours", "main"]),
         [&[]; 3],
         None,
     );
@@ -278,6 +278,7 @@ fn untagged_blocks_require_a_path_decision_after_edits() {
     let line = LineRange { start: 1, count: 1 };
     let hunk = ConflictHunk {
         id: None,
+        projection: None,
         base: line,
         ours: line,
         theirs: line,
@@ -322,6 +323,7 @@ fn identical_conflicts_keep_their_ids_through_reordering_and_partial_edits() {
         let source = (i..i + 1).into();
         entry.hunks.push(ConflictHunk {
             id,
+            projection: None,
             base: source,
             ours: source,
             theirs: source,

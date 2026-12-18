@@ -285,7 +285,7 @@ the conflict open without a reliable range. Repair the pair or use
 - The landing queue refuses a revision with unresolved paths.
 - Marker-like text alone never creates a conflict. Origin tracks only
   blocks listed in a conflict statement.
-- A working copy shows both sides of an overlap between labeled markers.
+- By default a working copy shows both sides of an overlap between labeled markers.
 
   ```text
   <<<<<<< 3f1c9a2e07b4
@@ -715,6 +715,29 @@ repositories. If it differs from a repository's token signing key, token
 issuance returns HTTP 503. Requests without credentials are anonymous.
 The HTTP handlers and in-process remotes both call the same
 `origin-core` service, which checks permissions and runs the queue.
+
+### Pull without markers
+
+Use `origin pull --structured` on a conflict-free change directly on a
+target. Origin incorporates independent edits and keeps your text at
+overlaps. It records the provisional range, the source revision and the
+target acceptance in the conflict statement. Even when the file looks
+unchanged, landing still waits for your decision.
+
+Run `origin conflicts --json` to see the three strings in each overlap's
+`inputs` array in base, local and target order. Here `expected` hashes
+the provisional bytes. Set `replacement` to the desired text for every
+overlap in a selected file and use the plan below. To accept local text,
+copy `inputs[1]`, even if it is empty. Files can be decided separately.
+Editing a provisional file or converging overlapping decisions from
+different target tips invalidates the file’s ranges. `origin conflicts`
+skips that file and still lists decisions for other files. Inspect the
+manual edit and run `origin resolve <path>`. Use that command
+also for whole-file decisions such as keeping a deletion or resolving a
+non-UTF-8 file. If a stacked change edits a provisional file, pulling
+the parent’s resolution can combine the text but cannot restore the
+invalidated ranges. Inspect the result and accept the path explicitly.
+A structured pull still uses the normal workspace and landing queue.
 
 ### Reuse a resolution
 
@@ -1921,7 +1944,7 @@ origin describe "..."               # refine its intent
 origin edit <change>                # move the working copy
 origin status | diff | show [<change>] | log [<target>] | evolog [<change>]
 origin converge <change>            # merge divergent heads
-origin conflicts                    # export tagged blocks in a JSON plan
+origin conflicts [--json]           # inspect conflicts or export a plan
 origin resolve --plan <file-or-id>  # apply exact decisions
 origin resolve <path>...            # accept conflicted files as they are
 origin operations                   # record a draft and export an empty edit plan

@@ -2557,3 +2557,56 @@ fn recorded_transfers_carry_edits_through_pull_and_direct_landing() {
         assert_eq!(repo.read("lib/name"), "changed\n");
     }
 }
+
+#[test]
+fn structured_pull_requires_explicit_choices_even_for_unchanged_bytes() {
+    let repo = Repo::new();
+    repo.write("shared", "a\ngap\nb\n");
+    repo.ok(&["land"]);
+    let first = repo.change();
+    repo.write("shared", "target\ngap\ny\n");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("shared", "ours\ngap\nx\n");
+    repo.ok(&["land", &first]);
+    repo.ok(&["pull", "--structured"]);
+    assert_eq!(repo.read("shared"), "ours\ngap\nx\n");
+    assert!(repo.fails(&["land"]).contains("unresolved"));
+    let report = repo.ok(&["conflicts"]);
+    assert!(report.contains("shared:1  conflict ") && report.contains("  Theirs\n    target"));
+    let mut plan: Vec<serde_json::Value> =
+        serde_json::from_str(&repo.ok(&["conflicts", "--json"])).expect("plan");
+    assert_eq!(
+        plan[0]["inputs"],
+        serde_json::json!(["a\n", "ours\n", "target\n"])
+    );
+    let change = repo.change();
+    let other = repo.config().join("other");
+    repo.workspace(&other, &["--change", &change]);
+    repo.ok_in(&other, &["describe", "other"]);
+    repo.ok(&["describe", "local"]);
+    repo.ok(&["converge", &change]);
+    assert_eq!(
+        serde_json::from_str::<Vec<serde_json::Value>>(&repo.ok(&["conflicts", "--json"]))
+            .expect("converged plan"),
+        plan
+    );
+    let file = repo.config().join("choices");
+    let args = ["resolve", "--plan", file.to_str().expect("path")];
+    let write = |choices: &[serde_json::Value]| {
+        fs::write(&file, serde_json::to_vec(choices).expect("plan")).expect("write");
+    };
+    plan[0]["replacement"] = "ours\n".into();
+    write(&plan);
+    assert!(repo.fails(&args).contains("every structured"));
+    plan[1]["replacement"] = "x\n".into();
+    write(&plan);
+    repo.ok(&args);
+    assert_eq!(repo.ok(&["conflicts", "--json"]).trim(), "[]");
+    repo.ok(&["undo"]);
+    repo.write("shared", "manual\n");
+    repo.ok(&["describe", "manual edit"]);
+    assert!(repo.fails(&args).contains("provisional ranges unavailable"));
+    assert!(repo.fails(&["land"]).contains("unresolved"));
+    repo.ok(&["resolve", "shared"]);
+    repo.ok(&["land"]);
+}
