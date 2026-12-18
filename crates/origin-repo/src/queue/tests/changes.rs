@@ -218,6 +218,7 @@ fn pending_landings_round_trip() {
         blocked: Blocked::Conflict {
             statement: EncodedObject::blob(b"conflict").id().into(),
             paths: Vec::new(),
+            hunks: std::collections::BTreeMap::new(),
         },
         ..pending
     };

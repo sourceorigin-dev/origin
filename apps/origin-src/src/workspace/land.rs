@@ -514,11 +514,19 @@ impl Workspace {
                     );
                 }
             }
-            Blocked::Conflict { paths, .. } => {
+            Blocked::Conflict { paths, hunks, .. } => {
                 println!(
                     "The landing of {proposal} on `{onto}` conflicts in {}",
                     Self::list_paths(paths)
                 );
+                for (path, overlaps) in hunks {
+                    for hunk in overlaps {
+                        println!(
+                            "    {path}  source {}, {onto} {}, base {}",
+                            hunk.ours, hunk.theirs, hunk.base
+                        );
+                    }
+                }
                 println!("    resolve it in a new revision, then run `{retry}`");
             }
         }
