@@ -203,8 +203,8 @@ impl RemoteUrl {
         Ok(Self::Path(path))
     }
 
-    /// The name a clone's directory takes by default: the repository's, or
-    /// the path's last component.
+    /// Returns the default clone directory name, the last component of the
+    /// repository name or local path, if present.
     #[must_use]
     pub fn name(&self) -> Option<String> {
         match self {

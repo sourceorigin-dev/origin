@@ -265,17 +265,9 @@ A server is a node of its own, hosting repositories without a working
 copy, and the authority of their targets: it runs their landing queues,
 and packs their small objects once a few thousand pile up loose.
 
-```sh
-origin repo create repos/demo [--admin user:alice]  # a repository the server orders
-origin serve                    # host the repositories over HTTP
-```
-
-`--admin` names who changes the new repository's policy over the API;
-without it, only the server's operator does, by landing through the
-repository's path.
-
-Both read `origin-server.toml` (or `--config <file>`), whose paths are
-relative to it:
+Choose the name clients use in the `[repos]` section of `origin-server.toml`.
+Each key is a repository name and its value is the store's path on the
+server. You can choose them independently.
 
 ```toml
 listen = "127.0.0.1:7878"
@@ -283,19 +275,38 @@ node = "hosted"          # the server's node name
 key = "node.key"         # its secret key, created if missing
 
 [repos]
-"team/demo" = "repos/demo"
+"team/demo" = "stores/42"
 
 [tokens]                 # static tokens, by principal
 "user:alice" = "a long random secret"
 ```
 
-Repository names can be bare (`demo`) or namespaced (`team/demo`). Each
-part accepts ASCII letters, digits, dots, underscores and hyphens and
-cannot start with a dot. The two names are distinct catalog entries.
+From the directory containing `origin-server.toml`, create the store and
+start the server.
 
-Clone the configured repository with `origin clone http://127.0.0.1:7878/team/demo`.
-For a bare name, use `demo = "repos/demo"` in `[repos]` and clone
-`http://127.0.0.1:7878/demo`. Both default to a directory named `demo`.
+```sh
+origin repo create stores/42 --admin user:alice
+origin serve
+```
+
+Both commands accept `--config <file>`. Paths in the file are relative
+to that file. Here, `--admin user:alice` lets Alice change the policy
+over the API. Omit it to leave policy changes to the server's operator,
+who can land them through the repository's path.
+
+On the client, choose a new or empty directory for the clone.
+
+```sh
+origin clone http://127.0.0.1:7878/team/demo my-work
+```
+
+Omit `my-work` and the clone defaults to `demo`, the last part of the URL.
+Either way, the server still knows the repository as `team/demo`.
+
+To serve the same store under a bare name instead, use `demo = "stores/42"`
+in `[repos]` and clone `http://127.0.0.1:7878/demo`. The two names are
+distinct. Each part accepts ASCII letters, digits, dots, underscores and
+hyphens and cannot start with a dot.
 
 With a proxy prefix, the last two URL segments normally name the repository.
 Use `https://host/proxy/team/demo` for `team/demo` and

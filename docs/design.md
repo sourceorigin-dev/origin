@@ -524,10 +524,15 @@ tracing subscriber. The stock CLI supplies a static TOML catalog, a node
 key and static bearer tokens. It opens each store, retries
 waiting landings and starts background compaction.
 
+The host assigns each repository a name independently of its storage path
+and the directories clients clone into. For example, `"team/demo" = "stores/42"`
+in the [server configuration](https://github.com/sourceorigin-dev/origin/blob/main/README.md#serving)
+publishes the store at `stores/42` as `team/demo`.
+
 The SDK appends `/api/v1/repos/<name>/<operation>` to the server base.
 The name can be bare (`demo`) or namespaced (`team/demo`). Both routes
 use the same handler. The catalog looks up the full name, so neither
-form falls back to the other. See [the server configuration](https://github.com/sourceorigin-dev/origin/blob/main/README.md#serving).
+form falls back to the other.
 `GET /api/v1/repos` lists the repositories the caller can read.
 
 For a changing catalog, resolve the name on each request. Both catalog
@@ -1407,7 +1412,8 @@ new one, and once `commit` returns, a crash loses none of them.
 
 ## On disk
 
-A repository is a directory. Its store:
+The main working copy keeps its store in `.origin/`. A server can keep the same
+store layout directly in the directory configured for the repository.
 
 ```
 .origin/

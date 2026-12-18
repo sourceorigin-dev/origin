@@ -47,8 +47,8 @@ enum Command {
         /// `/<namespace>/<repo>`. For a bare name behind a proxy prefix,
         /// use `/<prefix>//<repo>`.
         url: String,
-        /// Where to create the clone: by default, a directory named after the
-        /// repository.
+        /// Local directory for the clone. Defaults to the last part of the URL
+        /// or local path.
         path: Option<PathBuf>,
         /// The target to follow and start the new change on.
         #[arg(short, long, default_value = "main")]
@@ -79,7 +79,7 @@ enum RepoCommand {
     /// Create a repository with no working copy, for a server to host. The
     /// server's node becomes the authority of `policy` and `main`.
     Create {
-        /// The directory to create it in.
+        /// Store directory. Set the public name separately in `[repos]`.
         path: PathBuf,
         /// The server configuration file.
         #[arg(short, long, default_value = "origin-server.toml")]

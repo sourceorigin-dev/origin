@@ -32,7 +32,7 @@ use crate::service::{Node, OriginService};
 /// key = "node.key"          # its secret key, created if missing
 ///
 /// [repos]
-/// "team/origin" = "repos/origin"   # name = path
+/// "team/demo" = "stores/42"   # public name = store path
 ///
 /// [tokens]                  # static tokens, by principal
 /// "user:alice" = "a long random secret"
@@ -51,7 +51,7 @@ pub struct ServerConfig {
     /// The file holding the server's node key.
     #[serde(default = "ServerConfig::default_key")]
     pub key: PathBuf,
-    /// The repositories to serve, by name.
+    /// Maps each public repository name to its store directory.
     #[serde(default)]
     pub repos: BTreeMap<RepoName, PathBuf>,
     /// Static tokens.

@@ -32,9 +32,9 @@ impl Workspace {
     const REMOTE: &str = "remote";
 
     /// `origin clone <url> [<path>] [--target <target>]`: creates a repository in
-    /// `path`, by default named after the remote's, that follows `policy` and
-    /// `target`, and starts a change on the target's tip. Only that snapshot is
-    /// fetched.
+    /// `path`, which defaults to the last component of `url`. The clone follows
+    /// `policy` and `target` and starts a change on the target's tip. Only that
+    /// snapshot is fetched.
     ///
     /// # Errors
     ///
