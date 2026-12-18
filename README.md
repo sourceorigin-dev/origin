@@ -28,6 +28,7 @@ origin evolog <change>              # every revision of a change
 origin edit <change>                # switch the working copy to another change
 origin abandon --reason "Too slow"  # give a change up, keeping it for others to see
 origin converge <change>            # end a change's divergence
+origin conflicts [--json]           # inspect conflicts or export a resolution plan
 origin resolve <path>...            # accept conflicted files as they are
 origin index rebuild                # rebuild the record index from the store
 

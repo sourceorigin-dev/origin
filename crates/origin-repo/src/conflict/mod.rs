@@ -60,7 +60,7 @@ enum Match {
 
 impl Conflicts {
     /// How to resolve the paths listed by status and a refused landing.
-    pub const GUIDANCE: &str = "Replace the marked blocks or edit the unmarked files. \
+    pub const GUIDANCE: &str = "Replace the marked blocks or submit a resolution plan. \
         Run `origin resolve <path>...` to accept files as they are.";
 
     /// The marker that starts our side, followed by its label.
