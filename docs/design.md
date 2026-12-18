@@ -733,8 +733,11 @@ the tags or inspect and accept the entire file with `origin resolve <path>`.
    selected block before checkout, records a revision and prints the
    digest of the choices, sorted by id.
 4. To apply the same choices in another workspace of this repository,
-   run `origin resolve --plan <digest>`. To share across repositories,
-   pass the JSON file explicitly. Keep it private if it contains private
+   run `origin resolve --plan <digest>`. To reuse a fetched revision,
+   run `origin resolve --plan rev:<revision-id>`. This reads the
+   replacements from the revision's files and checks the plan digest
+   and every conflict before applying anything. Select a revision whose
+   author and checks you trust. You can also pass the JSON explicitly. Keep it private if it contains private
    code. The repository saves selected choices under `.origin/resolutions`
    locally. A merge never consults that directory implicitly.
 
@@ -778,7 +781,10 @@ move. A replacement requires an unchanged file. Review the result with
 Origin validates the batch before checkout and records one revision for
 the edits. Both kinds of plans produce an `origin.plan` statement whose
 attachment contains the printed digest. It describes provenance and
-grants no authority to run the plan. The exact operations stay local in
+grants no authority to run the plan. The revision records the input tree and normalized operations. Independent
+moves and renames retain their line positions or paths. Ordered edits
+that touch a path repeatedly become writes of the resulting files.
+The submitted JSON stays local in
 `.origin/operations`. Pass the digest to `origin apply` to replay the
 plan on a matching input, or share the JSON directly.
 

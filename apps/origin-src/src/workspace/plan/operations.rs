@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use anyhow::{Context, Result, ensure};
 use origin_shared::landing::LineRange;
+use origin_shared::object::work::{Paths, Recipe, Step, Transfer};
 use origin_shared::{Digest, EncodedObject, EntryKind, RepoPath, TreeEntry, TreeId};
 use serde::{Deserialize, Serialize};
 
@@ -151,6 +152,8 @@ impl Workspace {
         );
         let mut touched = BTreeSet::new();
         let mut tree = copy.files;
+        let mut steps = Vec::with_capacity(plan.operations.len());
+        let mut independent = true;
         for op in &plan.operations {
             let (source, destination) = match op {
                 Operation::Replace { path, .. } => (path, None),
@@ -159,11 +162,10 @@ impl Workspace {
                 }
             };
             let (entry, bytes) = Self::editable(&self.store, tree, source)?;
+            independent &=
+                touched.insert(source) && destination.is_none_or(|to| touched.insert(to));
             let previous = if rebasing {
-                ensure!(
-                    touched.insert(source),
-                    "a rebased plan can touch each file once"
-                );
+                ensure!(independent, "a rebased plan can touch each file once");
                 let (old, original) = Self::editable(&self.store, plan.base, source)?;
                 ensure!(old.kind == entry.kind, "source kind changed");
                 Some(original)
@@ -183,16 +185,21 @@ impl Workspace {
                 );
                 target = snapshots.entry_at(tree, to)?;
                 ensure!(
-                    !rebasing || touched.insert(to) && snapshots.entry_at(plan.base, to)? == target,
+                    !rebasing || snapshots.entry_at(plan.base, to)? == target,
                     "changed or repeated destination"
                 );
             }
+            let paths = |to: &RepoPath| Paths {
+                from: Recipe::key(source),
+                to: Recipe::key(to),
+            };
             match op {
                 Operation::Replace { range, text, .. } => {
                     ensure!(
                         previous.is_none_or(|original| original == bytes),
                         "changed replacement input"
                     );
+                    steps.push(Step::Write(Recipe::key(source)));
                     tree = self.splice(
                         tree,
                         source,
@@ -203,6 +210,7 @@ impl Workspace {
                     )?;
                 }
                 Operation::Rename { to, .. } => {
+                    steps.push(Step::Rename(paths(to)));
                     ensure!(target.is_none(), "destination already exists");
                     tree = self.set_file(tree, source, None)?;
                     tree = self.set_file(tree, to, Some(entry))?;
@@ -216,6 +224,14 @@ impl Workspace {
                         &bytes,
                         *range,
                     )?;
+                    steps.push(Step::Move(Transfer {
+                        paths: paths(to),
+                        start: u64::try_from(range.start)?,
+                        count: u64::try_from(
+                            bytes[span.clone()].split_inclusive(|&b| b == b'\n').count(),
+                        )?,
+                        before: u64::try_from(*before)?,
+                    }));
                     let (dest, content) = if target.is_some() {
                         Self::editable(&self.store, tree, to)?
                     } else {
@@ -245,7 +261,15 @@ impl Workspace {
             self.store.root().join("operations").join(id.to_hex()),
             &encoded,
         )?;
-        self.commit_edit(copy, tree, id)?;
+        if !independent {
+            steps = self
+                .store
+                .diff(copy.files, tree)?
+                .into_iter()
+                .map(|change| Step::Write(Recipe::key(&change.path)))
+                .collect();
+        }
+        self.commit_edit(copy, tree, id, steps)?;
         Ok(id)
     }
 

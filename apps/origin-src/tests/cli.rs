@@ -2352,6 +2352,11 @@ fn replaying_decisions_checks_the_exact_block_and_survives_undo() {
     assert!(repo.fails(&args).contains("duplicate"));
     write(&plan);
     let id = repo.ok(&args);
+    let from = format!("rev:{}", repo.revision());
+    repo.ok(&["undo"]);
+    fs::remove_file(repo.path(&format!(".origin/resolutions/{}", id.trim())))
+        .expect("remove local plan");
+    assert_eq!(repo.ok(&["resolve", "--plan", &from]), id);
     assert!(repo.read("shared").starts_with("chosen\ngap\n<<<<<<<"));
     assert!(repo.fails(&["land"]).contains("unresolved"));
     repo.ok(&["undo"]);

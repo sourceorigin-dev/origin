@@ -26,7 +26,7 @@ impl WorkingCopy {
     /// Otherwise `rev` is a unique prefix of a change's id, naming its head,
     /// or of a revision's id. A prefix that names both a change and a
     /// revision other than its head is ambiguous.
-    fn find_revision(&self, rev: &str) -> Result<RevisionId, WorkspaceError> {
+    pub(super) fn find_revision(&self, rev: &str) -> Result<RevisionId, WorkspaceError> {
         if rev == "@" {
             return Ok(self.id);
         }
