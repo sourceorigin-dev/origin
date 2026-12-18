@@ -182,7 +182,7 @@ enum WorkspaceCommand {
     },
     /// Accept files as written or apply checked replacements by conflict id.
     Resolve {
-        /// Path to a JSON resolution plan or the digest printed by a previous `resolve --plan`.
+        /// JSON resolution plan, saved digest or `rev:<revision>` with the exact choices to reuse.
         #[arg(long, conflicts_with = "paths")]
         plan: Option<String>,
         /// The files, as paths from the root of the repository.
