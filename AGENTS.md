@@ -81,6 +81,13 @@ origin's deviations.
 
 ## Issues & Pull Requests
 
-Issues live in GitHub issues. Pull requests follow
-`.github/pull_request_template.md`, and `standard / pr-checks` checks their
-titles and descriptions. `docs/design.md` is the documentation page.
+Issues live in Linear, in the `ORI` team of the `sourceorigin` workspace, which
+also holds `sourceorigin-dev/sourceorigin`. Read, create and update them through
+the Linear MCP server. New issues go to Triage with a Type label (Feature, Bug,
+Task, Security or Epic). GitHub issues are only for outside reports: Linear
+copies new ones into Triage, so never triage or close them on GitHub.
+
+Pull requests follow `.github/pull_request_template.md`, and
+`standard / pr-checks` checks their titles and descriptions. A pull request
+names its Linear issue in the description: `Fixes ORI-123` closes the issue
+when it merges, and `Part of ORI-123` only links it. `docs/design.md` is the documentation page.
