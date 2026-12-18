@@ -28,6 +28,7 @@ mod errors;
 mod revision;
 mod statement;
 mod tree;
+pub mod work;
 
 /// Milliseconds since the Unix epoch, in UTC. Written as a decimal string in JSON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

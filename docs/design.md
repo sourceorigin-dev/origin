@@ -70,7 +70,7 @@ Encodings in detail:
   `u32` length then UTF-8, lists are a `u32` count then the items, and options
   and enums are a tag byte then the value.
 
-Each record ends its body with a UTC timestamp in milliseconds since the
+Each record has a UTC timestamp in milliseconds since the
 Unix epoch, encoded as a little-endian `u64`. JSON carries this value as a
 decimal string to preserve all 64 bits. A revision or statement
 reports its author's clock. Push and fetch accept old offline work and refuse
@@ -84,6 +84,25 @@ The [canonical vectors](../crates/origin-shared/src/object/vectors.txt)
 give the full BLAKE3 ID and hexadecimal bytes of each
 [sample](../crates/origin-shared/src/object/tests.rs), in order.
 
+Before 0.1.0, formats may change without a migration. Origin 0.1.0
+sets the compatibility baseline. Newer clients must read its history.
+After that, format changes require a 0.x.0 release. Patch releases keep
+the format unchanged. Storage migrations must preserve the original
+record bytes, IDs and signed history.
+
+Every revision carries a work tag after the author's timestamp.
+Tag `0` records a snapshot alone. Tag `1` introduces a version 1 recipe
+with the input tree ID, the plan digest and a list of steps. Positions
+and lengths are little-endian u64 values. Path keys are BLAKE3 digests
+of the repository paths. A write references the result entry, a move
+or rename names both paths, and a resolution references a byte range
+in the result. When a rebase follows a rename, the move also keeps
+the original pair of path keys. File contents stay in the snapshot.
+
+Upgrade readers before sharing a new recipe version. A client reading
+a newer recipe asks for a client update. A server rejecting one on push
+asks for a server update.
+
 ```rust
 /// One immutable version of a change.
 struct Revision {
@@ -95,6 +114,7 @@ struct Revision {
     description: AttachmentId,      // the intent, written for humans and agents
     author: Principal,
     timestamp: Timestamp,
+    work: Work,
 }
 
 /// An attributable claim about another record.

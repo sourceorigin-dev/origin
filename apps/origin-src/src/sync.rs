@@ -2131,7 +2131,7 @@ pub enum SyncError {
         seq: u64,
     },
     /// The remote sent an object that doesn't decode.
-    #[error("the remote sent a malformed object {id}")]
+    #[error("cannot decode remote object {id}")]
     Malformed {
         /// The object.
         id: ObjectId,

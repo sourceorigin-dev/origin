@@ -429,7 +429,13 @@ impl OriginService {
             }
         };
         let snapshot = match snapshot {
-            Err(StoreError::NotFound(_) | StoreError::Decode { .. }) => return Err(unknown()),
+            Err(
+                StoreError::NotFound(_)
+                | StoreError::Decode {
+                    source: DecodeError::WrongKind { .. },
+                    ..
+                },
+            ) => return Err(unknown()),
             snapshot => snapshot?,
         };
         if !reader.sees(record)? {
@@ -690,9 +696,12 @@ impl OriginService {
         let now = self.store.now();
         for object in pack.objects {
             let id = object.id();
-            let record = object
-                .decode()
-                .map_err(|source| ServiceError::Malformed { id, source })?;
+            let record = object.decode().map_err(|source| match source {
+                DecodeError::UnsupportedRecipeVersion(version) => {
+                    ServiceError::NewerRecipe { id, version }
+                }
+                source => ServiceError::Malformed { id, source },
+            })?;
             if !record.admissible_at(now) {
                 return Err(ServiceError::Future(id));
             }
@@ -1740,6 +1749,16 @@ pub enum ServiceError {
     /// An author claimed a time outside the allowed clock skew.
     #[error("record {0} is more than five minutes in the future")]
     Future(ObjectId),
+    /// A submitted revision requires a newer reader.
+    #[error(
+        "the server cannot read revision {id} with recipe version {version}, please update the Origin server"
+    )]
+    NewerRecipe {
+        /// The submitted revision.
+        id: ObjectId,
+        /// The recipe version it requires.
+        version: u8,
+    },
     /// A put object isn't well formed.
     #[error("object {id} is malformed")]
     Malformed {
@@ -1816,6 +1835,7 @@ impl ServiceError {
             | Self::NotAFile(_)
             | Self::WrongKind { .. }
             | Self::Future(_)
+            | Self::NewerRecipe { .. }
             | Self::Malformed { .. }
             | Self::Acceptance(_)
             | Self::Missing { .. } => ErrorCode::BadRequest,
@@ -1930,6 +1950,7 @@ mod tests {
         let description = EncodedObject::attachment(b"");
         let revision = origin_shared::Revision {
             timestamp: origin_shared::Timestamp(0),
+            work: origin_shared::object::work::Work::Snapshot,
             change: origin_shared::ChangeId::from_bytes([1; 16]),
             predecessors: Vec::new(),
             base: origin_shared::Base::Acceptance(repo.tip(&TargetName::MAIN).acceptance),
