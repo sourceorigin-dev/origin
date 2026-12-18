@@ -8,10 +8,14 @@ license.workspace = true
 repository.workspace = true
 
 [features]
+default = ["rust"]
+rust = ["origin-merge/rust"]
+experimental = ["origin-merge/experimental"]
 test-support = ["dep:tempfile"]
 
 [dependencies]
 getrandom.workspace = true
+origin-merge.workspace = true
 origin-platform.workspace = true
 origin-shared.workspace = true
 parking_lot.workspace = true
