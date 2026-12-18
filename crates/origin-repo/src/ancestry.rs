@@ -58,12 +58,12 @@ impl<I: Copy + Eq + Hash + Ord> Ancestry<I> {
     /// merges them into one, like git's recursive strategy. Where they
     /// conflict, the result holds what [`Store::merge_bases`] leaves, so a
     /// merge from it conflicts there too unless both sides agree. Writes the
-    /// trees this creates. Calls `need` with each record before reading its
-    /// snapshot, so a lazy clone can fetch it.
+    /// blobs and trees this creates. Calls `need` with each record before
+    /// reading its snapshot, so a lazy clone can fetch it.
     ///
     /// # Errors
     ///
-    /// Fails if `need` fails, or if a tree cannot be read or written.
+    /// Fails if `need` fails or a tree or blob cannot be read or written.
     pub fn merge_base<P: Platform, E: From<StoreError>>(
         &self,
         store: &Store<P>,
@@ -131,7 +131,7 @@ impl<I: Copy + Eq + Hash + Ord> Ancestry<I> {
                 return Ok(MergeBase::Incomplete);
             };
             let merge = store.merge_bases(base, tree, self.snapshot(other, need)?)?;
-            store.write_all(&merge.trees)?;
+            store.write_all(&merge.objects)?;
             tree = merge.tree;
             merged.push(other);
         }
@@ -141,7 +141,8 @@ impl<I: Copy + Eq + Hash + Ord> Ancestry<I> {
     /// Returns the best common ancestors of `groups`, sorted: the records
     /// that are, or are ancestors of, a record in every group, and that no
     /// other such record descends from.
-    fn best_common(&self, groups: &[&[I]]) -> Vec<I> {
+    #[must_use]
+    pub fn best_common(&self, groups: &[&[I]]) -> Vec<I> {
         let Some((first, others)) = groups.split_first() else {
             return Vec::new();
         };

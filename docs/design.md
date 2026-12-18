@@ -176,36 +176,113 @@ points that mattered, not every command run while editing.
 
 ### Conflicts
 
-When a merge (`converge` or `pull`) leaves both sides' changes to the same file,
-the file gets conflict markers. The new revision gets a `core.conflict`
-statement listing each conflicted path and the exact content written there.
+`origin land`, `origin pull` and `origin converge` apply both sides' edits
+to the common base. They skip identical trees, descend into directories
+and compare regular text files by line, including each line's ending.
+Origin combines edits to distinct line ranges, including adjacent
+replacements, and applies the same edit once. Around repeated lines,
+Origin keeps lines in position when that preserves as many matches as
+shifting them. If a region around repeated lines grows or shrinks by
+more than one line, or both ends give equally good matches at different
+positions, Origin keeps the region together. It aligns insertions and
+deletions of identical lines at the end of the run. Removing a copy
+while the other side adds one requires a decision. Other edits that
+change the line count can include adjacent lines that also appear in
+the edit. An insertion never reaches back before its gap, so appending
+a function can merge with an edit to the preceding function even when
+both end alike. Deleting one of two functions with identical bodies can
+still conflict with an edit to the other.
 
-- A path is resolved once a later revision has different content there, or
-  when the user runs `origin resolve <path>...` to accept it as it is.
+Different insertions at the same gap normally conflict, as does appending after
+the other side removed the preceding newline. When adjacent edits both
+add lines, the diff cannot always tell which lines belong to a replacement
+and which are insertions at the shared gap. If the two edits cannot be
+reconciled, Origin marks both in full so you can choose the order and
+keep the right number of copies. A shared prefix or suffix alone cannot establish
+agreement when the overlapping edits change the number of lines. One
+side may have deleted a line that the other changed. Origin keeps both
+alternatives in that case too. A change to the executable bit travels
+with the file.
+
+The line merge does not track moves. When the diff shows a move as a
+deletion and an insertion, deleting the same line on the other side
+leaves the insertion in place. Repeated lines can also admit several
+alignments. Review the merged text when the position of a line matters.
+
+1. Run `origin land --status` to see which paths blocked a landing.
+2. In the working copy of a change on that target, run `origin pull`.
+   It keeps the clean edits and marks each unresolved overlap. You can
+   also encounter these blocks when you run `origin converge`.
+3. Replace each block with the text you want. Run `origin status` to
+   find the remaining blocks by their opening lines. To accept an entire
+   file as it stands, markers included, run `origin resolve <path>`.
+4. Run `origin land` again.
+
+A `core.conflict` statement lists each unresolved path and the content
+written there. For each text overlap it also records the line ranges in
+the three inputs and, for a working copy, the marked block.
+Lines start at one and a count of zero denotes an insertion
+point.
+
+Each text overlap has a 64-digit id, the BLAKE3 digest of the
+versioned path, overlap ordinal and ordered input blob ids. A missing
+side has its own empty slot. The queue and working copy agree on the id
+for the same inputs regardless of marker labels. The statement stores
+it before the ranges. Both boundary lines end in `[origin:<id>]`.
+Keep the tags when moving a block within its file. Replace the whole
+block to resolve it. A duplicate or single remaining boundary keeps
+the conflict open without a reliable range. Repair the pair or use
+`origin resolve <path>` after reviewing the file.
+
+- A block stays unresolved while both recorded boundary lines survive,
+  even if you move it, edit the text inside or change line endings. When
+  you pull or converge, the diff treats each block as a unit. Overlapping
+  blocks form a single unit. Adjacent blocks stay separate. When several
+  heads disagree, blocks can nest.
+- Removing a conflicted file resolves its path. Editing the entry also
+  resolves a whole-file conflict. A merge can pick up a resolution of
+  a shared conflict. An edit from a peer who never saw the conflict
+  leaves it open. If that peer removed the file or replaced it with
+  a directory or symlink, resolve the whole path. If a whole-file
+  conflict affects the same version
+  as an unresolved block, inspect the whole file. Origin no longer
+  reports individual ranges.
+- When you accept a file as it stands with `origin resolve`, another
+  workspace or stacked change can pick up that resolution through
+  `pull` or `converge`. Converging heads can share resolutions when they
+  still have the same base as their common ancestor. A block that matches
+  the accepted version byte for byte stays resolved, even if you edited
+  it before accepting it. A different local edit inside the block still
+  needs a decision.
 - Every operation that makes a revision carries unresolved paths forward in
   its own `core.conflict`: recording a draft, `describe`, `new`, `converge`,
   `pull`, `undo` and `workspace new`.
 - The statement is written before the revision, so nothing can find the
   revision without its conflicts, even after a crash.
 - The landing queue refuses a revision with unresolved paths.
-- Markers are only an editing aid. Origin never scans files for them.
-- A merge writes both versions of a text file between markers naming the
-  sides, for example:
+- Marker-like text alone never creates a conflict. Origin tracks only
+  blocks listed in a conflict statement.
+- A working copy shows both sides of an overlap between labeled markers.
 
   ```text
-  <<<<<<< 3f1c9a2e07b4
+  <<<<<<< 3f1c9a2e07b4 [origin:<id>]
   our version
   =======
   their version
-  >>>>>>> 8d02e5b1c4f9
+  >>>>>>> 8d02e5b1c4f9 [origin:<id>]
   ```
 
-  For a binary file, or a path that is a directory on either side, it keeps
-  one side instead. Both people and workers issue `core.conflict` on their own
-  revisions. A path stays unresolved while the revision has that entry.
-- A landing that conflicts makes no revision. The queue issues a
-  `core.blocked` statement instead, whose payload lists the conflicts the same
-  way. It blocks only that landing, and each retry merges again.
+  Two different additions at one path and a deletion against an edit
+  conflict as whole files. The working copy marks both text versions,
+  treating a deletion as empty. For binary files (a NUL in any input),
+  symbolic links, incompatible types, missing objects and withheld paths,
+  the merge keeps the local side and reports the path. A conflict between
+  recursive bases stays unknown until both tips agree. When the tips
+  disagree and both are text, the working copy marks both versions.
+
+  People and workers issue `core.conflict` on their own revisions. The
+  queue issues `core.blocked` for a blocked landing, leaving the revision
+  and target unchanged. Each retry merges again.
 
 ### Behind
 
@@ -220,9 +297,9 @@ is rebased onto the tip.
 
 Other workspaces don't move: they are behind their change until `origin pull`
 moves them the same way, merging the edits made since. Where those edits
-conflict, the files hold both versions between conflict markers, and a
-`core.conflict` statement lists them. The working copy can't land until those
-files change or `origin resolve` accepts them (see [Conflicts](#conflicts)).
+conflict, a `core.conflict` statement lists the affected paths and any
+overlapping lines. Resolve each conflict before landing the working copy
+(see [Conflicts](#conflicts)).
 
 A change can move on without the working copy. Its head may land from
 another workspace, or the queue may rebase it. The working copy is then
@@ -344,7 +421,7 @@ A change that waits keeps the whole stack waiting, so a retry lands the rest
 once that change can land. Landing another target works the same way, with
 the source's tip merged from the newest acceptances both targets' histories
 share, and the requirements applying to the merged snapshot.
-- The statement a conflict issues lists the paths both sides changed. The
+- A conflict statement lists the paths that could not be merged. The
   change waits until a new revision of it merges.
 - The submitter must have write access to every path the landing changes on
   the target, whatever it lands, so landing a revision made on an old
@@ -650,8 +727,8 @@ and stops at the first one that waits.
    changes (by their creator), and revisions with unresolved conflicts. If a
    change waits, the queue keeps the whole stack waiting, so a retry lands the
    rest once that change can land.
-2. **Rebase** the revision onto the target's tip with a three-way merge at
-   path level, recursing into directories. A revision already based on the
+2. **Rebase** the revision onto the target's tip with a [three-way merge](#conflicts)
+   of their trees and text files. A revision already based on the
    tip lands as it is. Any other becomes a new revision of the same change,
    authored by the queue's node, written only if the change's head hasn't
    moved meanwhile.
@@ -699,8 +776,8 @@ Details of a landing:
 - A revision made on the tip lands as it is; the queue's node rebases any other
   into a new revision of its change, on the tip. If the merge would leave the
   target unchanged, nothing lands.
-- If both sides changed a path, a `core.blocked` statement about the revision
-  lists the paths, and the change waits until a new revision of it merges.
+- If overlaps remain, a `core.blocked` statement about the revision
+  lists the unresolved paths, and the change waits until a new revision of it merges.
 - The submitter must have write access to every path the landing changes on the
   target, whatever it lands, so landing a revision made on an old acceptance, or
   another target, never reverts or deletes what they may not change. On
@@ -1012,6 +1089,10 @@ Reading:
 - Unreadable files keep their place in trees, but their content is never
   sent. A clone records the user's rights and leaves withheld paths out of the
   working copy.
+- A statement and its attachment are visible with its subject. For a
+  revision that also changes a readable path, this includes conflict paths,
+  object ids and line ranges on withheld paths. The landing API omits
+  ranges for those paths from its summaries. The file contents stay withheld.
 
 Writing:
 - Writes are attributed: a revision's author and a statement's issuer must be
@@ -1064,7 +1145,8 @@ the queue):
   effect. A successor must have exactly each predecessor's effect, and if it
   sits on another change, its predecessors must sit on that same change. It
   must also list, in its `core.conflict`, exactly its predecessors' unresolved
-  conflicts at those paths; a root lists those of the revision it is on. Only
+  conflicts at those paths, including their recorded hunks. A root lists
+  those of the revision it is on. Only
   a `core.conflict` may supersede a `core.conflict`, and once a revision's
   listing is stored, it may not change at those paths. So a successor never
   reverts, replaces or resolves someone else's edits, or adds a conflict,
@@ -1927,7 +2009,6 @@ The **swarm scenario** is a skill run from T3 Code:
 - A `Watch` trait (inotify, FSEvents) instead of polling, if polling ever
   shows up in profiles.
 - Webhooks, as a plugin.
-- Line-level and structure-aware merging. Merges are path-level today.
 - Batching several changes per acceptance, and speculative merge trains.
 - Set reconciliation (Negentropy-style) for sync.
 - Remotes on plain storage, such as S3 with conditional writes.

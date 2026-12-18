@@ -55,14 +55,66 @@ pub struct Pending {
     pub expires: Option<u64>,
 }
 
+/// A span of lines in a merge input or the marked working copy.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
+pub struct LineRange {
+    /// The first line, numbered from one.
+    pub start: usize,
+    /// How many lines. Zero denotes the gap before `start`.
+    pub count: usize,
+}
+
+impl From<std::ops::Range<usize>> for LineRange {
+    fn from(lines: std::ops::Range<usize>) -> Self {
+        Self {
+            start: lines.start + 1,
+            count: lines.len(),
+        }
+    }
+}
+
+impl fmt::Display for LineRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.count {
+            0 => write!(f, "before line {}", self.start),
+            1 => write!(f, "line {}", self.start),
+            n => write!(
+                f,
+                "lines {}-{}",
+                self.start,
+                self.start.saturating_add(n - 1)
+            ),
+        }
+    }
+}
+
+/// One overlap that a three-way text merge could not resolve.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
+pub struct ConflictHunk {
+    /// Identifies this overlap across edits.
+    pub id: crate::Digest,
+    /// Lines in the common ancestor.
+    pub base: LineRange,
+    /// Lines on the first side. For a landing, the proposed change or source target.
+    pub ours: LineRange,
+    /// Lines on the second side. For a landing, the destination target.
+    pub theirs: LineRange,
+    /// The marked block in a working copy, including both marker lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marked: Option<LineRange>,
+}
+
 /// Why a landing waits.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Blocked {
     /// The subject lacks these statements, which the target requires.
     Evidence(Vec<Requirement>),
-    /// Both sides changed these paths. The `core.blocked` statement lists
-    /// them too.
+    /// The merge left these paths unresolved.
     Conflict {
         /// The statement.
         statement: StatementId,

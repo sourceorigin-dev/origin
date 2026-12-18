@@ -3955,14 +3955,14 @@
           },
           {
             "type": "object",
-            "description": "Both sides changed these paths. The `core.blocked` statement lists\nthem too.",
+            "description": "The merge left these paths unresolved.",
             "required": [
               "conflict"
             ],
             "properties": {
               "conflict": {
                 "type": "object",
-                "description": "Both sides changed these paths. The `core.blocked` statement lists\nthem too.",
+                "description": "The merge left these paths unresolved.",
                 "required": [
                   "statement",
                   "paths"

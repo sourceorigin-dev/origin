@@ -9,7 +9,7 @@
 //! where its writer may not write, and hold only content the caller supplies
 //! ([`Store::unsupplied`]). `docs/design.md` has the rules.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::iter;
 
 use origin_os::Platform;
@@ -475,21 +475,14 @@ impl<'a, P: Platform> Writer<'a, P> {
         self.keeps(&carried, listed)
     }
 
-    /// Checks that `listed` has a conflict at exactly the paths where `kept`
-    /// has one, among the paths the caller may not write. Only a writer of a
-    /// path may resolve its conflict or add one.
+    /// Checks that `listed` preserves every conflict and its hunks at paths
+    /// the caller cannot write and adds none there.
     fn keeps(&self, kept: &Conflicts, listed: &Conflicts) -> Result<(), PutError> {
-        let unwritable = |conflicts: &Conflicts| -> BTreeSet<RepoPath> {
-            let paths = conflicts.paths().into_iter();
-            paths
-                .filter(|path| !self.rights.paths.writes(path))
-                .collect()
-        };
-        let (carried, listed) = (unwritable(kept), unwritable(listed));
-        if let Some(path) = carried.difference(&listed).next() {
+        let unwritable = |path: &&RepoPath| !self.rights.paths.writes(path);
+        if let Some(path) = kept.difference(listed).find(unwritable) {
             return Err(Forbidden::Resolve(path.clone()).into());
         }
-        if let Some(path) = listed.difference(&carried).next() {
+        if let Some(path) = listed.difference(kept).find(unwritable) {
             return Err(Forbidden::Conflict(path.clone()).into());
         }
         Ok(())

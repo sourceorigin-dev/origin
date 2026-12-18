@@ -1927,6 +1927,7 @@ mod tests {
         }
         .encode();
         let conflicts = crate::conflict::Conflicts::new(vec![crate::conflict::Conflicted {
+            hunks: Vec::new(),
             path: RepoPath::new("a").expect("`RepoPath::new()` succeeds"),
             written: None,
         }]);

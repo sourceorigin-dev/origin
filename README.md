@@ -69,7 +69,7 @@ origin ci exec lint --inputs src -- cargo clippy  # run a command as the check c
 origin ci worker --remote <url>     # run the checks a server's landings wait for
 ```
 
-Landing rebases a change onto the target's tip, file by file, checks the
+Landing rebases a change onto the target's tip, checks the
 statements `policy.toml` requires (promoting results whose inputs didn't
 change), and appends an acceptance signed by your node, which must be the
 target's authority. A landing that conflicts or lacks evidence waits: issue
@@ -260,13 +260,13 @@ waits is retried for its submitter when its evidence arrives, until their
 token expires: then `origin land --status` says so, and it waits for
 someone to land it again.
 
-`converge` merges the files of a change's heads. A text file two heads
-changed holds both versions between conflict markers (`<<<<<<<`, `=======`,
-`>>>>>>>`), and a binary one keeps one side. A `core.conflict` statement
-records which files conflict and what the merge wrote there, and the change
-doesn't land while they're unchanged: edit them, or accept a file as it is
-with `origin resolve <path>`. `status` lists those left, and every new
-revision, `describe` included, keeps them.
+`land`, `pull` and `converge` combine independent edits to the same text
+file. For overlapping edits, run `origin
+pull` in its working copy. Review each block between `<<<<<<<`, `=======`
+and `>>>>>>>`, replace it with the lines you want, then run `origin land`.
+`origin status` shows where the remaining blocks start. A binary conflict
+keeps one side. To accept a file exactly as it is, including any markers,
+run `origin resolve <path>`. See [Conflicts](docs/design.md#conflicts).
 
 ## Building from a target
 
