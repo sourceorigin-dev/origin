@@ -326,6 +326,24 @@ fn outcome(lines: &Receiver<String>) -> String {
 }
 
 #[test]
+fn workers_check_the_inherited_remote_but_allow_an_explicit_one() {
+    let user = User::new("ada");
+    let clone = Repo::clone(&user, &Server::start().url(), &[]);
+    let replacement = Server::start();
+    clone.ok(&["remote", &replacement.url()]);
+    let (mut child, _lines) = worker(&replacement, &user);
+    let inherited = clone.fails(&["ci", "worker"]);
+    let explicit = clone.fails(&["ci", "worker", "--remote", &replacement.url()]);
+    child.kill().expect("the worker stops");
+    child.wait().expect("the worker is reaped");
+    assert!(
+        inherited.contains("repository identity mismatch"),
+        "{inherited}"
+    );
+    assert!(explicit.contains("another worker answers"), "{explicit}");
+}
+
+#[test]
 fn workers_run_requested_checks_and_landings_continue() {
     let dir = tempfile::tempdir().expect("the directory is created");
     let log = dir.path().join("log");

@@ -8,12 +8,14 @@ use origin_ci::checks::Check;
 use origin_ci::runner::{Outcome, Runner};
 use origin_ci::state::State;
 use origin_ci::worker::Worker;
+use origin_platform::Native;
 use origin_shared::api::At;
-use origin_shared::{ChangeId, RecordId, RepoPath, RevisionId};
+use origin_shared::{AcceptanceId, ChangeId, RecordId, RepoPath, RevisionId};
 use origin_src::config::UserConfig;
 use origin_src::output;
 use origin_src::plugin::Context;
 use origin_src::remote::{Remote, RemoteUrl};
+use origin_src::store::Store;
 
 /// Run the checks of `checks.toml`, or a command as a check, and issue
 /// their results.
@@ -117,12 +119,22 @@ impl Cli {
                 Ok(Self::report(&[runner.exec(subject, &check)?]))
             }
             Command::Worker { remote } => {
-                let url = match (remote, context.and_then(|context| context.remote)) {
-                    (Some(url), _) => RemoteUrl::parse(&url)?,
-                    (None, Some(url)) => url,
-                    (None, None) => bail!("give the worker a --remote"),
+                let (url, expected) = match (remote, context) {
+                    (Some(url), _) => (RemoteUrl::parse(&url)?, None),
+                    (
+                        None,
+                        Some(Context {
+                            remote: Some(url),
+                            repository,
+                            ..
+                        }),
+                    ) => (
+                        url,
+                        Some(Store::new(repository, Native::default()).repository_id()?),
+                    ),
+                    _ => bail!("give the worker a --remote"),
                 };
-                let runner = Self::runner(&url, &config)?;
+                let runner = Self::runner(&url, &config, expected)?;
                 let mut worker = Worker::new(runner, &State::open(&url)?)?;
                 println!("Answering the check requests of {url}");
                 worker.run()?;
@@ -143,7 +155,7 @@ impl Cli {
             bail!("run `origin ci {command}` in a working copy");
         };
         let url = RemoteUrl::Path(context.repository.clone());
-        let runner = Self::runner(&url, config)?;
+        let runner = Self::runner(&url, config, None)?;
         let subject = Self::subject(&runner, context, rev)?;
         Ok((runner, subject))
     }
@@ -168,9 +180,25 @@ impl Cli {
         }
     }
 
-    /// Creates a runner for the repository at `url`, as the user.
-    fn runner(url: &RemoteUrl, config: &UserConfig) -> Result<Runner> {
+    /// Creates a runner at `url` for the configured user. Checks a local
+    /// repository against `expected` when supplied. Pins HTTP requests to
+    /// `expected` or the repository ID reported on first contact.
+    /// Fails if the remote or CI state cannot be opened, the user lookup
+    /// fails, or the repository ID cannot be read or does not match.
+    fn runner(
+        url: &RemoteUrl,
+        config: &UserConfig,
+        expected: Option<AcceptanceId>,
+    ) -> Result<Runner> {
         let remote = Remote::open_for(url, config).with_context(|| format!("cannot open {url}"))?;
+        let remote = match expected {
+            Some(id) => remote.pinned(id)?,
+            None if matches!(url, RemoteUrl::Http { .. }) => {
+                let id = remote.identity()?;
+                remote.pinned(id)?
+            }
+            None => remote,
+        };
         Ok(Runner::new(remote, config.user(), State::open(url)?)?)
     }
 

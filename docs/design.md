@@ -515,6 +515,40 @@ Common workflows:
   `origin land <change> --onto release/v3` rebases it into a new revision of
   the same change, so its history shows every target it reached.
 
+### Repository identity
+
+`origin init` and `origin repo create` generate a random 32-byte
+`repository_seed` in the first `policy.toml`. Even two repositories with
+the same rules, administrator and signing key start with different signed
+policy acceptances. The ID of that first acceptance identifies the repository.
+Later policy edits, including edits to the seed, cannot change it.
+
+A rename, replica or restore keeps the same history and identity. To fork
+under independent authority, create a new repository and import the desired
+files. It starts a new history and gets its own identity. Copying an entire
+store makes another instance of the same repository.
+
+A clone trusts the first connection and saves the ID in `.origin/identity`
+beside `.origin/remote`. When the first policy acceptance is present,
+Origin checks its signature and compares its ID with the saved one.
+A shallow clone whose log begins later relies on the saved ID. This
+keeps older policy history out of a tip-only clone.
+
+`origin remote <url>` changes the address and keeps that ID. Local
+connections check the open store. Over HTTP, a clone reads the ID once
+from `GET /api/v1/repos/<name>/identity`. The SDK appends `@<id>` to the
+repository component of each subsequent API request, including after
+reconnecting. The remote URL you supply stays the same. For example,
+the SDK requests `/api/v1/repos/team/demo@<id>/targets` for `team/demo`.
+The server returns 409 before running the operation if the name now
+points elsewhere. Older servers reject `@` in names. SDK callers can
+use `Repo::identity` and `Repo::pinned` for the same check.
+
+Stores created before random seeds can share an identity if their first
+signed policies were identical. A shallow clone without a saved identity
+cannot reconnect safely. Keep any local work and clone again in a separate
+directory from a trusted source.
+
 ## Hosting repositories
 
 Use `origin-server` to serve the same HTTP API as `origin serve`.
@@ -537,13 +571,19 @@ form falls back to the other.
 
 For a changing catalog, resolve the name on each request. Both catalog
 methods receive the caller so hosts can limit which stores they open.
-Return the stable catalog ID, current state and an `Arc<OriginService>`.
-Reuse open handles by stable ID across renames. Keep blocking store opens
-off the async executor. Check that the repository is active before retrying
-queued work. Stop serving a store before replacing its directory and open
-a new service afterwards.
+Record `OriginService::repository_id()` when provisioning a store. Pass
+that expected identity, the host's stable catalog ID, the current state
+and an `Arc<OriginService>` to `Repository::new`. It rejects a different
+store. The service caches the verified ID for its lifetime. Reuse open
+handles by catalog ID across renames. Keep blocking store opens and first
+verification off the async executor. Check identity and active state
+before retrying queued work. Stop serving a store before replacing its
+directory and open a new service afterwards.
 
-Keep a worker's address bound to one repository for the worker's lifetime.
+Inside a clone, `origin ci worker` checks the clone's identity when it
+uses the saved remote. An explicit `--remote` selects an independent
+repository. The worker remembers that server's initial repository ID for
+the life of the process. It retries outages and stops on a mismatch.
 Before reassigning a name, stop its workers, drain outstanding requests
 and retire the old credentials. Start fresh workers for the new repository.
 

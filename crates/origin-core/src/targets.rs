@@ -18,6 +18,7 @@ use origin_shared::{
 };
 
 use crate::oplog::Effect;
+use crate::policy::{Policy, Unverified};
 use crate::store::{Store, StoreError};
 
 /// Describes a target's head for error messages, or `nothing` if it has
@@ -175,6 +176,51 @@ impl TargetFiles {
 }
 
 impl<P: Platform> Store<P> {
+    /// The clone's durable copy of the first signed policy acceptance ID.
+    pub const IDENTITY: &str = "identity";
+
+    /// Returns the repository identity. Verifies the first policy acceptance
+    /// when present. A shallow clone keeps the ID learned at clone time.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the identity is missing, malformed or inconsistent.
+    pub fn repository_id(&self) -> Result<AcceptanceId, Unverified> {
+        let path = self.root().join(Self::IDENTITY);
+        let saved = TargetFiles::read(&path)?
+            .map(|bytes| {
+                let text = str::from_utf8(&bytes).map_err(|error| {
+                    StoreError::io(&path, io::Error::new(io::ErrorKind::InvalidData, error))
+                })?;
+                text.trim_end()
+                    .parse()
+                    .map_err(|source| StoreError::MalformedId { path, source })
+            })
+            .transpose()?;
+        let target = TargetName::POLICY;
+        let Some(id) = self.acceptance_at(target.id(), 0)? else {
+            if self
+                .held(target.id())?
+                .is_some_and(|held| *held.start() > 0)
+            {
+                return saved.ok_or(Unverified::MissingIdentity);
+            }
+            return Err(Unverified::NoPolicy);
+        };
+        if let Some(expected) = saved {
+            Unverified::check_identity(expected, id)?;
+        }
+        let acceptance = self.get(id)?;
+        let body = acceptance.body();
+        if body.target != target.id() || body.seq != 0 || body.prev.is_some() {
+            return Err(Unverified::Id(id));
+        }
+        Policy::governing(id, body)?;
+        let policy = Policy::of_snapshot(self, body.state)?.ok_or(Unverified::NoPolicy)?;
+        policy.verify(&target, &acceptance)?;
+        Ok(id)
+    }
+
     fn target_files(&self, id: TargetId) -> TargetFiles {
         TargetFiles {
             dir: self.targets_dir().join(id.to_hex()),

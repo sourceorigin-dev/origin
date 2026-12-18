@@ -360,6 +360,8 @@ impl Policy {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PolicyFile {
+    #[serde(rename = "repository_seed")]
+    _repository_seed: Option<origin_shared::Digest>,
     #[serde(default)]
     nodes: BTreeMap<String, String>,
     #[serde(default)]
@@ -737,6 +739,17 @@ pub enum PolicyError {
 /// Why an acceptance doesn't verify.
 #[derive(Debug, thiserror::Error)]
 pub enum Unverified {
+    /// The shallow store lacks both the first policy acceptance and a saved ID.
+    #[error("missing repository identity in a shallow store: clone again from a trusted source")]
+    MissingIdentity,
+    /// The expected repository and the store or remote disagree.
+    #[error("repository identity mismatch: expected {expected}, found {actual}")]
+    Identity {
+        /// The identity recorded by the caller.
+        expected: AcceptanceId,
+        /// The identity reported by the store.
+        actual: AcceptanceId,
+    },
     /// The repository could not supply the acceptance.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -764,6 +777,20 @@ pub enum Unverified {
     /// The authority didn't sign it.
     #[error("its authority didn't sign it")]
     Signature(#[source] BadSignature),
+}
+
+impl Unverified {
+    /// Checks a store or remote against its expected repository ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns both IDs if they differ.
+    pub fn check_identity(expected: AcceptanceId, actual: AcceptanceId) -> Result<(), Self> {
+        if actual != expected {
+            return Err(Self::Identity { expected, actual });
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

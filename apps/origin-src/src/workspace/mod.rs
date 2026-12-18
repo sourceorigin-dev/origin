@@ -10,6 +10,7 @@
 //!   moving                     the move in progress, if a checkout is
 //!   lock                       held by the command working in the working copy
 //!   remote, access             the remote, and what it lets the user do
+//!   identity                   the repository ID saved when cloning
 //! ```
 //!
 //! A repository can have several working copies, called workspaces, that share

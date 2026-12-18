@@ -91,9 +91,15 @@ impl<'a, P: Platform> Queue<'a, P> {
     ///
     /// Fails if the policy is invalid or does not make this node the authority
     /// of both targets, if either target exists, or if the records cannot be
-    /// written.
+    /// written. The initial policy must leave `repository_seed` to the node.
     pub fn init(&self, policy: &str) -> Result<AcceptanceId, LandError> {
-        let (file, tree) = Policy::snapshot(policy);
+        let mut seed = [0; Digest::LEN];
+        getrandom::fill(&mut seed).map_err(StoreError::Random)?;
+        let policy = format!(
+            "repository_seed = \"{}\"\n{policy}",
+            Digest::from_bytes(seed)
+        );
+        let (file, tree) = Policy::snapshot(&policy);
         let empty = Tree::default().encode();
         self.store.write_all(&[file, tree.clone(), empty.clone()])?;
         let policy = Self::check_policy(self.store, tree.id().into())?;

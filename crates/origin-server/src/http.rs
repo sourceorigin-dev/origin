@@ -13,7 +13,6 @@ use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Request, St
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use origin_shared::ChangeId;
 use origin_shared::Head;
 use origin_shared::access::{InvalidToken, Level, PathAccess, Rights};
 use origin_shared::api::{
@@ -25,8 +24,10 @@ use origin_shared::api::{
 use origin_shared::event::Page;
 use origin_shared::landing::Pending;
 use origin_shared::pack::{Pack, PackError, Part};
+use origin_shared::{AcceptanceId, ChangeId};
 use serde::{Deserialize, Serialize};
 use utoipa::openapi::path::Parameter;
+use utoipa::openapi::{Content, Ref};
 use utoipa::{OpenApi, PartialSchema};
 use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouter};
 use utoipa_axum::routes;
@@ -34,6 +35,7 @@ use utoipa_axum::routes;
 use crate::HostError;
 use crate::auth::AuthError;
 use crate::server::{RepoState, Repositories, Repository};
+use origin_core::policy::Unverified;
 use origin_core::service::{Caller, ServiceError};
 
 #[derive(OpenApi)]
@@ -41,7 +43,8 @@ use origin_core::service::{Caller, ServiceError};
     title = "origin API",
     version = "v1",
     description = "The repositories an origin server hosts: their records, targets, landing \
-                   queues and events.",
+                   queues and events. Append @<first policy acceptance ID> to the repo path parameter \
+                   to require that identity. A mismatch returns 409 before the operation runs.",
     license(name = "Apache-2.0")
 ))]
 struct ApiDoc;
@@ -64,6 +67,35 @@ impl Api {
         mut routes: UtoipaMethodRouter<Arc<Repositories>>,
     ) -> UtoipaMethodRouter<Arc<Repositories>> {
         let paths = &mut routes.1.paths;
+        for item in paths.values_mut() {
+            for op in [&mut item.get, &mut item.put, &mut item.post]
+                .into_iter()
+                .flatten()
+            {
+                for (status, reason) in [
+                    ("400", "Invalid repository identity"),
+                    ("409", "Repository identity mismatch"),
+                ] {
+                    op.responses
+                        .responses
+                        .entry(status.into())
+                        .and_modify(|response| {
+                            if let utoipa::openapi::RefOr::T(response) = response {
+                                response.description.push_str(". ");
+                                response.description.push_str(reason);
+                            }
+                        })
+                        .or_insert_with(|| {
+                            let mut error = utoipa::openapi::Response::new(reason);
+                            error.content.insert(
+                                "application/json".into(),
+                                Content::new(Some(Ref::from_schema_name("ApiError"))).into(),
+                            );
+                            error.into()
+                        });
+                }
+            }
+        }
         for (path, mut item) in paths.clone() {
             for op in [&mut item.get, &mut item.put, &mut item.post]
                 .into_iter()
@@ -88,6 +120,7 @@ impl Api {
             .routes(routes!(list_repos))
             .routes(routes!(openapi_document));
         for routes in [
+            routes!(identity),
             routes!(fetch_records),
             routes!(fetch_snapshot),
             routes!(put_records),
@@ -222,6 +255,7 @@ impl Repository {
 struct RepoRequest {
     repositories: Arc<Repositories>,
     repo: RepoName,
+    expected: Option<AcceptanceId>,
     caller: Caller,
 }
 
@@ -240,10 +274,23 @@ impl FromRequestParts<Arc<Repositories>> for RepoRequest {
 
         let Path(Address { namespace, repo }) =
             Path::from_request_parts(parts, repositories).await?;
-        let repo = RepoName::from_parts(namespace.as_deref(), &repo)
+        let (name, expected) = match repo.split_once('@') {
+            Some((name, id)) => (
+                name,
+                Some(id.parse().map_err(|error| {
+                    HttpError::Rejected(
+                        StatusCode::BAD_REQUEST,
+                        format!("invalid repository identity: {error}"),
+                    )
+                })?),
+            ),
+            None => (repo.as_str(), None),
+        };
+        let repo = RepoName::from_parts(namespace.as_deref(), name)
             .map_err(|error| HttpError::Rejected(StatusCode::BAD_REQUEST, error.to_string()))?;
         let Authenticated(caller) = Authenticated::from_request_parts(parts, repositories).await?;
         Ok(Self {
+            expected,
             repositories: Arc::clone(repositories),
             repo,
             caller,
@@ -260,6 +307,7 @@ impl RepoRequest {
         call: impl FnOnce(&Repository, &Caller) -> Result<T, E> + Send + 'static,
     ) -> Result<T, HttpError> {
         let Self {
+            expected,
             repositories,
             repo,
             caller,
@@ -275,6 +323,10 @@ impl RepoRequest {
         tokio::task::spawn_blocking(move || {
             if !entry.visible(&caller).map_err(HttpError::Unavailable)? {
                 return Err(ServiceError::UnknownRepository(repo).into());
+            }
+            if let Some(expected) = expected {
+                Unverified::check_identity(expected, entry.identity)
+                    .map_err(HttpError::Identity)?;
             }
             if !matches!(access, Access::Read) && entry.state == RepoState::ReadOnly {
                 return Err(HttpError::Forbidden("repository is read-only"));
@@ -307,6 +359,8 @@ pub enum HttpError {
     /// axum rejected the request's path, query or body, with this status. It is the
     /// client's error, unless a route doesn't match its handler.
     Rejected(StatusCode, String),
+    /// The requested repository ID differs from the ID returned by the host.
+    Identity(Unverified),
     /// The host has disabled the operation.
     Forbidden(&'static str),
     /// A hosting service is unavailable.
@@ -330,6 +384,7 @@ impl IntoResponse for HttpError {
             }
             Self::Service(error) => (error.code(), error.to_string()),
             Self::Pack(error) => (ErrorCode::BadRequest, format!("invalid pack: {error}")),
+            Self::Identity(error) => (ErrorCode::Conflict, error.to_string()),
             Self::Forbidden(message) => (ErrorCode::Forbidden, message.to_owned()),
             Self::Unavailable(error) => {
                 tracing::error!(error = %origin_core::ErrorChain(&error), "host unavailable");
@@ -644,6 +699,25 @@ async fn revisions(
     })
     .await
     .map(Json)
+}
+
+/// Returns the ID of the first signed policy acceptance, even for a shallow store.
+#[utoipa::path(
+    get,
+    path = "/api/v1/repos/{repo}/identity",
+    operation_id = "identity",
+    params(("repo" = String, Path, description = "The repository")),
+    responses(
+        (status = 200, description = "The repository identity", body = AcceptanceId),
+        (status = 401, description = "The token is invalid or expired", body = ApiError),
+        (status = 404, description = "The repository does not exist", body = ApiError),
+        (status = 503, description = "The host is temporarily unavailable", body = ApiError)
+    )
+)]
+async fn identity(repo: RepoRequest) -> Result<Json<AcceptanceId>, HttpError> {
+    repo.call(Access::Read, |entry, _| Ok::<_, HttpError>(entry.identity))
+        .await
+        .map(Json)
 }
 
 /// Lists the targets, with their tips, authorities and requirements.

@@ -12,7 +12,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use std::{iter, mem};
 
@@ -40,7 +40,7 @@ use crate::events::{EventSink, Events, Wakeup};
 use crate::index::Index;
 pub use crate::permissions::Caller;
 use crate::permissions::{Batch, Forbidden, PutError, Reader, Writer};
-use crate::policy::{Policy, PolicyError};
+use crate::policy::{Policy, PolicyError, Unverified};
 use crate::queue::{LandError, Queue, Waiting};
 use crate::store::{Store, StoreError};
 use crate::tree::Snapshots;
@@ -101,6 +101,7 @@ pub struct OriginService {
     /// The policy in force, and the acceptance of `policy` that holds it, once
     /// read.
     policy: Mutex<Option<(AcceptanceId, Arc<Policy>)>>,
+    identity: OnceLock<AcceptanceId>,
     wakeup: Wakeup,
     /// The most bytes a fetch's answer holds: [`Pack::LIMIT`], except in tests.
     pack_limit: usize,
@@ -130,6 +131,7 @@ impl OriginService {
             node,
             indexes: Indexes::default(),
             policy: Mutex::default(),
+            identity: OnceLock::new(),
             wakeup: Wakeup::default(),
             pack_limit: Pack::LIMIT,
         }
@@ -162,8 +164,8 @@ impl OriginService {
 
     /// Creates a repository without a working copy, as a server hosts them, in
     /// `root`, which must not exist or must be empty. The repository gets its store
-    /// and two targets: `policy`, holding `policy` as its `policy.toml`, and
-    /// `main`.
+    /// and two targets, `policy` and `main`. Supply the initial `policy.toml`
+    /// without `repository_seed`. The node generates a fresh seed.
     ///
     /// # Errors
     ///
@@ -192,6 +194,19 @@ impl OriginService {
             return Err(ServiceError::NotARepository(store.root().to_owned()));
         }
         Ok(Self::new(store, node))
+    }
+
+    /// Returns the signed first policy acceptance ID, cached for this open store.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the store cannot establish its identity.
+    pub fn repository_id(&self) -> Result<AcceptanceId, Unverified> {
+        if let Some(id) = self.identity.get() {
+            return Ok(*id);
+        }
+        let id = self.store.repository_id()?;
+        Ok(*self.identity.get_or_init(|| id))
     }
 
     /// The repository's storage.

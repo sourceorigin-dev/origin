@@ -23,7 +23,7 @@ use super::{Workspace, WorkspaceError};
 use crate::config::UserConfig;
 use crate::index::Index;
 use crate::oplog::{Actor, Why};
-use crate::remote::{Remote, RemoteUrl};
+use crate::remote::{Remote, RemoteError, RemoteUrl};
 use crate::store::Store;
 use crate::sync::{Advanced, Cursor, Fetch, Pushed, Sync};
 
@@ -115,6 +115,8 @@ impl Workspace {
         let meta = root.join(Self::META_DIR);
         let store = Store::new(meta, Native::default()).with_actor(actor.in_workspace(&root));
         store.init()?;
+        let identity = remote.identity()?;
+        let remote = remote.pinned(identity)?;
         let rights = remote.whoami()?;
         Self::save_access(&store, &url.to_string(), &config, &rights, true)?;
         let store = store.with_withheld(rights.paths);
@@ -142,6 +144,11 @@ impl Workspace {
         let id: RevisionId = encoded.id().into();
         let mut workspace = Self::at(root, store, config, id);
         workspace.write(&[vec![empty_tree.clone(), empty_description], vec![encoded]])?;
+        workspace.write_durably(
+            workspace.store.root().join(Store::<Native>::IDENTITY),
+            format!("{identity}\n").as_bytes(),
+        )?;
+        workspace.store.repository_id().map_err(RemoteError::from)?;
         workspace.write_durably(
             workspace.store.root().join(Self::REMOTE),
             format!("{url}\n").as_bytes(),
@@ -226,7 +233,10 @@ impl Workspace {
             return Ok(remote.as_ref());
         }
         let remote = match Self::remote_url(&self.store)? {
-            Some(url) => Some(Self::open_remote(&url, &self.config)?),
+            Some(url) => {
+                let id = self.store.repository_id().map_err(RemoteError::from)?;
+                Some(Self::open_remote(&url, &self.config)?.pinned(id)?)
+            }
             None => None,
         };
         Ok(self.remote.get_or_init(|| remote).as_ref())

@@ -98,7 +98,9 @@ impl Server {
         for (name, policy) in [("demo", open), ("team/demo", strict)] {
             let service = OriginService::create(dir.path().join(name), node.clone(), &policy)
                 .expect("`OriginService::create()` succeeds");
-            catalog.insert(name.parse().expect("`parse()` succeeds"), service);
+            catalog
+                .insert(name.parse().expect("`parse()` succeeds"), service)
+                .expect("the repository has an identity");
         }
 
         let base = Self::serve(Repositories::new(catalog, credentials)).await;
@@ -341,14 +343,12 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
         None,
     );
     let (wake, reader) = watch::channel(());
-    let service = OriginService::create(dir.path().join("store"), node, &policy)
+    let service = OriginService::create(dir.path().join("store"), node.clone(), &policy)
         .expect("the repository is created")
         .with_event_sink(Wake(wake));
-    let mut entry = Repository {
-        id: "42".into(),
-        state: RepoState::Active,
-        service: Arc::new(service),
-    };
+    let identity = service.repository_id().expect("the store has an identity");
+    let mut entry = Repository::new("42", identity, RepoState::Active, Arc::new(service))
+        .expect("the catalog matches the store");
     let original = RepoName::new("one/demo").expect("the name parses");
     let (catalog, live) = watch::channel(Some((original.clone(), entry.clone())));
     let base = Server::serve(Repositories::new(LiveCatalog(live), credentials)).await;
@@ -368,7 +368,9 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
     let rights = old.whoami().await.expect("the host identifies the caller");
     assert!(!rights.paths.writes(&RepoPath::root()));
     let other = main_head(&old).await;
-    let new = client.repo(RepoName::new("two/demo").expect("the name parses"));
+    let new = client
+        .repo(RepoName::new("two/demo").expect("the name parses"))
+        .pinned(old.identity().await.expect("the first name resolves"));
     let update =
         |entry: &Repository| catalog.send_replace(Some((new.name().clone(), entry.clone())));
     entry.state = RepoState::ReadOnly;
@@ -406,6 +408,33 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
         code(new.targets().await.expect_err("suspended")),
         ErrorCode::NotFound
     );
+    let replacement = Arc::new(
+        OriginService::create(dir.path().join("replacement"), node, &policy)
+            .expect("another repository with the same node and policy"),
+    );
+    assert!(matches!(
+        Repository::new("42", identity, RepoState::Active, Arc::clone(&replacement)),
+        Err(origin_core::policy::Unverified::Identity { .. })
+    ));
+    let replacement_id = replacement.repository_id().expect("the new identity");
+    update(
+        &Repository::new("43", replacement_id, RepoState::Active, replacement)
+            .expect("the name is reassigned"),
+    );
+    assert_eq!(
+        code(
+            new.create_target(&target)
+                .await
+                .expect_err("the old client cannot write to the replacement")
+        ),
+        ErrorCode::Conflict
+    );
+    client
+        .repo(new.name().clone())
+        .pinned(replacement_id)
+        .create_target(&target)
+        .await
+        .expect("the replacement still has no release target");
     catalog.send_replace(None);
     assert_eq!(
         code(new.targets().await.expect_err("offline")),

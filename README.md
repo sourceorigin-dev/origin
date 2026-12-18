@@ -308,6 +308,14 @@ in `[repos]` and clone `http://127.0.0.1:7878/demo`. The two names are
 distinct. Each part accepts ASCII letters, digits, dots, underscores and
 hyphens and cannot start with a dot.
 
+A clone remembers which repository it came from. If it moves, run
+`origin remote <new-url>` in the clone. The next connection checks that
+the new address still serves the same repository. If the name was reused
+for another repository, clone that one into a separate directory.
+Upgrade the server and CLI together. Older servers lack the identity
+endpoint, and older clients reject the new `repository_seed` field in
+the initial policy. See [repository identity](docs/design.md#repository-identity).
+
 With a proxy prefix, the last two URL segments normally name the repository.
 Use `https://host/proxy/team/demo` for `team/demo` and
 `https://host/proxy//demo` for bare `demo` on the same server.

@@ -17,9 +17,10 @@ use origin_shared::api::{
 use origin_shared::event::Page;
 use origin_shared::landing::Pending;
 use origin_shared::pack::{Pack, Part};
-use origin_shared::{ChangeId, Head};
+use origin_shared::{AcceptanceId, ChangeId, Head};
 
 use crate::config::UserConfig;
+use crate::policy::Unverified;
 use crate::service::{Caller, Node, OriginService, ServiceError};
 use crate::workspace::Workspace;
 
@@ -111,6 +112,36 @@ calls! {
 }
 
 impl Remote {
+    /// Returns the repository ID reported by the remote.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the remote cannot supply its ID.
+    pub fn identity(&self) -> Result<AcceptanceId, RemoteError> {
+        Ok(match self {
+            Self::Http { runtime, repo } => runtime.block_on(repo.identity())?,
+            Self::Local(service) => service.repository_id()?,
+        })
+    }
+
+    /// Pins HTTP requests to `id` or checks the open local store against it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a local remote cannot verify the expected ID.
+    pub fn pinned(self, id: AcceptanceId) -> Result<Self, RemoteError> {
+        Ok(match self {
+            Self::Http { runtime, repo } => Self::Http {
+                runtime,
+                repo: repo.pinned(id),
+            },
+            Self::Local(ref service) => {
+                Unverified::check_identity(id, service.repository_id()?)?;
+                self
+            }
+        })
+    }
+
     /// Opens the remote at `url` for the user of `config`: over HTTP, with their
     /// token for its server if they have one, or in-process as their node.
     ///
@@ -236,6 +267,9 @@ impl fmt::Display for RemoteUrl {
 /// A failure to talk to a remote.
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteError {
+    /// The repository identity is missing, invalid or different.
+    #[error(transparent)]
+    Identity(#[from] Unverified),
     /// The remote path can't be made absolute.
     #[error("cannot resolve the remote path `{path}`")]
     Unresolvable {
