@@ -46,6 +46,7 @@ impl Workspace {
             let description = EncodedObject::attachment(b"");
             let base = working_copy.revision.base;
             let revision = Revision {
+                work: origin_shared::object::work::Work::Snapshot,
                 change: ChangeId::random().map_err(WorkspaceError::Random)?,
                 predecessors: Vec::new(),
                 base,

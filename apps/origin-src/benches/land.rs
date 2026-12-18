@@ -109,6 +109,7 @@ impl Repo {
         id[..8].copy_from_slice(&(n as u64).to_le_bytes());
         let change = ChangeId::from_bytes(id);
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change,
             predecessors: Vec::new(),
             base: Base::Acceptance(base),

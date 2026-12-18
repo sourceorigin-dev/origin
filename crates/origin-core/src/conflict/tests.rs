@@ -77,6 +77,7 @@ fn only_a_user_author_leaves_a_revision_unresolved() {
         .write_all(std::slice::from_ref(&tree))
         .expect("`write_all(std::slice::from_ref(&tree))` succeeds");
     let revision = |author: &str| Revision {
+        work: origin_shared::object::work::Work::Snapshot,
         change: origin_shared::ChangeId::from_bytes([1; 16]),
         predecessors: Vec::new(),
         base: origin_shared::Base::Acceptance(EncodedObject::blob(b"base").id().into()),

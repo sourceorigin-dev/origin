@@ -115,6 +115,7 @@ fn input_digest_on_target(bencher: Bencher<'_, '_>) {
     let mut top = None;
     for change in 0..3 {
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::from_bytes([change; 16]),
             predecessors: Vec::new(),
             base,
@@ -237,6 +238,7 @@ fn promotion_store() -> (tempfile::TempDir, Store, RevisionId) {
         let mut id = [0; 16];
         id[..8].copy_from_slice(&(change as u64).to_le_bytes());
         let encoded = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::from_bytes(id),
             predecessors: Vec::new(),
             base: Base::Acceptance(main.id().into()),

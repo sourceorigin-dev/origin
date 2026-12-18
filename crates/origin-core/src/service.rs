@@ -1907,6 +1907,7 @@ mod tests {
         let service = OriginService::new(repo.store.clone(), node);
         let description = EncodedObject::attachment(b"");
         let revision = origin_shared::Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change: origin_shared::ChangeId::from_bytes([1; 16]),
             predecessors: Vec::new(),
             base: origin_shared::Base::Acceptance(repo.tip(&TargetName::MAIN).acceptance),

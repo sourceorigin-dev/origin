@@ -283,6 +283,7 @@ impl Workspace {
         )?;
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Acceptance(tip.acceptance),
@@ -382,6 +383,7 @@ impl Workspace {
             &rebased.short(),
         )?;
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             predecessors: vec![rebased],
             snapshot,
             author: self.config.user(),
@@ -417,6 +419,7 @@ impl Workspace {
         let (snapshot, conflicts) =
             self.merge_edits(working_copy, base, &inherited, state, &tip_label)?;
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             predecessors: vec![working_copy.id],
             base: Base::Acceptance(tip.acceptance),
             snapshot,

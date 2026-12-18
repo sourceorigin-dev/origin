@@ -220,6 +220,7 @@ impl<'a, P: Platform> Queue<'a, P> {
         change.copy_from_slice(&digest.as_bytes()[..ChangeId::LEN]);
         let description = EncodedObject::attachment(b"");
         let merged = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::from_bytes(change),
             predecessors: Vec::new(),
             base: Base::Acceptance(onto_tip),

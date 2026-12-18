@@ -27,6 +27,7 @@ mod errors;
 mod revision;
 mod statement;
 mod tree;
+pub mod work;
 
 /// The kind of an object, stored as the first byte of its encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

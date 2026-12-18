@@ -153,6 +153,7 @@ impl WriteRepo for Repo {
         files: &[(&str, &str)],
     ) -> RevisionId {
         let encoded = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::from_bytes([change; 16]),
             predecessors: predecessors.to_vec(),
             base,

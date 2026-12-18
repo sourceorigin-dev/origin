@@ -109,6 +109,7 @@ fn decode_statement(bencher: Bencher<'_, '_>) {
 #[expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
 fn encode_revision(bencher: Bencher<'_, '_>) {
     let revision = Revision {
+        work: origin_shared::object::work::Work::Snapshot,
         change: ChangeId::from_bytes([7; 16]),
         predecessors: vec![id("old")],
         base: Base::Acceptance(id("main")),

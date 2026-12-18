@@ -89,6 +89,7 @@ impl Hosted {
         let mut change = [0; 16];
         change[..8].copy_from_slice(&n.to_le_bytes());
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::from_bytes(change),
             predecessors: Vec::new(),
             base: Base::Acceptance(tip),

@@ -214,6 +214,7 @@ fn land(service: &OriginService, target: &TargetName, snapshot: TreeId) -> Base 
 fn revision(base: Base, snapshot: TreeId) -> (EncodedObject, EncodedObject) {
     let description = EncodedObject::attachment(b"bench");
     let revision = Revision {
+        work: origin_shared::object::work::Work::Snapshot,
         change: ChangeId::random().expect("the system has randomness"),
         predecessors: Vec::new(),
         base,
@@ -381,6 +382,7 @@ static HISTORY_SETUP: LazyLock<History> = LazyLock::new(|| {
         bytes[..4].copy_from_slice(&change.to_le_bytes());
         let change = ChangeId::from_bytes(bytes);
         let revision = Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             change,
             predecessors: Vec::new(),
             base: Base::Acceptance(tip.acceptance),
