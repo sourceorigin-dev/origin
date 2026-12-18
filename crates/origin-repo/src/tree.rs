@@ -458,6 +458,19 @@ impl<P: Platform> Store<P> {
             if entries.iter().all(Option::is_some) {
                 let text = TextMerge::merge(&original, &left, &right, render, recorded, origin);
                 hunks = text.hunks;
+                if let [overlap] = hunks.as_slice()
+                    && !matches!(mode, OnConflict::Unknown)
+                    && overlap.base.count == 0
+                    && recorded.iter().all(|side| side.is_empty())
+                    && let Some(content) = origin_merge::reconcile(
+                        path.as_str(),
+                        &original,
+                        [&left, &right],
+                        overlap.base.start,
+                    )
+                {
+                    return Ok(Some(merge.blob(kind, &content)));
+                }
                 if let Some(content) = text.content {
                     let blob = merge.blob(kind, &content);
                     if recorded.iter().any(|side| !side.is_empty()) {

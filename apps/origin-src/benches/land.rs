@@ -493,3 +493,31 @@ fn rename_and_edit(bencher: Bencher<'_, '_>, count: usize) {
     assert_eq!(run().tree, expected);
     bencher.bench_local(run);
 }
+
+#[divan::bench(args = [1, 4, 12],sample_count=50)]
+fn rust_fields(bencher: Bencher<'_, '_>, count: usize) {
+    Repo::merge_fields(bencher, count, 0);
+}
+
+impl Repo {
+    fn merge_fields(bencher: Bencher<'_, '_>, count: usize, items: usize) {
+        let repo = Repo::new("[]");
+        let [base, left, right] = ["", "a", "b"].map(|v| {
+            let mut text = String::new();
+            for n in 0..items {
+                writeln!(text, "fn other{n}() {{ let _ = {n}; }}").expect("item");
+            }
+            text.push_str("pub struct Record {\n");
+            if !v.is_empty() {
+                for i in 0..count {
+                    writeln!(text, "    pub {v}{i}: u32,").expect("field");
+                }
+            }
+            text.push_str("}\n");
+            repo.file_tree("lib.rs", text.as_bytes())
+        });
+        let run = || repo.store.merge(Some(base), left, right).expect("merge");
+        assert!(run().conflicts.is_empty());
+        bencher.bench_local(run);
+    }
+}

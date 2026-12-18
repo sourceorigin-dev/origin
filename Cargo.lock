@@ -1182,6 +1182,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "origin-merge"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "origin-os"
 version = "0.1.0"
 dependencies = [
@@ -1198,6 +1207,7 @@ name = "origin-repo"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
+ "origin-merge",
  "origin-os",
  "origin-shared",
  "parking_lot",
