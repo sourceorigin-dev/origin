@@ -685,6 +685,33 @@ issuance returns HTTP 503. Requests without credentials are anonymous.
 The HTTP handlers and in-process remotes both call the same
 `origin-core` service, which checks permissions and runs the queue.
 
+### Reuse a resolution
+
+Run `origin conflicts` to read each block with its path, location and
+short ID. A missing or duplicate boundary leaves the conflict open.
+Origin warns about the damaged tags and lists the other blocks. Repair
+the tags or inspect and accept the entire file with `origin resolve <path>`.
+
+1. Run `origin conflicts --json > /tmp/choices.json` from the workspace.
+   Keep the output outside it. It lists each tagged block's path, id,
+   digest of the marked bytes (`expected`) and a null `replacement`.
+2. Read the blocks in the working copy. Set each chosen replacement to
+   the complete text, including its final newline. Use an empty string
+   to delete a block. Leave other entries null.
+3. Run `origin resolve --plan /tmp/choices.json`. Origin checks every
+   selected block before checkout, records a revision and prints the
+   digest of the choices, sorted by id.
+4. To apply the same choices in another workspace of this repository,
+   run `origin resolve --plan <digest>`. To share across repositories,
+   pass the JSON file explicitly. Keep it private if it contains private
+   code. The repository saves selected choices under `.origin/resolutions`
+   locally. A merge never consults that directory implicitly.
+
+A block may move within the file. Changing its contents or labels
+invalidates a choice. Duplicate, missing, overlapping or stale choices
+stop the whole plan. Inspect `origin conflicts` again before retrying.
+Use `origin status` for older blocks and whole-file conflicts.
+
 ## The landing queue
 
 The service behind every API call, `OriginService`, lives as long as its

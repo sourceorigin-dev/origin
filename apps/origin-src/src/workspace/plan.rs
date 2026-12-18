@@ -1,0 +1,291 @@
+//! Checked, reusable decisions for tagged conflicts.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, Result, ensure};
+use origin_shared::{
+    Digest, EncodedObject, EntryKind, EntryName, Record, RepoPath, Revision, Tree, TreeEntry,
+    TreeId,
+};
+use serde::{Deserialize, Serialize};
+
+use super::{Why, WorkingCopy, Workspace};
+use crate::store::Store;
+use crate::tree::Snapshots;
+
+/// One choice in a resolution plan. A missing replacement leaves the block open.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    /// File containing the marked block.
+    pub path: RepoPath,
+    /// The overlap reported by the merge.
+    pub id: Digest,
+    /// Digest of the complete block including both markers.
+    pub expected: Digest,
+    /// Replacement text. An empty string deletes the block. Nonempty text must end
+    /// in a newline unless the block ends the file. NUL is invalid.
+    pub replacement: Option<String>,
+}
+
+impl Workspace {
+    /// Lists the current tagged blocks with no replacements selected.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a stale workspace or unreadable conflict data.
+    pub fn decisions(&mut self) -> Result<Vec<Decision>> {
+        let mut decisions = Vec::new();
+        self.visit_conflicts(|decision, _, _| decisions.push(decision))?;
+        Ok(decisions)
+    }
+
+    /// Prints the unresolved text and lists paths requiring manual resolution.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a stale workspace or unreadable conflict data.
+    pub fn show_conflicts(&mut self) -> Result<()> {
+        let mut shown = std::collections::BTreeSet::new();
+        let paths = self.visit_conflicts(|decision, line, bytes| {
+            shown.insert(decision.path.clone());
+            println!("{}:{line}  conflict {}", decision.path, decision.id.short());
+            Self::show_text(&String::from_utf8_lossy(bytes));
+        })?;
+        if paths.is_empty() {
+            println!("No unresolved conflicts.");
+        }
+        for path in paths {
+            if !shown.contains(&path) {
+                println!("{path}  inspect the file and run `origin resolve {path}`");
+            }
+        }
+        Ok(())
+    }
+
+    fn show_text(text: &str) {
+        if text.is_empty() {
+            println!("    (empty)");
+        }
+        for line in text.lines() {
+            let text: String = line
+                .chars()
+                .map(|c| {
+                    if c.is_control() && c != '\t' {
+                        '�'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            println!("    {text}");
+        }
+    }
+
+    fn visit_conflicts(
+        &mut self,
+        mut visit: impl FnMut(Decision, usize, &[u8]),
+    ) -> Result<Vec<RepoPath>> {
+        let copy = self.snapshot()?;
+        let copy = self.following(copy)?;
+        for (path, hunks) in copy.conflicts.hunks() {
+            let (_, bytes) = Self::editable(&self.store, copy.files, path)?;
+            let offsets = Self::offsets(&bytes);
+            for hunk in hunks {
+                let Some(id) = hunk.id else { continue };
+                let Some(span) = hunk.marked else {
+                    eprintln!("{path}  repair the tags or run `origin resolve {path}`");
+                    continue;
+                };
+                let range = Self::block(&offsets, Some(span))?;
+                let decision = Decision {
+                    path: path.clone(),
+                    id,
+                    expected: Digest::of(&bytes[range.clone()]),
+                    replacement: None,
+                };
+                visit(decision, span.start, &bytes[range]);
+            }
+        }
+        Ok(copy.conflicts.paths())
+    }
+
+    fn offsets(bytes: &[u8]) -> Vec<usize> {
+        let mut offsets = vec![0];
+        let mut end = 0;
+        for line in bytes.split_inclusive(|&b| b == b'\n') {
+            end += line.len();
+            offsets.push(end);
+        }
+        offsets
+    }
+
+    fn block(
+        offsets: &[usize],
+        marked: Option<origin_shared::landing::LineRange>,
+    ) -> Result<std::ops::Range<usize>> {
+        let span =
+            marked.context("ambiguous conflict boundaries, repair the tags or resolve the path")?;
+        let start = span
+            .start
+            .checked_sub(1)
+            .context("invalid conflict start")?;
+        let end = start
+            .checked_add(span.count)
+            .context("invalid conflict end")?;
+        ensure!(
+            span.count >= 2 && end < offsets.len(),
+            "conflict outside file"
+        );
+        Ok(offsets[start]..offsets[end])
+    }
+
+    /// Applies decisions from a JSON file or a saved plan id. Returns the plan id.
+    ///
+    /// # Errors
+    ///
+    /// Fails if no replacement is selected, the plan changes nothing, or a
+    /// choice is invalid, stale, overlapping or duplicated.
+    /// Also fails if the plan, files or revision cannot be read or written.
+    pub fn apply_decisions(&mut self, source: &str) -> Result<Digest> {
+        let plans = self.store.root().join("resolutions");
+        let saved = source.parse::<Digest>().ok();
+        let file = saved.map_or_else(
+            || Path::new(source).to_owned(),
+            |id| plans.join(id.to_hex()),
+        );
+        let bytes = fs::read(&file).with_context(|| format!("read {}", file.display()))?;
+        ensure!(
+            saved.is_none_or(|id| id == Digest::of(&bytes)),
+            "damaged resolution plan"
+        );
+        let mut decisions: Vec<Decision> = serde_json::from_slice(&bytes)?;
+        decisions.retain(|d| d.replacement.is_some());
+        decisions.sort_by_key(|d| d.id);
+        ensure!(!decisions.is_empty(), "no replacements selected");
+        let encoded = serde_json::to_vec(&decisions)?;
+        let plan = Digest::of(&encoded);
+        let mut pending = BTreeMap::new();
+        for decision in decisions {
+            ensure!(
+                pending.insert(decision.id, decision).is_none(),
+                "duplicate conflict id"
+            );
+        }
+        let copy = self.snapshot()?;
+        let copy = self.following(copy)?;
+        let mut tree = copy.files;
+        for (path, hunks) in copy.conflicts.hunks() {
+            let mut selected = Vec::new();
+            for hunk in hunks {
+                if let Some(choice) = hunk.id.and_then(|id| pending.remove(&id)) {
+                    ensure!(
+                        &choice.path == path,
+                        "wrong path for conflict {}",
+                        choice.id
+                    );
+                    selected.push((hunk.marked, choice));
+                }
+            }
+            if selected.is_empty() {
+                continue;
+            }
+            let (mut entry, bytes) = Self::editable(&self.store, tree, path)?;
+            let offsets = Self::offsets(&bytes);
+            let mut output = Vec::new();
+            let mut cursor = 0;
+            for (marked, choice) in selected {
+                let span = Self::block(&offsets, marked)?;
+                ensure!(span.start >= cursor, "overlapping decisions for {path}");
+                ensure!(
+                    Digest::of(&bytes[span.clone()]) == choice.expected,
+                    "stale conflict {}",
+                    choice.id
+                );
+                output.extend_from_slice(&bytes[cursor..span.start]);
+                let text = choice.replacement.context("missing replacement")?;
+                ensure!(
+                    !text.contains('\0')
+                        && (text.is_empty() || text.ends_with('\n') || span.end == bytes.len()),
+                    "invalid replacement for {}",
+                    choice.id
+                );
+                output.extend_from_slice(text.as_bytes());
+                cursor = span.end;
+            }
+            output.extend_from_slice(&bytes[cursor..]);
+            let blob = EncodedObject::blob(&output);
+            entry.id = blob.id();
+            self.store.write_all(&[blob])?;
+            tree = self.set_file(tree, path, entry)?;
+        }
+        ensure!(pending.is_empty(), "unknown or already resolved conflict");
+        self.write_durably(plans.join(plan.to_hex()), &encoded)?;
+        self.commit_edit(copy, tree)?;
+        Ok(plan)
+    }
+
+    fn editable(store: &Store, tree: TreeId, path: &RepoPath) -> Result<(TreeEntry, Vec<u8>)> {
+        ensure!(
+            store.read_access().is_none_or(|access| access.reads(path)),
+            "cannot read {path}"
+        );
+        let entry = Snapshots::new(store)
+            .entry_at(tree, path)?
+            .with_context(|| format!("missing {path}"))?;
+        ensure!(
+            matches!(entry.kind, EntryKind::File | EntryKind::Executable),
+            "expected a regular file at {path}"
+        );
+        let bytes = store
+            .try_blob(entry.id)?
+            .with_context(|| format!("missing contents for {path}"))?;
+        Ok((entry, bytes))
+    }
+
+    fn set_file(&self, tree: TreeId, path: &RepoPath, mut entry: TreeEntry) -> Result<TreeId> {
+        let mut current = Some(tree);
+        let mut parents = Vec::new();
+        for name in path.components() {
+            let directory: Tree = self
+                .store
+                .get(current.context("missing parent directory")?)?;
+            current = directory.get(name).and_then(|e| e.subtree());
+            parents.push((directory, EntryName::new(name)?));
+        }
+        ensure!(!parents.is_empty(), "expected a file path");
+        let mut objects = Vec::new();
+        for (mut directory, name) in parents.into_iter().rev() {
+            directory.insert(name, entry);
+            let object = directory.encode();
+            entry = TreeEntry {
+                kind: EntryKind::Tree,
+                id: object.id(),
+            };
+            objects.push(object);
+        }
+        self.store.write_all(&objects)?;
+        Ok(entry.id.into())
+    }
+
+    fn commit_edit(&mut self, copy: WorkingCopy, tree: TreeId) -> Result<()> {
+        ensure!(tree != copy.files, "unchanged plan");
+        let conflicts = copy.conflicts.clone().after_edit(&self.store, tree)?;
+        let draft = self.record_snapshot(copy)?;
+        let mut copy = self.publish_draft(draft)?;
+        let revision = Revision {
+            predecessors: vec![copy.id],
+            snapshot: tree,
+            author: self.config.user(),
+            ..copy.revision.clone()
+        };
+        let encoded = revision.encode();
+        let layers = self.revision_layers(Vec::new(), &encoded, &conflicts);
+        self.switch_to(&copy, encoded.id().into(), &revision, &layers, Why::Command)?;
+        copy.index.add(layers.iter().flatten())?;
+        self.flag_divergence(&copy.index, encoded.id().into())?;
+        Ok(())
+    }
+}

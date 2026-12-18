@@ -164,10 +164,19 @@ enum WorkspaceCommand {
         /// The change.
         change: String,
     },
-    /// Mark conflicted files as resolved, keeping their current content.
+    /// Show conflicts and the text that needs a decision.
+    Conflicts {
+        /// Export a machine-readable resolution plan.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Accept files as written or apply checked replacements by conflict id.
     Resolve {
+        /// Path to a JSON resolution plan or the digest printed by a previous `resolve --plan`.
+        #[arg(long, conflicts_with = "paths")]
+        plan: Option<String>,
         /// The files, as paths from the root of the repository.
-        #[arg(required = true)]
+        #[arg(required_unless_present = "plan")]
         paths: Vec<RepoPath>,
     },
     /// Show the working copy's stack of changes and the history of the
@@ -618,7 +627,14 @@ impl WorkspaceCommand {
                 None => workspace.new_change(&description)?,
             },
             Self::Describe { description } => workspace.describe(&description)?,
-            Self::Resolve { paths } => workspace.resolve(&paths)?,
+            Self::Conflicts { json: false } => workspace.show_conflicts()?,
+            Self::Conflicts { json: true } => {
+                println!("{}", serde_json::to_string_pretty(&workspace.decisions()?)?);
+            }
+            Self::Resolve { paths, plan } => match plan {
+                Some(plan) => println!("{}", workspace.apply_decisions(&plan)?),
+                None => workspace.resolve(&paths)?,
+            },
             Self::Edit { change } => workspace.edit(&change)?,
             Self::Abandon { change, reason } => workspace.abandon(change.as_deref(), &reason)?,
             Self::Converge { change } => workspace.converge(&change)?,

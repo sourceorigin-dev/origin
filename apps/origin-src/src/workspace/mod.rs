@@ -25,6 +25,8 @@ mod access;
 mod annotate;
 mod land;
 mod ops;
+mod plan;
+pub use plan::Decision;
 mod registry;
 mod remote;
 
@@ -479,6 +481,10 @@ impl Workspace {
     /// behind its change, the edits stay unrecorded.
     fn record(&mut self) -> Result<WorkingCopy, WorkspaceError> {
         let working_copy = self.snapshot()?;
+        self.record_snapshot(working_copy)
+    }
+
+    fn record_snapshot(&self, working_copy: WorkingCopy) -> Result<WorkingCopy, WorkspaceError> {
         if working_copy.files == working_copy.revision.snapshot || working_copy.behind.is_some() {
             return Ok(working_copy);
         }
@@ -622,7 +628,14 @@ impl Workspace {
     /// that build on the working copy even when it's behind, such as those that
     /// follow the change.
     fn save_draft(&mut self) -> Result<WorkingCopy, WorkspaceError> {
-        let mut working_copy = self.record()?;
+        let working_copy = self.record()?;
+        self.publish_draft(working_copy)
+    }
+
+    fn publish_draft(
+        &mut self,
+        mut working_copy: WorkingCopy,
+    ) -> Result<WorkingCopy, WorkspaceError> {
         if let Some(unsaved) = working_copy.unsaved.take() {
             self.save(
                 &[vec![unsaved]],
