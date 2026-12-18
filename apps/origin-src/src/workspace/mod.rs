@@ -194,6 +194,10 @@ impl Workspace {
     /// The [`Moving`] file in [`Workspace::META_DIR`] for a pending checkout or save.
     const MOVING: &str = "moving";
 
+    /// The file in a workspace's [`Workspace::META_DIR`] that names the
+    /// revision `origin workspace new` checks out into it.
+    const CREATING: &str = "creating";
+
     /// The file in [`Workspace::META_DIR`] that the command working in the working
     /// copy holds locked.
     const LOCK: &str = "lock";
@@ -287,8 +291,8 @@ impl Workspace {
             LockMode::Exclusive,
         )
         .map_err(StoreError::from)?;
-        let revision =
-            Self::read_pointer(root)?.ok_or_else(|| WorkspaceError::Incomplete(root.to_owned()))?;
+        let revision = Self::read_revision(root, Self::POINTER)?
+            .ok_or_else(|| WorkspaceError::Incomplete(root.to_owned()))?;
         let mut workspace = Self {
             lock: Some(lock),
             ..Self::at(root.to_owned(), store, config, revision)
@@ -380,15 +384,17 @@ impl Workspace {
         Ok(())
     }
 
-    /// Returns the revision of the working copy at `root`, if it has one.
-    fn read_pointer(root: &Path) -> Result<Option<RevisionId>, WorkspaceError> {
-        let path = root.join(Self::META_DIR).join(Self::POINTER);
-        let pointer = match fs::read_to_string(&path) {
-            Ok(pointer) => pointer,
+    /// Returns the revision that the file `name` in the [`Workspace::META_DIR`]
+    /// of the working copy at `root` names, such as [`Workspace::POINTER`],
+    /// or none if the file is absent. Fails if it cannot be read or parsed.
+    fn read_revision(root: &Path, name: &str) -> Result<Option<RevisionId>, WorkspaceError> {
+        let path = root.join(Self::META_DIR).join(name);
+        let contents = match fs::read_to_string(&path) {
+            Ok(contents) => contents,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(source) => return Err(WorkspaceError::io(&path, source)),
         };
-        let revision = pointer
+        let revision = contents
             .trim_end()
             .parse()
             .map_err(|source| WorkspaceError::Malformed { path, source })?;
