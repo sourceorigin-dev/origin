@@ -24,7 +24,7 @@ use origin_shared::api::{
     NewTarget, RevisionEntry, Revisions, Stored, TargetInfo, TokenRequest,
 };
 use origin_shared::event::{EventKind, Filter, Page};
-use origin_shared::landing::{Blocked, Pending, Proposal};
+use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
 use origin_shared::object::DecodeError;
 use origin_shared::pack::{Pack, Packer, Part};
 use origin_shared::{
@@ -1237,7 +1237,7 @@ impl OriginService {
         };
         let queue = Queue::new(&self.store, self.node.key()?, self.node.name.clone())
             .submitted_by(caller.clone(), rights.paths.clone());
-        let landed = self.annotations(|annotations| {
+        let mut landed = self.annotations(|annotations| {
             let landed = match &request.proposal {
                 Proposal::Change(change) => {
                     let onto = match &request.onto {
@@ -1261,6 +1261,13 @@ impl OriginService {
             Ok(landed)
         });
         self.wakeup.notify();
+        if let Ok(result) = &mut landed {
+            for landing in &mut result.landings {
+                if let Landing::Pending(pending) = landing {
+                    Self::filter_hunks(pending, &rights.paths);
+                }
+            }
+        }
         landed
     }
 
@@ -1291,12 +1298,19 @@ impl OriginService {
         let rights = self.rights(caller)?;
         let mut reader = Reader::new(&self.store, &rights.paths);
         let mut seen = Vec::new();
-        for pending in Queue::pending(&self.store)? {
+        for mut pending in Queue::pending(&self.store)? {
             if reader.sees(pending.subject)? {
+                Self::filter_hunks(&mut pending, &rights.paths);
                 seen.push(pending);
             }
         }
         Ok(seen)
+    }
+
+    fn filter_hunks(pending: &mut Pending, access: &PathAccess) {
+        if let Blocked::Conflict { hunks, .. } = &mut pending.blocked {
+            hunks.retain(|path, _| access.reads(path));
+        }
     }
 
     /// Creates a target at the tip of another, with this node as its authority. The
@@ -1829,7 +1843,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
 
-    use origin_shared::landing::Landing;
     use origin_shared::{EntryKind, Record, Tree, Verdict};
 
     use super::*;

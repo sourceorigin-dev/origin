@@ -109,6 +109,7 @@ impl PendingFile {
             Some(statement) => Blocked::Conflict {
                 statement,
                 paths: Vec::new(),
+                hunks: std::collections::BTreeMap::new(),
             },
             None => Blocked::Evidence(missing),
         };

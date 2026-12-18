@@ -2275,6 +2275,14 @@ fn resolving_one_overlap_keeps_the_other_and_both_sides_clean_edits() {
     let blocked = repo.ok(&["land"]);
     assert_eq!(repo.read("shared"), ours);
     assert_eq!(repo.ok(&["land", "--status"]), blocked);
+    assert!(
+        blocked.contains("source line 3, main line 3, base line 3"),
+        "{blocked}"
+    );
+    assert!(
+        blocked.contains("source line 5, main line 5, base line 5"),
+        "{blocked}"
+    );
     repo.ok(&["pull"]);
     let marked = repo.read("shared");
     let (block, second) = marked
