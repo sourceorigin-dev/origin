@@ -365,3 +365,40 @@ fn relocate_reversed(bencher: Bencher<'_, '_>, count: usize) {
     assert_eq!(locate().hunks().next().expect("conflicts").1.len(), count);
     bencher.bench_local(locate);
 }
+
+#[divan::bench(args=[false,true],sample_count=50)]
+fn carry_merged(bencher: Bencher<'_, '_>, reuse: bool) {
+    let repo = Repo::new("[]");
+    let [base, left, right] = ["base", "ours", "theirs"].map(|v| {
+        let text = Repo::sections(100, v);
+        repo.file_tree("file", text.as_bytes())
+    });
+    let empty = origin_src::conflict::Conflicts::default();
+    let mark = |a, b, recorded| {
+        repo.store
+            .merge_marked(
+                Some(base),
+                a,
+                b,
+                ["left", "right"],
+                [&empty, recorded, &empty],
+            )
+            .expect("merge")
+    };
+    let first = mark(left, right, &empty);
+    repo.store.write_all(&first.objects).expect("write side");
+    let tail = Repo::sections(100, "base");
+    let other = repo.file_tree("file", format!("prefix\n{tail}").as_bytes());
+    let merged = mark(first.tree, other, &first.conflicts);
+    repo.store.write_all(&merged.objects).expect("write output");
+    let run = || {
+        if reuse {
+            first.conflicts.clone().carry(&repo.store, &merged)
+        } else {
+            first.conflicts.clone().after_edit(&repo.store, merged.tree)
+        }
+        .expect("carry")
+    };
+    assert_eq!(run().hunks().next().expect("marked").1.len(), 100);
+    bencher.bench_local(run);
+}

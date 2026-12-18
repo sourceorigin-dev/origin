@@ -26,7 +26,7 @@ impl Origin<'_> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Boundaries {
     open: Option<usize>,
     close: Option<usize>,
@@ -68,6 +68,27 @@ impl Boundaries {
     }
 }
 
+/// Conflict marker positions keyed by the overlap ids found in the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Locations(HashMap<Digest, Boundaries>);
+
+impl Locations {
+    pub fn new(bytes: &[u8]) -> Self {
+        Self(Boundaries::locate(bytes))
+    }
+
+    pub(super) fn carry(&self, hunks: &mut Vec<origin_shared::landing::ConflictHunk>) {
+        hunks.retain_mut(|hunk| {
+            let Some(pair) = hunk.id.and_then(|id| self.0.get(&id)) else {
+                return false;
+            };
+            hunk.marked = pair.range();
+            true
+        });
+        hunks.sort_by_key(|h| h.marked.map(|s| s.start));
+    }
+}
+
 impl Conflicted {
     pub(super) fn relocate(&mut self, old: &[u8], new: &[u8], matching: Match) {
         let (mut tagged, legacy): (Vec<_>, Vec<_>) =
@@ -83,15 +104,15 @@ impl Conflicted {
         if tagged.is_empty() {
             return;
         }
-        let found = Boundaries::locate(new);
-        let lines = (matching == Match::IntactBlock)
-            .then(|| [old, new].map(|bytes| Conflicts::lines(bytes).collect::<Vec<_>>()));
-        tagged.retain_mut(|hunk| {
-            let Some(pair) = hunk.id.and_then(|id| found.get(&id)) else {
-                return false;
-            };
-            let range = pair.range();
-            if let Some([before, after]) = &lines {
+        let found = Locations::new(new);
+        if matching == Match::IntactBlock {
+            let [before, after] =
+                [old, new].map(|bytes| Conflicts::lines(bytes).collect::<Vec<_>>());
+            tagged.retain(|hunk| {
+                let range = hunk
+                    .id
+                    .and_then(|id| found.0.get(&id))
+                    .and_then(Boundaries::range);
                 let indices = |span: LineRange| {
                     let start = span.start.checked_sub(1)?;
                     Some(start..start.checked_add(span.count)?)
@@ -100,14 +121,15 @@ impl Conflicted {
                 else {
                     return false;
                 };
-                if range.and_then(indices).and_then(|r| after.get(r)) != Some(original) {
-                    return false;
-                }
-            }
-            hunk.marked = range;
-            true
-        });
-        self.hunks.extend(tagged);
-        self.hunks.sort_by_key(|h| h.marked.map(|s| s.start));
+                range.and_then(indices).and_then(|r| after.get(r)) == Some(original)
+            });
+        }
+        found.carry(&mut tagged);
+        if self.hunks.is_empty() {
+            self.hunks = tagged;
+        } else {
+            self.hunks.extend(tagged);
+            self.hunks.sort_by_key(|h| h.marked.map(|s| s.start));
+        }
     }
 }

@@ -19,7 +19,7 @@ use origin_shared::{
     RecordId, RepoPath, Tree, TreeEntry, TreeId,
 };
 
-use crate::conflict::{Conflicted, Conflicts, Origin, TextMerge};
+use crate::conflict::{Conflicted, Conflicts, Locations, Origin, TextMerge};
 use crate::store::{Batch, Store, StoreError};
 
 /// A file that differs between two trees.
@@ -136,6 +136,7 @@ pub struct Merge {
     pub objects: Vec<EncodedObject>,
     /// The paths the merge could not combine, with what it left at each.
     pub conflicts: Conflicts,
+    pub(crate) locations: HashMap<ObjectId, Locations>,
 }
 
 impl Merge {
@@ -231,6 +232,7 @@ impl<P: Platform> Store<P> {
             tree: ours,
             objects: Vec::new(),
             conflicts: Conflicts::default(),
+            locations: HashMap::new(),
         };
         let merged = self.merge_dir(
             &RepoPath::root(),
@@ -367,7 +369,11 @@ impl<P: Platform> Store<P> {
                     TextMerge::merge(&original, &left, &right, labels, recorded, Some(origin));
                 hunks = text.hunks;
                 if let Some(content) = text.content {
-                    written = Some(merge.blob(kind, &content));
+                    let blob = merge.blob(kind, &content);
+                    if recorded.into_iter().flatten().any(|h| h.id.is_some()) {
+                        merge.locations.insert(blob.id, Locations::new(&content));
+                    }
+                    written = Some(blob);
                     if hunks.is_empty() {
                         return Ok(written);
                     }
