@@ -2545,3 +2545,46 @@ fn invalid_operation_batches_leave_every_file_untouched() {
     repo.ok(&args);
     assert_eq!(repo.read("a"), "one\r\ninserted\n");
 }
+
+#[test]
+fn independent_repositories_replay_the_same_decisions_and_tree() {
+    let a = "    pub x: u8,\n";
+    let b = "    pub y: u16,\n";
+    let model = |fields: &str| format!("pub struct Item {{\n    pub n: u32,\n{fields}}}\n");
+    let pair = |left: &str, right: &str| {
+        let repo = Repo::new();
+        repo.write("lib.rs", &model(""));
+        repo.write("shared", "a\ngap\nb\n");
+        repo.ok(&["land"]);
+        let first = repo.change();
+        repo.write("lib.rs", &model(left));
+        repo.write("shared", "x\ngap\nx\n");
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("lib.rs", &model(right));
+        repo.write("shared", "y\ngap\ny\n");
+        repo.ok(&["land", &first]);
+        repo.ok(&["pull"]);
+        assert_eq!(repo.read("lib.rs"), model(&format!("{a}{b}")));
+        repo
+    };
+    let one = pair(a, b);
+    let two = pair(b, a);
+    let decisions = one.ok(&["conflicts", "--json"]);
+    assert_eq!(decisions, two.ok(&["conflicts", "--json"]));
+    let mut choices: Vec<serde_json::Value> = serde_json::from_str(&decisions).expect("plan");
+    assert_eq!(choices.len(), 2);
+    choices[0]["replacement"] = "first\n".into();
+    choices[1]["replacement"] = "second\n".into();
+    let apply = |repo: &Repo, plan: &[serde_json::Value]| {
+        let file = repo.config().join("choices.json");
+        fs::write(&file, serde_json::to_vec(plan).expect("encode plan")).expect("write plan");
+        let digest = repo.ok(&["resolve", "--plan", file.to_str().expect("path")]);
+        assert_eq!(repo.read("shared"), "first\ngap\nsecond\n");
+        let tree = repo.ok(&["operations"]);
+        repo.ok(&["land"]);
+        (digest, tree)
+    };
+    let result = apply(&one, &choices);
+    choices.reverse();
+    assert_eq!(result, apply(&two, &choices));
+}
