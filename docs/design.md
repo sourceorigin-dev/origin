@@ -205,17 +205,18 @@ A driver must decline unsupported syntax and limit parse work.
 
 A built-in Rust driver can reconcile a single conflicting insertion in
 a `.rs` file. Both sides must only add complete, comma-terminated fields
-at the same gap in a top-level named struct. Origin parses the fields,
-the base and the candidate with the same pinned parser everywhere.
+at the same gap in a top-level named struct. Origin tokenizes the base
+and candidate with a pinned Rust lexer and parses the changed declaration
+and each added field.
 Each side's group stays byte-for-byte intact. The groups appear in
 lexicographic byte order, even when the sides swap places. Two names
-that collide, attributes on the struct or its fields, a parse failure,
+that collide, non-documentation attributes, a parse failure,
 a recorded overlap or any other edit leaves the line merge in charge.
 
-The driver only tries small files. Both sides must fit in 64 KiB and
-the candidate must fit a 128-unit parsing budget. Each run of ASCII
-letters, digits and underscores costs one unit, as does each other
-non-whitespace byte. The budget limits parser nesting and work. No
+Each input side can be up to 512 KiB. Origin parses only the changed
+declaration, with a budget of 128 tokens including nested groups.
+Documentation on existing fields is allowed. Inserting a field between
+a doc comment and its field still conflicts. No
 installed editor, compiler, external plugin or previous resolution
 changes the result. Run checks on the actual candidate. Adding fields
 can break constructors and affect layout even when the syntax is valid.
@@ -1975,7 +1976,7 @@ Run the repository's normal checks on the result before landing.
 ## Testing and benchmarks
 
 Run the merge benchmarks with
-`cargo bench --locked -p origin-src --bench land -- 'carry_merged|relocate_reversed|replay_|rename_and_edit|rust_fields'`.
+`cargo bench --locked -p origin-src --bench land -- 'carry_merged|relocate_reversed|replay_|rename_and_edit|rust_'`.
 Use a local filesystem. On tmpfs the measurements exclude most disk
 latency. The replay cases time a fresh CLI process, including checkout,
 with undo outside the timed interval. The carry cases isolate the update

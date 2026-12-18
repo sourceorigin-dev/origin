@@ -473,6 +473,31 @@ fn rust_field_additions_preserve_bytes_and_fall_back_on_uncertainty() {
             );
         }
     }
+    let prefix = "fn f() { let _ = 1; }\n".repeat(100);
+    verify(
+        "s.rs",
+        &format!("{prefix}/// Record\nstruct S {{\n"),
+        "    /// Stable key\n    key: usize,\n}\n",
+        "a: u32,\n",
+        "b: bool,\n",
+        true,
+    );
+    verify(
+        "s.rs",
+        "struct S {\n    /// Stable key\n",
+        "    key: usize,\n}\n",
+        "a: u32,\n",
+        "b: bool,\n",
+        false,
+    );
+    verify(
+        "s.rs",
+        "struct S {\n",
+        "}\n",
+        &format!("a: {}u32,\n", "&".repeat(512)),
+        "b: bool,\n",
+        false,
+    );
     for (before, after) in [
         ("#[repr(C)]\nstruct S {\n", "}\n"),
         ("struct S {\n", "a: u8,\n}\n"),

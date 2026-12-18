@@ -41,6 +41,7 @@ ed25519-dalek = "3.0.0"
 getrandom = "0.4.3"
 gix-ignore = "0.25.0"
 parking_lot = "0.13.0"
+proc-macro2 = { version = "=1.0.107", default-features = false }
 reflink-copy = "0.1.30"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls"] }
 # Only in origin-platform. The version and features reflink-copy uses on Linux.

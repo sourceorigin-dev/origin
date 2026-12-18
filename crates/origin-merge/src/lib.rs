@@ -41,7 +41,7 @@ pub fn reconcile(path: &str, base: &[u8], sides: [&[u8]; 2], line: usize) -> Opt
     let driver = DRIVERS.iter().find(|d| d.extension() == extension)?;
     if sides
         .iter()
-        .any(|side| side.len() > 64 * 1024 || side.len() <= base.len())
+        .any(|side| side.len() > 512 * 1024 || side.len() <= base.len())
     {
         return None;
     }
