@@ -2319,3 +2319,59 @@ fn resolving_one_overlap_keeps_the_other_and_both_sides_clean_edits() {
     assert!(repo.ok(&["land"]).starts_with("Landed change"));
     assert_eq!(repo.read("shared"), "TOP\na\nfirst\nc\nsecond\ne\nEND\n");
 }
+
+#[test]
+fn replaying_decisions_checks_the_exact_block_and_survives_undo() {
+    let repo = Repo::new();
+    repo.write("shared", "a\ngap\nb\n");
+    repo.ok(&["land"]);
+    let first = repo.change();
+    repo.write("shared", "x\ngap\nx\n");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("shared", "y\ngap\ny\n");
+    repo.ok(&["land", &first]);
+    repo.ok(&["pull"]);
+    let original = repo.read("shared");
+    let mut plan: Vec<serde_json::Value> =
+        serde_json::from_str(&repo.ok(&["conflicts", "--json"])).expect("plan");
+    assert_eq!(plan.len(), 2);
+    repo.write("shared", original.split_once('\n').expect("opening tag").1);
+    let remaining = repo.ok(&["conflicts", "--json"]);
+    assert_eq!(
+        serde_json::from_str::<Vec<serde_json::Value>>(&remaining).expect("intact block"),
+        plan[1..]
+    );
+    repo.write("shared", &original);
+    let file = repo.config().join("decisions.json");
+    let args = ["resolve", "--plan", file.to_str().expect("path")];
+    let write = |choices: &[serde_json::Value]| {
+        fs::write(&file, serde_json::to_vec(choices).expect("encode plan")).expect("write plan");
+    };
+    plan[0]["replacement"] = "chosen\n".into();
+    write(&[plan[0].clone(), plan[0].clone()]);
+    assert!(repo.fails(&args).contains("duplicate"));
+    write(&plan);
+    let id = repo.ok(&args);
+    assert!(repo.read("shared").starts_with("chosen\ngap\n<<<<<<<"));
+    assert!(repo.fails(&["land"]).contains("unresolved"));
+    repo.ok(&["undo"]);
+    assert_eq!(repo.read("shared"), original);
+    let stale = original.replacen("\ny\n", "\ndraft\n", 1);
+    repo.write("shared", &stale);
+    assert!(
+        repo.fails(&["resolve", "--plan", id.trim()])
+            .contains("stale")
+    );
+    assert_eq!(repo.read("shared"), stale);
+    repo.write("shared", &format!("intro\n{original}"));
+    assert_eq!(repo.ok(&["resolve", "--plan", id.trim()]), id);
+    assert!(
+        repo.read("shared")
+            .starts_with("intro\nchosen\ngap\n<<<<<<<")
+    );
+    plan[1]["replacement"] = "".into();
+    write(&plan[1..]);
+    repo.ok(&args);
+    assert_eq!(repo.read("shared"), "intro\nchosen\ngap\n");
+    repo.ok(&["land"]);
+}
