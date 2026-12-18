@@ -133,7 +133,8 @@ landing can be verified.
 
 The working copy is always on a revision of the current change. Every command
 snapshots it first, so there is no `commit` and no staging area. `.origin` and
-`.git` are reserved names, never stored.
+`.git` are reserved names, never stored. So is every name a case-insensitive
+file system takes for one of them, such as `.Git` or `.ori` U+200D `gin`.
 
 A snapshot alone is a **draft**: the files as they are, which commands that
 only read the working copy (`status`, `diff`, `show`, `log`) show without
