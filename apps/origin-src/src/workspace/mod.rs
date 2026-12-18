@@ -30,7 +30,7 @@ mod registry;
 mod remote;
 
 pub use annotate::{Annotated, Payload};
-pub use plan::Decision;
+pub use plan::{Decision, Operation, OperationPlan};
 
 use std::collections::HashSet;
 use std::fmt;

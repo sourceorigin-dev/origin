@@ -208,6 +208,16 @@ enum WorkspaceCommand {
         /// The change.
         change: String,
     },
+    /// Record the current draft and print an empty JSON edit plan based on it.
+    Operations,
+    /// Apply a JSON edit plan to the working copy as one revision.
+    Apply {
+        /// Path to the plan or a saved plan digest.
+        plan: String,
+        /// Carry concurrent edits inside moved text and renamed files.
+        #[arg(long)]
+        rebase: bool,
+    },
     /// Show conflicts and the text that needs a decision.
     Conflicts {
         /// Export a machine-readable resolution plan.
@@ -687,6 +697,15 @@ impl WorkspaceCommand {
                 None => workspace.new_change(&description)?,
             },
             Self::Describe { description } => workspace.describe(&description)?,
+            Self::Operations => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&workspace.operations()?)?
+                );
+            }
+            Self::Apply { plan, rebase } => {
+                println!("{}", workspace.apply_operations(&plan, rebase)?);
+            }
             Self::Conflicts { json: false } => workspace.show_conflicts()?,
             Self::Conflicts { json: true } => {
                 println!("{}", serde_json::to_string_pretty(&workspace.decisions()?)?);

@@ -1,5 +1,8 @@
 //! Checked edits and reusable decisions for text conflicts.
 
+mod operations;
+pub use operations::{Operation, OperationPlan};
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -325,6 +328,11 @@ impl Workspace {
         }
         self.store.write_all(&objects)?;
         Ok(entry.context("missing root")?.id.into())
+    }
+
+    fn commit_edit(&mut self, copy: WorkingCopy, tree: TreeId, plan: Digest) -> Result<()> {
+        let conflicts = copy.conflicts.clone().after_edit(&self.store, tree)?;
+        self.publish_edits(copy, plan, &Edit { tree, conflicts })
     }
 
     fn publish_edits(&mut self, copy: WorkingCopy, plan: Digest, edit: &Edit) -> Result<()> {
