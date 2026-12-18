@@ -142,9 +142,15 @@ impl<P: Platform> Session<'_, '_, P> {
             Base::Acceptance(id) => self.store().get(id)?.body().state,
             Base::Revision(id) => self.store().get(id)?.snapshot,
         };
-        let merge = self
-            .store()
-            .merge(Some(base), revision.snapshot, self.state)?;
+        let merge = if base != self.state
+            && self.queue.paths.reads_all()
+            && let Some(replayed) = self.store().replay_transfers(base, &revision, self.state)?
+        {
+            replayed
+        } else {
+            self.store()
+                .merge(Some(base), revision.snapshot, self.state)?
+        };
         if !merge.conflicts.is_empty() {
             return self.block(stack.clone(), RecordId::Revision(id), &merge.conflicts);
         }

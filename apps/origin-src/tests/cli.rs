@@ -2486,3 +2486,74 @@ fn independent_repositories_replay_the_same_decisions_and_tree() {
     choices.reverse();
     assert_eq!(result, apply(&two, &choices));
 }
+
+#[test]
+fn inserting_beside_a_move_keeps_the_line_in_the_source_in_either_order() {
+    for move_first in [false, true] {
+        let repo = Repo::new();
+        repo.write("a", "header\nmoved\n");
+        repo.ok(&["land"]);
+        let mover = repo.change();
+        let mut plan: serde_json::Value =
+            serde_json::from_str(&repo.ok(&["operations"])).expect("plan");
+        plan["operations"] = serde_json::json!([{"op":"move","from":"a","range":{"start":2,"count":1},"to":"b","before":1}]);
+        let file = repo.config().join("move.json");
+        fs::write(&file, plan.to_string()).expect("write");
+        repo.ok(&["apply", file.to_str().expect("path")]);
+        repo.ok(&["new", "--on", "main"]);
+        let appender = repo.change();
+        repo.write("a", "header\nmoved\nadded\n");
+        let order = if move_first {
+            [mover, appender]
+        } else {
+            [appender, mover]
+        };
+        for change in order {
+            repo.ok(&["land", &change]);
+        }
+        repo.ok(&["new", "--on", "main"]);
+        assert_eq!(repo.read("a"), "header\nadded\n");
+        assert_eq!(repo.read("b"), "moved\n");
+    }
+}
+
+#[test]
+fn recorded_transfers_carry_edits_through_pull_and_direct_landing() {
+    for (pull, beside) in [(true, ""), (false, ""), (true, "helper\nend\n")] {
+        let repo = Repo::new();
+        repo.write("parser", "header\nstart\noriginal\nend\nfooter\n");
+        repo.write("name", "initial\n");
+        repo.ok(&["land"]);
+        let first = repo.change();
+        repo.write(
+            "parser",
+            &format!("header\nstart\nfixed\nend\n{beside}footer\n"),
+        );
+        repo.write("name", "changed\n");
+        repo.ok(&["new", "--on", "main"]);
+        let mut plan: serde_json::Value =
+            serde_json::from_str(&repo.ok(&["operations"])).expect("plan");
+        plan["operations"] = serde_json::json!([
+            {"op":"move","from":"parser","range":{"start":2,"count":3},"to":"lib/syntax","before":1},
+            {"op":"rename","from":"name","to":"lib/name"}
+        ]);
+        let file = repo.config().join("plan.json");
+        fs::write(&file, plan.to_string()).expect("write plan");
+        repo.ok(&["apply", file.to_str().expect("path")]);
+        repo.ok(&["describe", "move parser"]);
+        repo.ok(&["land", &first]);
+        if pull {
+            repo.ok(&["pull"]);
+            if !beside.is_empty() {
+                assert!(repo.read("parser").contains(beside));
+                assert!(!repo.read("lib/syntax").contains(beside));
+                assert!(repo.fails(&["land"]).contains("unresolved"));
+                continue;
+            }
+        }
+        repo.ok(&["land"]);
+        assert_eq!(repo.read("parser"), "header\nfooter\n");
+        assert_eq!(repo.read("lib/syntax"), "start\nfixed\nend\n");
+        assert_eq!(repo.read("lib/name"), "changed\n");
+    }
+}
