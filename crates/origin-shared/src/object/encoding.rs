@@ -1,6 +1,9 @@
 //! The building blocks of record encodings. Each field type has exactly
 //! one encoding, so each record has exactly one too.
 
+use bytes::Bytes;
+use bytestring::ByteString;
+
 use super::DecodeError;
 
 /// A value with a canonical, self-delimiting binary encoding.
@@ -28,6 +31,7 @@ macro_rules! fields {
                 $($crate::object::Field::write(&self.$field, out);)*
             }
 
+            #[inline]
             fn read(
                 reader: &mut $crate::object::Reader<'_>,
             ) -> Result<Self, $crate::object::DecodeError> {
@@ -53,6 +57,7 @@ macro_rules! tagged {
                 }
             }
 
+            #[inline]
             fn read(
                 reader: &mut $crate::object::Reader<'_>,
             ) -> Result<Self, $crate::object::DecodeError> {
@@ -93,6 +98,16 @@ impl Field for bool {
             1 => Ok(true),
             tag => Err(DecodeError::UnknownTag { field: "bool", tag }),
         }
+    }
+}
+
+impl<T: Field> Field for Box<T> {
+    fn write(&self, out: &mut Vec<u8>) {
+        (**self).write(out);
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        T::read(reader).map(Box::new)
     }
 }
 
@@ -141,13 +156,43 @@ impl<T: Field> Field for Option<T> {
 /// with it too, with the same conventions: integers are little endian and
 /// lengths are `u32`s.
 #[derive(Debug)]
-pub struct Reader<'a>(&'a [u8]);
+pub struct Reader<'a> {
+    rest: &'a [u8],
+    record: Option<&'a Bytes>,
+}
 
 impl<'a> Reader<'a> {
     /// A cursor at the start of `bytes`.
     #[must_use]
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self(bytes)
+        Self {
+            rest: bytes,
+            record: None,
+        }
+    }
+
+    pub(super) fn record(bytes: &'a Bytes) -> Self {
+        Self {
+            rest: &bytes[1..],
+            record: Some(bytes),
+        }
+    }
+
+    pub(crate) fn prefixed_string(&mut self) -> Result<ByteString, DecodeError> {
+        let bytes = self.prefixed()?;
+        self.string(bytes)
+    }
+
+    pub(super) fn string_until_nul(&mut self) -> Result<ByteString, DecodeError> {
+        let bytes = self.until_nul()?;
+        self.string(bytes)
+    }
+
+    fn string(&self, bytes: &[u8]) -> Result<ByteString, DecodeError> {
+        Ok(match self.record {
+            Some(record) => ByteString::try_from(record.slice_ref(bytes))?,
+            None => ByteString::try_from(bytes)?,
+        })
     }
 
     /// Writes a length as a little-endian `u32`. Panics past 4 GiB, which
@@ -182,8 +227,11 @@ impl<'a> Reader<'a> {
     ///
     /// Fails if fewer remain.
     pub fn take(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
-        let (head, rest) = self.0.split_at_checked(len).ok_or(DecodeError::Truncated)?;
-        self.0 = rest;
+        let (head, rest) = self
+            .rest
+            .split_at_checked(len)
+            .ok_or(DecodeError::Truncated)?;
+        self.rest = rest;
         Ok(head)
     }
 
@@ -244,13 +292,13 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub(crate) fn str_until_nul(&mut self) -> Result<&'a str, DecodeError> {
+    fn until_nul(&mut self) -> Result<&'a [u8], DecodeError> {
         let len = self
-            .0
+            .rest
             .iter()
             .position(|&byte| byte == 0)
             .ok_or(DecodeError::Truncated)?;
-        let name = self.utf8(len)?;
+        let name = self.take(len)?;
         self.take(1)?;
         Ok(name)
     }
@@ -261,18 +309,13 @@ impl<'a> Reader<'a> {
     ///
     /// Fails if the bytes end first or aren't UTF-8.
     pub fn prefixed_str(&mut self) -> Result<&'a str, DecodeError> {
-        let len = self.read_len()?;
-        self.utf8(len)
-    }
-
-    fn utf8(&mut self, len: usize) -> Result<&'a str, DecodeError> {
-        Ok(str::from_utf8(self.take(len)?)?)
+        Ok(str::from_utf8(self.prefixed()?)?)
     }
 
     /// How many bytes are left to read.
     #[must_use]
     pub fn remaining(&self) -> usize {
-        self.0.len()
+        self.rest.len()
     }
 
     /// Ends reading and checks that no bytes are left.
@@ -281,7 +324,7 @@ impl<'a> Reader<'a> {
     ///
     /// Fails with [`DecodeError::TrailingBytes`] if bytes remain.
     pub fn finish(self) -> Result<(), DecodeError> {
-        if self.0.is_empty() {
+        if self.rest.is_empty() {
             Ok(())
         } else {
             Err(DecodeError::TrailingBytes)

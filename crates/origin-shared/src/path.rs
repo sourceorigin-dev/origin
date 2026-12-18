@@ -3,6 +3,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use bytestring::ByteString;
+
 use crate::InvalidName;
 use crate::object::{DecodeError, EntryName, Field, Reader};
 
@@ -11,13 +13,13 @@ use crate::object::{DecodeError, EntryName, Field, Reader};
 /// Components are valid [`EntryName`]s joined by `/`. The empty path is the
 /// root directory.
 #[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct RepoPath(String);
+pub struct RepoPath(ByteString);
 
 impl RepoPath {
     /// The repository root.
     #[must_use]
     pub const fn root() -> Self {
-        Self(String::new())
+        Self(ByteString::new())
     }
 
     /// Parses a `/`-separated path. Leading and trailing slashes are
@@ -27,14 +29,23 @@ impl RepoPath {
     ///
     /// Fails if any component is not a valid [`EntryName`].
     pub fn new(path: &str) -> Result<Self, InvalidName> {
-        let trimmed = path.trim_matches('/');
-        if trimmed.is_empty() {
-            return Ok(Self::root());
+        let path = path.trim_matches('/');
+        Self::validate(path)?;
+        Ok(Self(path.into()))
+    }
+
+    fn validate(path: &str) -> Result<(), InvalidName> {
+        if path.is_empty() {
+            return Ok(());
         }
-        for component in trimmed.split('/') {
-            EntryName::new(component)?;
+        let bytes = path.as_bytes();
+        let ordinary = |name: &[u8]| name.first().is_some_and(|&b| b.is_ascii() && b != b'.');
+        if bytes.contains(&0) || !bytes.split(|&b| b == b'/').all(ordinary) {
+            for component in path.split('/') {
+                EntryName::validate(component)?;
+            }
         }
-        Ok(Self(trimmed.to_owned()))
+        Ok(())
     }
 
     /// Whether this is the repository root.
@@ -47,9 +58,9 @@ impl RepoPath {
     #[must_use]
     pub fn join(&self, name: &EntryName) -> Self {
         if self.is_root() {
-            Self(name.as_str().to_owned())
+            Self(name.as_str().into())
         } else {
-            Self(format!("{}/{name}", self.0))
+            Self(format!("{}/{name}", self.0).into())
         }
     }
 
@@ -64,7 +75,7 @@ impl RepoPath {
         (!self.is_root()).then(|| self.clone()).into_iter().chain(
             self.0
                 .rmatch_indices('/')
-                .map(|(index, _)| Self(self.0[..index].to_owned())),
+                .map(|(index, _)| Self(self.0.slice(..index))),
         )
     }
 
@@ -76,7 +87,7 @@ impl RepoPath {
             || self.0 == ancestor.0
             || self
                 .0
-                .strip_prefix(&ancestor.0)
+                .strip_prefix(ancestor.as_str())
                 .is_some_and(|rest| rest.starts_with('/'))
     }
 
@@ -103,13 +114,12 @@ impl Field for RepoPath {
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let encoded = reader.prefixed_str()?;
-        let path = Self::new(encoded)?;
-        if path.as_str() == encoded {
-            Ok(path)
-        } else {
-            Err(DecodeError::NonCanonical("path"))
+        let encoded = reader.prefixed_string()?;
+        if encoded.starts_with('/') || encoded.ends_with('/') {
+            return Err(DecodeError::NonCanonical("path"));
         }
+        Self::validate(&encoded)?;
+        Ok(Self(encoded))
     }
 }
 
@@ -146,7 +156,14 @@ mod tests {
             path("src/main.rs").components().collect::<Vec<_>>(),
             ["src", "main.rs"]
         );
-        for invalid in ["a//b", "a/../b", "a/./b", ".origin/objects"] {
+        for invalid in [
+            "a//b",
+            "a/../b",
+            "a/./b",
+            ".origin/objects",
+            "a/\u{200d}.GiT/b",
+            "src/a\0b",
+        ] {
             assert!(RepoPath::new(invalid).is_err(), "{invalid:?}");
         }
     }

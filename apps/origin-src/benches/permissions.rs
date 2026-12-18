@@ -127,6 +127,7 @@ fn put(service: &OriginService, snapshot: TreeId) -> ChangeId {
     let description = EncodedObject::attachment(b"bench");
     let revision = Revision {
         timestamp: origin_shared::Timestamp(0),
+        work: origin_shared::object::work::Work::Snapshot,
         change: ChangeId::random().expect("the system has randomness"),
         predecessors: Vec::new(),
         base: Base::Acceptance(tip(service)),

@@ -169,6 +169,7 @@ impl<P: Platform> Session<'_, '_, P> {
         let _publishing = self.publishing(revision.change, id)?;
         let rebased = Revision {
             timestamp: self.store().now(),
+            work: origin_shared::object::work::Work::Snapshot,
             predecessors: vec![id],
             base: tip,
             snapshot: merge.tree,

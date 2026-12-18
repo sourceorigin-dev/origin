@@ -26,6 +26,7 @@ use origin_shared::api::{
 use origin_shared::event::{EventKind, Filter, Page};
 use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
 use origin_shared::object::DecodeError;
+use origin_shared::object::work::{Step, Work};
 use origin_shared::pack::{Pack, Packer, Part};
 use origin_shared::{
     AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, NodeKey, NodePublicKey, Object,
@@ -429,7 +430,13 @@ impl OriginService {
             }
         };
         let snapshot = match snapshot {
-            Err(StoreError::NotFound(_) | StoreError::Decode { .. }) => return Err(unknown()),
+            Err(
+                StoreError::NotFound(_)
+                | StoreError::Decode {
+                    source: DecodeError::WrongKind { .. },
+                    ..
+                },
+            ) => return Err(unknown()),
             snapshot => snapshot?,
         };
         if !reader.sees(record)? {
@@ -690,9 +697,12 @@ impl OriginService {
         let now = self.store.now();
         for object in pack.objects {
             let id = object.id();
-            let record = object
-                .decode()
-                .map_err(|source| ServiceError::Malformed { id, source })?;
+            let record = object.decode().map_err(|source| match source {
+                DecodeError::UnsupportedRecipeVersion(version) => {
+                    ServiceError::NewerRecipe { id, version }
+                }
+                source => ServiceError::Malformed { id, source },
+            })?;
             if !record.admissible_at(now) {
                 return Err(ServiceError::Future(id));
             }
@@ -812,6 +822,7 @@ impl OriginService {
         mut writer: Option<Writer<'_, Native>>,
         admin: impl Fn(&Principal) -> bool,
     ) -> Result<(), ServiceError> {
+        let mut snapshots = Snapshots::new(&self.store);
         for (id, record) in decoded {
             if self.store.contains(*id)? {
                 continue;
@@ -820,6 +831,26 @@ impl OriginService {
                 Object::Revision(revision) => {
                     if let Some(writer) = &mut writer {
                         writer.revision((*id).into(), revision)?;
+                    }
+                    if let Work::Plan(recipe) = &revision.work {
+                        for step in &recipe.steps {
+                            let (path, expected) = match step {
+                                Step::Write(w) | Step::DeleteLines(w) => (&w.path, Some(w.entry)),
+                                Step::Delete(path) => (path, None),
+                                _ => continue,
+                            };
+                            if path.is_root()
+                                || snapshots
+                                    .entry_at(revision.snapshot, path)?
+                                    .and_then(TreeEntry::file)
+                                    != expected
+                            {
+                                return Err(ServiceError::Malformed {
+                                    id: *id,
+                                    source: DecodeError::RecipeMismatch,
+                                });
+                            }
+                        }
                     }
                 }
                 Object::Statement(statement) => {
@@ -1740,6 +1771,16 @@ pub enum ServiceError {
     /// An author claimed a time outside the allowed clock skew.
     #[error("record {0} is more than five minutes in the future")]
     Future(ObjectId),
+    /// A submitted revision requires a newer reader.
+    #[error(
+        "the server cannot read revision {id} with recipe version {version}, please update the Origin server"
+    )]
+    NewerRecipe {
+        /// The submitted revision.
+        id: ObjectId,
+        /// The recipe version it requires.
+        version: u8,
+    },
     /// A put object isn't well formed.
     #[error("object {id} is malformed")]
     Malformed {
@@ -1816,6 +1857,7 @@ impl ServiceError {
             | Self::NotAFile(_)
             | Self::WrongKind { .. }
             | Self::Future(_)
+            | Self::NewerRecipe { .. }
             | Self::Malformed { .. }
             | Self::Acceptance(_)
             | Self::Missing { .. } => ErrorCode::BadRequest,
@@ -1930,6 +1972,7 @@ mod tests {
         let description = EncodedObject::attachment(b"");
         let revision = origin_shared::Revision {
             timestamp: origin_shared::Timestamp(0),
+            work: origin_shared::object::work::Work::Snapshot,
             change: origin_shared::ChangeId::from_bytes([1; 16]),
             predecessors: Vec::new(),
             base: origin_shared::Base::Acceptance(repo.tip(&TargetName::MAIN).acceptance),
@@ -1952,6 +1995,52 @@ mod tests {
             None,
         );
         (service, [description, payload, revision, conflict.encode()])
+    }
+
+    #[test]
+    fn push_checks_recorded_files_against_the_snapshot() {
+        use origin_shared::object::work::{Recipe, Write};
+
+        let repo = Repo::new("");
+        let (service, [description, _, revision, _]) = conflicted(&repo);
+        let mut revision = revision
+            .decode_as::<origin_shared::Revision>()
+            .expect("revision");
+        let path = RepoPath::new("a").expect("path");
+        let entry = TreeEntry {
+            kind: EntryKind::File,
+            id: EncodedObject::blob(b"other").id(),
+        };
+        for step in [
+            Step::Delete(path.clone()),
+            Step::Write(Write {
+                path: path.clone(),
+                entry,
+            }),
+        ] {
+            revision.work = Work::Plan(Box::new(Recipe {
+                input: revision.snapshot,
+                digest: Recipe::snapshot_digest(revision.snapshot),
+                steps: vec![step],
+            }));
+            let object = revision.encode();
+            let id = object.id();
+            let result = service.put_records(
+                &Caller::Owner,
+                Pack {
+                    objects: vec![description.clone(), object],
+                },
+            );
+            assert!(
+                matches!(result, Err(ServiceError::Malformed { id: rejected, source: DecodeError::RecipeMismatch }) if rejected == id)
+            );
+            assert!(
+                !service
+                    .store
+                    .contains(id)
+                    .expect("look up the rejected revision")
+            );
+        }
     }
 
     #[test]

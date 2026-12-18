@@ -157,6 +157,7 @@ impl Made {
         let description = EncodedObject::attachment(b"A change");
         let revision = Revision {
             timestamp: origin_shared::Timestamp(0),
+            work: origin_shared::object::work::Work::Snapshot,
             change,
             predecessors,
             base,
@@ -179,6 +180,7 @@ impl Made {
         let description = EncodedObject::attachment(b"A change");
         let revision = Revision {
             timestamp: origin_shared::Timestamp(0),
+            work: origin_shared::object::work::Work::Snapshot,
             change,
             predecessors: Vec::new(),
             base,
@@ -585,6 +587,7 @@ async fn puts_refuse_objects_named_as_another_kind() {
     let description = EncodedObject::attachment(b"A change");
     let revision = Revision {
         timestamp: origin_shared::Timestamp(0),
+        work: origin_shared::object::work::Work::Snapshot,
         change: change(1),
         predecessors: Vec::new(),
         base,
@@ -624,6 +627,7 @@ async fn puts_refuse_objects_named_as_another_kind() {
     .expect("`put_records` succeeds");
     let both = Revision {
         timestamp: origin_shared::Timestamp(0),
+        work: origin_shared::object::work::Work::Snapshot,
         change: change(3),
         predecessors: Vec::new(),
         base,

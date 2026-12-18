@@ -79,6 +79,7 @@ fn only_the_authors_conflicts_leave_a_revision_unresolved() {
         .expect("`write_all(std::slice::from_ref(&tree))` succeeds");
     let revision = |author: &str| Revision {
         timestamp: origin_shared::Timestamp(0),
+        work: origin_shared::object::work::Work::Snapshot,
         change: origin_shared::ChangeId::from_bytes([1; 16]),
         predecessors: Vec::new(),
         base: origin_shared::Base::Acceptance(EncodedObject::blob(b"base").id().into()),

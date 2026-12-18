@@ -1,7 +1,8 @@
 //! Target names, and the location of a target.
 
-use std::borrow::Cow;
 use std::fmt;
+
+use bytestring::ByteString;
 
 use crate::name::names;
 use crate::{AcceptanceId, TargetId};
@@ -19,9 +20,9 @@ names! {
 
 impl TargetName {
     /// The target holding `policy.toml`.
-    pub const POLICY: Self = Self(Cow::Borrowed("policy"));
+    pub const POLICY: Self = Self(ByteString::from_static("policy"));
     /// The target every repository starts with.
-    pub const MAIN: Self = Self(Cow::Borrowed("main"));
+    pub const MAIN: Self = Self(ByteString::from_static("main"));
 
     fn is_valid(name: &str) -> bool {
         name.split('/').all(|segment| {

@@ -146,7 +146,9 @@ impl std::str::FromStr for EntryKind {
 }
 
 /// One entry of a tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
 pub struct TreeEntry {
     /// What the entry points to.
     pub kind: EntryKind,
@@ -228,15 +230,16 @@ impl Field for Tree {
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut entries = BTreeMap::new();
-        let mut previous: Option<EntryName> = None;
         while reader.remaining() > 0 {
             let kind = EntryKind::from_byte(reader.u8()?)?;
-            let name = EntryName::new(reader.str_until_nul()?)?;
+            let name = EntryName::from_string(reader.string_until_nul()?)?;
             let id = ObjectId::read(reader)?;
-            if previous.as_ref().is_some_and(|previous| *previous >= name) {
+            if entries
+                .last_key_value()
+                .is_some_and(|(previous, _)| *previous >= name)
+            {
                 return Err(DecodeError::UnsortedTree);
             }
-            previous = Some(name.clone());
             entries.insert(name, TreeEntry { kind, id });
         }
         Ok(Self { entries })

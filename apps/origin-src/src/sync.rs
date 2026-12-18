@@ -682,7 +682,7 @@ impl<'a> Sync<'a> {
         for entry in entries {
             let body = entry.acceptance.body();
             let unverified = |why| SyncError::Unverified {
-                target: target.clone(),
+                target: Box::new(target.clone()),
                 seq: body.seq,
                 why,
             };
@@ -715,7 +715,7 @@ impl<'a> Sync<'a> {
         }
         let Some(to) = before.filter(|to| to.seq >= theirs.seq) else {
             return Err(SyncError::Unverified {
-                target,
+                target: Box::new(target),
                 seq: theirs.seq,
                 why: Unverified::Order,
             });
@@ -893,7 +893,7 @@ impl<'a> Sync<'a> {
             for (id, acceptance) in &chain.acceptances {
                 let body = acceptance.body();
                 let unverified = |why| SyncError::Unverified {
-                    target: chain.target.clone(),
+                    target: Box::new(chain.target.clone()),
                     seq: body.seq,
                     why,
                 };
@@ -2090,7 +2090,7 @@ pub enum SyncError {
     #[error("acceptance #{seq} of `{target}` from the remote doesn't verify: {why}")]
     Unverified {
         /// Its target.
-        target: TargetName,
+        target: Box<TargetName>,
         /// Its position on the chain.
         seq: u64,
         /// Why it doesn't verify.
@@ -2131,7 +2131,7 @@ pub enum SyncError {
         seq: u64,
     },
     /// The remote sent an object that doesn't decode.
-    #[error("the remote sent a malformed object {id}")]
+    #[error("cannot decode remote object {id}")]
     Malformed {
         /// The object.
         id: ObjectId,

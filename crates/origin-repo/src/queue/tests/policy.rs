@@ -117,6 +117,7 @@ fn policy_landings_keep_a_valid_policy() {
     );
     let encoded = Revision {
         timestamp: origin_shared::Timestamp(0),
+        work: origin_shared::object::work::Work::Snapshot,
         change: ChangeId::from_bytes([3; 16]),
         predecessors: Vec::new(),
         base: tip,

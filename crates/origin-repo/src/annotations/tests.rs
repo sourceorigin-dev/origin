@@ -67,6 +67,7 @@ pub(super) fn revision_on_state(
     .encode();
     let encoded = Revision {
         timestamp: origin_shared::Timestamp(0),
+        work: origin_shared::object::work::Work::Snapshot,
         change: ChangeId::from_bytes([change; 16]),
         predecessors: predecessors.to_vec(),
         base: Base::Acceptance(acceptance.id().into()),

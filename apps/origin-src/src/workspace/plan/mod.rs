@@ -356,6 +356,7 @@ impl Workspace {
     ) -> (RevisionId, Revision) {
         let revision = Revision {
             timestamp: self.store.now(),
+            work: origin_shared::object::work::Work::Snapshot,
             predecessors: vec![old],
             snapshot: edit.tree,
             author: self.config.user(),

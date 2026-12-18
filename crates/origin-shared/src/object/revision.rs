@@ -1,3 +1,4 @@
+use super::work::Work;
 use super::{ObjectKind, Record, fields, tagged};
 use crate::{AcceptanceId, AttachmentId, ChangeId, Principal, RecordId, RevisionId, TreeId};
 
@@ -26,6 +27,8 @@ pub struct Revision {
     pub author: Principal,
     /// When the author says they made this record.
     pub timestamp: super::Timestamp,
+    /// Operations recorded for this snapshot, if any.
+    pub work: Work,
 }
 
 fields!(Revision {
@@ -37,6 +40,7 @@ fields!(Revision {
     description,
     author,
     timestamp,
+    work,
 });
 
 impl Record for Revision {

@@ -70,7 +70,7 @@ Encodings in detail:
   `u32` length then UTF-8, lists are a `u32` count then the items, and options
   and enums are a tag byte then the value.
 
-Each record ends its body with a UTC timestamp in milliseconds since the
+Each record has a UTC timestamp in milliseconds since the
 Unix epoch, encoded as a little-endian `u64`. JSON carries this value as a
 decimal string to preserve all 64 bits. A revision or statement
 reports its author's clock. Push and fetch accept old offline work and refuse
@@ -84,6 +84,47 @@ The [canonical vectors](../crates/origin-shared/src/object/vectors.txt)
 give the full BLAKE3 ID and hexadecimal bytes of each
 [sample](../crates/origin-shared/src/object/tests.rs), in order.
 
+Before 0.1.0, formats may change without a migration. Origin 0.1.0
+sets the compatibility baseline. Newer clients must read its history.
+After that, format changes require a 0.x.0 release. Patch releases keep
+the format unchanged. Storage migrations must preserve the original
+record bytes, IDs and signed history.
+
+Every revision carries a work tag after the author's timestamp.
+Tag `0` records a snapshot alone. Tag `2` introduces a version 2 recipe
+with the input tree ID, the plan digest and a list of steps. Positions
+and lengths are little-endian u64 values. Each path is a repository-relative
+UTF-8 string prefixed by its byte length as a little-endian u32.
+
+A write records the path, file kind and blob ID in the resulting snapshot.
+For example, editing `src/lib.rs` records that path, the regular file kind
+and the ID of the complete edited file. The bytes stay in the blob.
+Deleting lines leaves a file entry, even for an empty file. Deleting the
+file records just its path in a separate delete step. On push, Origin
+checks these entries and deletions against the snapshot.
+
+Renames and writes that follow a rename record the source and destination
+paths. A move records both paths, the number of source lines and the
+number of destination lines it replaced just before the gap. The latter
+is zero for an insertion. Move step tag `8` also records an optional
+one-based start and line count in the resulting file. The result can
+be longer or shorter than the source. A split can produce several move steps,
+each with its own source and output range. A missing output range
+means the reader cannot assume a unique destination.
+Readers and writers must agree on the move format. Earlier pre-0.1.0
+moves with step tag `3` have no migration.
+
+When a rebase follows a rename, the move also
+keeps the original pair of paths. A resolution references a byte range
+in the result.
+
+Upgrade the CLI, SDK, server and CI plugin together. The pre-0.1.0 recipes
+that stored path digests under tag `1` have no migration.
+
+Upgrade readers before sharing a new recipe version. A client reading
+a newer recipe asks for a client update. A server rejecting one on push
+asks for a server update.
+
 ```rust
 /// One immutable version of a change.
 struct Revision {
@@ -95,6 +136,7 @@ struct Revision {
     description: AttachmentId,      // the intent, written for humans and agents
     author: Principal,
     timestamp: Timestamp,
+    work: Work,
 }
 
 /// An attributable claim about another record.
@@ -1174,7 +1216,8 @@ Reading:
 - A revision is visible when it changes a path the caller reads.
 - Unreadable files keep their place in trees, but their content is never
   sent. A clone records the user's rights and leaves withheld paths out of the
-  working copy.
+  working copy. A visible revision includes its whole recipe, so readers
+  can see paths and blob IDs for withheld files.
 - A statement and its attachment are visible with its subject. For a
   revision that also changes a readable path, this includes conflict paths,
   object ids and line ranges on withheld paths. The landing API omits

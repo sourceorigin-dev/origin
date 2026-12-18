@@ -1,7 +1,8 @@
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
+
+use bytestring::ByteString;
 
 use super::{DecodeError, Field, ObjectKind, Reader, Record, fields, tagged};
 use crate::name::names;
@@ -242,18 +243,18 @@ names! {
 
 impl Kind {
     /// The author gave up the change. The payload says why.
-    pub const ABANDON: Self = Self(Cow::Borrowed("core.abandon"));
+    pub const ABANDON: Self = Self(ByteString::from_static("core.abandon"));
     /// A landing could not merge the record into the target. The payload lists
     /// the conflicting paths.
-    pub const BLOCKED: Self = Self(Cow::Borrowed("core.blocked"));
+    pub const BLOCKED: Self = Self(ByteString::from_static("core.blocked"));
     /// The author left conflicts in the revision. The payload lists the paths
     /// and what the merge wrote there.
-    pub const CONFLICT: Self = Self(Cow::Borrowed("core.conflict"));
+    pub const CONFLICT: Self = Self(ByteString::from_static("core.conflict"));
     /// The change has more than one head.
-    pub const DIVERGENT: Self = Self(Cow::Borrowed("core.divergent"));
+    pub const DIVERGENT: Self = Self(ByteString::from_static("core.divergent"));
 
     /// The digest of the plan that produced the revision.
-    pub const PLAN: Self = Self(Cow::Borrowed("origin.plan"));
+    pub const PLAN: Self = Self(ByteString::from_static("origin.plan"));
 
     /// Whether the kind is reserved for origin itself: it starts with
     /// `core.`.

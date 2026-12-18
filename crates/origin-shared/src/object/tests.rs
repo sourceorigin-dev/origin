@@ -29,6 +29,7 @@ fn id<T: From<ObjectId>>(seed: &str) -> T {
 fn sample_revision() -> Revision {
     Revision {
         timestamp: Timestamp(0x0102_0304_0506_0708),
+        work: crate::object::work::Work::Snapshot,
         change: ChangeId::from_bytes([7; 16]),
         predecessors: vec![id("old")],
         base: Base::Acceptance(id("main")),
@@ -84,7 +85,26 @@ pub(crate) fn sample_acceptance() -> Acceptance {
     .sign(&sample_key())
 }
 
-fn samples() -> [Object; 8] {
+fn samples() -> [Object; 11] {
+    use super::work::{Choice, Paths, Recipe, Step, Transfer, Work};
+    let plan = |steps| {
+        Object::Revision(Revision {
+            work: Work::Plan(Box::new(Recipe {
+                input: id("input"),
+                digest: Digest::of(b"plan"),
+                steps,
+            })),
+            ..sample_revision()
+        })
+    };
+    let write = || work::Write {
+        path: RepoPath::new("run.sh").expect("path"),
+        entry: *sample_tree().get("run.sh").expect("file"),
+    };
+    let paths = |from: &str, to: &str| Paths {
+        from: RepoPath::new(from).expect("path"),
+        to: RepoPath::new(to).expect("path"),
+    };
     [
         Object::Blob(b"hello\n".to_vec()),
         Object::Blob(Vec::new()),
@@ -94,6 +114,31 @@ fn samples() -> [Object; 8] {
         Object::Revision(sample_revision()),
         Object::Statement(sample_statement()),
         Object::Acceptance(sample_acceptance()),
+        plan(vec![
+            Step::Write(write()),
+            Step::Delete(RepoPath::new("deleted").expect("path")),
+            Step::Rename(paths("old", "new")),
+            Step::Move(Transfer {
+                original: None,
+                paths: paths("a", "b"),
+                start: 5,
+                count: 2,
+                before: 257,
+                replaced: 3,
+                output: Some(work::Span {
+                    start: 254,
+                    count: 4,
+                }),
+            }),
+        ]),
+        plan(vec![Step::Resolve(Choice {
+            path: RepoPath::new("lib.rs").expect("path"),
+            id: Digest::of(b"conflict"),
+            expected: Digest::of(b"marked"),
+            offset: 513,
+            length: 7,
+        })]),
+        plan(vec![Step::DeleteLines(write())]),
     ]
 }
 
@@ -247,4 +292,18 @@ fn typed_decoders_check_the_kind() {
     let statement = sample_statement().encode();
     assert!(statement.decode_as::<Statement>().is_ok());
     assert!(statement.decode_as::<Revision>().is_err());
+}
+
+#[test]
+fn distinguishes_new_recipe_versions_from_malformed_revisions() {
+    let decode = |work: &[u8]| {
+        let mut bytes = sample_revision().encode().into_bytes();
+        bytes.pop();
+        bytes.extend_from_slice(work);
+        EncodedObject::hash(bytes).decode_as::<Revision>()
+    };
+    assert_eq!(decode(&[]), Err(DecodeError::Truncated));
+    assert_eq!(decode(&[1]), Err(DecodeError::RetiredRecipe));
+    assert_eq!(decode(&[2]), Err(DecodeError::Truncated));
+    assert_eq!(decode(&[3]), Err(DecodeError::UnsupportedRecipeVersion(3)));
 }
