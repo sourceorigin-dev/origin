@@ -4085,6 +4085,17 @@
             "$ref": "#/components/schemas/LineRange",
             "description": "Lines on the first side. For a landing, the proposed change or source target."
           },
+          "projection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Projection",
+                "description": "A pending explicit decision in a marker-free working copy."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "theirs": {
             "$ref": "#/components/schemas/LineRange",
             "description": "Lines on the second side. For a landing, the destination target."
@@ -4828,6 +4839,35 @@
         "examples": [
           "group:runners"
         ]
+      },
+      "Projection": {
+        "type": "object",
+        "description": "Inputs and working-copy location of a marker-free overlap.",
+        "required": [
+          "source",
+          "target"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/RevisionId",
+            "description": "Revision before the pull."
+          },
+          "span": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LineRange",
+                "description": "Provisional lines. Absent after manual edits to the file."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/AcceptanceId",
+            "description": "Target tip merged into the revision."
+          }
+        }
       },
       "PromoteRequest": {
         "type": "object",

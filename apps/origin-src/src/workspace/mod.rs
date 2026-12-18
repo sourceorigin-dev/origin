@@ -1357,7 +1357,7 @@ impl Workspace {
         );
         for (path, hunks) in conflicts.hunks() {
             for hunk in hunks {
-                if let Some(block) = hunk.marked {
+                if let Some(block) = hunk.marked.or_else(|| hunk.projection?.span) {
                     println!(
                         "    {path}:{}  ours {}, theirs {}, base {}",
                         block.start, hunk.ours, hunk.theirs, hunk.base
@@ -1656,6 +1656,9 @@ impl Workspace {
 /// A failure to operate on a working copy.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
+    /// A structured pull requires a current, conflict-free revision.
+    #[error("structured pull requires a current, conflict-free change based directly on a target")]
+    StructuredPull,
     /// No repository was found.
     #[error("not in an origin repository: {} or its parents have no `.origin` directory", .0.display())]
     NotFound(PathBuf),
