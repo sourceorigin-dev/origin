@@ -66,8 +66,8 @@ pub(super) struct Candidate {
     /// The target's snapshot once it lands.
     pub(super) state: TreeId,
     /// The objects the merge made, to write first.
-    pub(super) trees: Vec<EncodedObject>,
-    /// The revision checked, if it is new, to write after the trees: a rebased
+    pub(super) objects: Vec<EncodedObject>,
+    /// The revision checked, if it is new, to write after the snapshot: a rebased
     /// revision, or the merge of a target landing.
     pub(super) revision: Option<EncodedObject>,
 }
@@ -160,7 +160,7 @@ impl<P: Platform> Session<'_, '_, P> {
                 source: Source::Revision(id),
                 subject: RecordId::Revision(id),
                 state: merge.tree,
-                trees: merge.trees,
+                objects: merge.objects,
                 revision: None,
             });
         }
@@ -181,7 +181,7 @@ impl<P: Platform> Session<'_, '_, P> {
             source: Source::Revision(rebased_id),
             subject: RecordId::Revision(rebased_id),
             state: merge.tree,
-            trees: merge.trees,
+            objects: merge.objects,
             revision: Some(rebased),
         })
     }
@@ -199,16 +199,16 @@ impl<P: Platform> Session<'_, '_, P> {
     }
 
     /// Checks the policy for `candidate`, and lands it if its evidence is there
-    /// or else keeps it waiting. Writes the records in layers, each durable
-    /// before the next refers to it: the trees, then the rebased revision, then
-    /// the promoted statements and the acceptance. It [holds the
+    /// or else keeps it waiting. Makes each layer durable before the next
+    /// refers to it. Writes blobs and trees before any new revision, then
+    /// promoted statements before the acceptance. It [holds the
     /// objects](Store::hold_objects) throughout, because the promotions refer
     /// to their originals' payloads without writing them.
     pub(super) fn submit(&mut self, candidate: Candidate) -> Result<Landing, LandError> {
         let store = self.queue.store;
         let _held = store.hold_objects()?;
-        if !candidate.trees.is_empty() {
-            store.write_all(&candidate.trees)?;
+        if !candidate.objects.is_empty() {
+            store.write_all(&candidate.objects)?;
         }
         if !self.queue.paths.writes_all() {
             for change in store.diff(self.state, candidate.state)? {
@@ -342,10 +342,7 @@ impl<P: Platform> Session<'_, '_, P> {
             onto: self.onto.clone(),
             proposal,
             subject,
-            blocked: Blocked::Conflict {
-                statement,
-                paths: conflicts.paths(),
-            },
+            blocked: conflicts.blocked(statement),
             expires: self.queue.submitter.expires(),
         };
         self.keep(&pending)?;

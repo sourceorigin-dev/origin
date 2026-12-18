@@ -15,7 +15,10 @@ fn conflicts_block_until_a_revision_merges() {
         panic!("{blocked:?}")
     };
     assert_eq!(pending.subject, RecordId::Revision(two));
-    let Blocked::Conflict { statement, paths } = &pending.blocked else {
+    let Blocked::Conflict {
+        statement, paths, ..
+    } = &pending.blocked
+    else {
         panic!("{pending:?}")
     };
     assert_eq!(
@@ -51,6 +54,7 @@ fn unresolved_conflicts_never_land() {
     let path = RepoPath::new("file").expect("`RepoPath::new()` succeeds");
     let conflicts = |content: &str| {
         Conflicts::new(vec![Conflicted {
+            hunks: Vec::new(),
             path: path.clone(),
             written: Some(EncodedObject::blob(content.as_bytes()).id()),
         }])

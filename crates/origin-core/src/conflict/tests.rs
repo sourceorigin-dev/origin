@@ -31,10 +31,12 @@ fn a_path_resolves_once_its_entry_changes() {
     };
     let conflicts = Conflicts::new(vec![
         Conflicted {
+            hunks: Vec::new(),
             path: path("file"),
             written: Some(marked.id()),
         },
         Conflicted {
+            hunks: Vec::new(),
             path: path("removed"),
             written: None,
         },
@@ -85,6 +87,7 @@ fn only_a_user_author_leaves_a_revision_unresolved() {
     };
     let subject = RecordId::Revision(revision("user:ada").encode().id().into());
     let conflicts = Conflicts::new(vec![Conflicted {
+        hunks: Vec::new(),
         path: path("file"),
         written: None,
     }]);
@@ -122,16 +125,19 @@ fn only_a_user_author_leaves_a_revision_unresolved() {
 fn newer_conflicts_replace_older_ones() {
     let older = Conflicts::new(vec![
         Conflicted {
+            hunks: Vec::new(),
             path: path("a"),
             written: None,
         },
         Conflicted {
+            hunks: Vec::new(),
             path: path("b"),
             written: None,
         },
     ]);
     let id = EncodedObject::blob(b"newer").id();
     let newer = Conflicts::new(vec![Conflicted {
+        hunks: Vec::new(),
         path: path("b"),
         written: Some(id),
     }]);
@@ -140,10 +146,12 @@ fn newer_conflicts_replace_older_ones() {
         both,
         Conflicts::new(vec![
             Conflicted {
+                hunks: Vec::new(),
                 path: path("a"),
                 written: None,
             },
             Conflicted {
+                hunks: Vec::new(),
                 path: path("b"),
                 written: Some(id),
             },
@@ -167,4 +175,198 @@ fn marks_both_sides() {
         "a removed side is empty"
     );
     assert_eq!(Conflicts::mark(b"\0binary", b"text", ["a", "b"]), None);
+}
+
+#[test]
+fn overlapping_edits_merge_once_or_conflict_in_either_order() {
+    for (base, left, right, expected) in [
+        ("x\na\nb\na\nb\n", "X\na\nb\n", "x\na\nb\n", None),
+        ("a\nx\na\n", "a\n", "x\na\n", None),
+        ("x\na\na\n", "a\n", "x\na\n", None),
+        ("a\n", "x\na\na\n", "a\na\n", None),
+        ("x\ny\na\na\n", "X\na\n", "x\ny\na\nZ\n", None),
+        ("a\na\nold\n", "a\nX\n", "Y\na\nold\n", None),
+        (
+            "a\na\na\nb\nb\n",
+            "X\na\na\nb\n",
+            "a\na\na\nb\n",
+            Some("X\na\na\nb\n"),
+        ),
+        (
+            "a\na\na\na\na\n",
+            "x1\nx2\na\na\na\ny1\ny2\ny3\n",
+            "a\na\na\na\nZ\n",
+            None,
+        ),
+        ("f\nt\n", "t\nt\n", "f\nf\n", Some("t\nf\n")),
+        ("old\na\na\n", "a\nX\n", "old\na\nY\n", None),
+        ("a\na\na\nb\n", "x\na\na\n", "y\na\na\nb\n", None),
+        (
+            "a\na\na\nb\n",
+            "x\na\na\n",
+            "x\na\na\nb\n",
+            Some("x\na\na\n"),
+        ),
+        (
+            "a\na\na\na\na\n",
+            "x\na\nx\na\nx\n",
+            "a\ny\na\na\na\n",
+            Some("x\ny\nx\na\nx\n"),
+        ),
+        (
+            "a\na\na\na\na\n",
+            "x\na\nx\na\nx\n",
+            "y\na\na\na\na\n",
+            None,
+        ),
+        ("p\na\nb\nc\n", "P\nc\n", "P\na\n", None),
+        ("a\nb\nc\n", "X\nY\nZ\nc\n", "X\nY\nZ\nB\n", None),
+        ("a\nb\n", "x\nA\nb\n", "x\na\nb\n", Some("x\nA\nb\n")),
+        ("a\nb\n", "x\nA\nb\n", "y\na\nb\n", None),
+        ("a\nb\n", "A\nb\n", "A\nB\n", Some("A\nB\n")),
+        ("a\nb\n", "a\nb", "a\nb\nc\n", None),
+        ("a\nb\n", "a\n", "a\nB\n", None),
+        ("a\n}\n}\n", "x\na\n}\n", "a\n}\n", Some("x\na\n}\n")),
+        ("a\nb\n", "A\nX\nb\n", "a\nX\nB\n", None),
+        ("a\n", "A\nx", "a\nx", Some("A\nx")),
+        (
+            "a\na\na\nb\n",
+            "x\na\na\nB\n",
+            "a\nx\na\nb\n",
+            Some("x\nx\na\nB\n"),
+        ),
+        ("a\na\na\nb\n", "x\na\na\nB\n", "y\na\na\nb\n", None),
+    ] {
+        for (ours, theirs) in [(left, right), (right, left)] {
+            let result = TextMerge::merge(
+                base.as_bytes(),
+                ours.as_bytes(),
+                theirs.as_bytes(),
+                None,
+                [&[]; 3],
+                None,
+            );
+            assert_eq!(
+                result.content.as_deref(),
+                expected.map(str::as_bytes),
+                "{ours:?}, {theirs:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_interior_edit_keeps_the_insertion_at_the_far_edge_in_the_conflict() {
+    let result = TextMerge::merge(
+        b"a\nb\nc\n",
+        b"A\nB\nX\nc\n",
+        b"a\nY\nb\nZ\nc\n",
+        Some(["ours", "main"]),
+        [&[]; 3],
+        None,
+    );
+    assert_eq!(result.hunks[0].theirs, LineRange { start: 1, count: 4 });
+    assert_eq!(
+        result.content.as_deref(),
+        Some(b"<<<<<<< ours\nA\nB\nX\n=======\na\nY\nb\nZ\n>>>>>>> main\nc\n".as_slice())
+    );
+}
+
+#[test]
+fn untagged_blocks_require_a_path_decision_after_edits() {
+    let line = LineRange { start: 1, count: 1 };
+    let hunk = ConflictHunk {
+        id: None,
+        base: line,
+        ours: line,
+        theirs: line,
+        marked: Some(LineRange { start: 1, count: 5 }),
+    };
+    let mut entry = Conflicted {
+        path: path("file"),
+        written: None,
+        hunks: vec![hunk],
+    };
+    let old = b"<<<<<<< ours\na\n=======\nb\n>>>>>>> main\n";
+    entry.relocate(old, b"edited\n", Match::Boundaries);
+    assert_eq!(
+        entry.hunks,
+        [ConflictHunk {
+            marked: None,
+            ..hunk
+        }]
+    );
+    entry.relocate(old, b"edited\n", Match::IntactBlock);
+    assert_eq!(entry.hunks, Vec::<ConflictHunk>::new());
+}
+
+#[test]
+fn identical_conflicts_keep_their_ids_through_reordering_and_partial_edits() {
+    let path = path("src/a");
+    let origin = Origin {
+        path: &path,
+        entries: [None; 3],
+    };
+    let mut entry = Conflicted {
+        path: path.clone(),
+        written: None,
+        hunks: vec![],
+    };
+    let mut blocks = Vec::new();
+    for i in 0..5 {
+        let id = Some(origin.id(i));
+        let mut bytes = Vec::new();
+        Conflicts::write_markers(&mut bytes, b"x", b"y", ["ours", "main"], id);
+        blocks.push(bytes);
+        let source = (i..i + 1).into();
+        entry.hunks.push(ConflictHunk {
+            id,
+            base: source,
+            ours: source,
+            theirs: source,
+            marked: Some((5 * i..5 * i + 5).into()),
+        });
+    }
+    let old = blocks.concat();
+    for mask in 0..32 {
+        for shift in 0..5 {
+            let mut edited = Vec::new();
+            let mut expected = Vec::new();
+            for i in (0..5)
+                .map(|i| (i + shift) % 5)
+                .rev()
+                .filter(|i| mask & (1 << i) != 0)
+            {
+                let start = Conflicts::lines(&edited).count();
+                edited.extend_from_slice(&blocks[i]);
+                expected.push(ConflictHunk {
+                    marked: Some((start..start + 5).into()),
+                    ..entry.hunks[i]
+                });
+            }
+            let mut draft = entry.clone();
+            draft.relocate(&old, &edited, Match::Boundaries);
+            assert_eq!(draft.hunks, expected);
+            edited
+                .iter_mut()
+                .filter(|b| **b == b'x')
+                .for_each(|b| *b = b'z');
+            draft.relocate(&old, &edited, Match::Boundaries);
+            assert_eq!(draft.hunks, expected);
+            draft.relocate(&old, &edited, Match::IntactBlock);
+            assert_eq!(draft.hunks, Vec::<ConflictHunk>::new());
+        }
+    }
+    for ambiguous in [
+        blocks[0].repeat(2),
+        Conflicts::lines(&blocks[0])
+            .next()
+            .expect("opening marker")
+            .to_vec(),
+    ] {
+        let mut draft = entry.clone();
+        draft.relocate(&old, &ambiguous, Match::Boundaries);
+        assert_eq!(draft.hunks.len(), 1);
+        assert_eq!(draft.hunks[0].marked, None);
+    }
 }

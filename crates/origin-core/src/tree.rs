@@ -13,12 +13,13 @@ use std::path::PathBuf;
 
 use origin_platform::Platform;
 use origin_shared::access::{Level, PathAccess};
+use origin_shared::landing::ConflictHunk;
 use origin_shared::{
     Base, Digest, EncodedObject, EntryKind, EntryName, InputSource, Inputs, ObjectId, Record,
     RecordId, RepoPath, Tree, TreeEntry, TreeId,
 };
 
-use crate::conflict::{Conflicted, Conflicts};
+use crate::conflict::{Conflicted, Conflicts, Origin, TextMerge};
 use crate::store::{Batch, Store, StoreError};
 
 /// A file that differs between two trees.
@@ -131,15 +132,19 @@ pub struct Merge {
     /// The merged tree, holding both sides' changes. Where they conflict, it
     /// holds what the kind of merge leaves there.
     pub tree: TreeId,
-    /// The trees the merge made, which the store may not have yet.
-    pub trees: Vec<EncodedObject>,
-    /// The files with conflict markers that a
-    /// [marked](Store::merge_marked) merge made, which the store may not have
-    /// yet either.
-    pub files: Vec<EncodedObject>,
-    /// The paths both sides changed in different ways, with what the merge
-    /// left at each.
+    /// New blobs and trees to store before publishing the snapshot.
+    pub objects: Vec<EncodedObject>,
+    /// The paths the merge could not combine, with what it left at each.
     pub conflicts: Conflicts,
+}
+
+impl Merge {
+    fn blob(&mut self, kind: EntryKind, bytes: &[u8]) -> TreeEntry {
+        let file = EncodedObject::blob(bytes);
+        let id = file.id();
+        self.objects.push(file);
+        TreeEntry { kind, id }
+    }
 }
 
 /// What a merge leaves at a path both sides changed in different ways.
@@ -147,26 +152,21 @@ pub struct Merge {
 enum OnConflict<'l> {
     /// Our version.
     KeepOurs,
-    /// Both versions between conflict markers labeled with these labels; see
-    /// [`Conflicts::mark`].
-    Mark([&'l str; 2]),
+    /// Mark each unresolved text overlap with these labels.
+    Mark([&'l str; 2], [&'l Conflicts; 3]),
     /// `Store::UNKNOWN`, an entry neither side can have.
     Unknown,
 }
 
 impl<P: Platform> Store<P> {
-    /// Merges `ours` and `theirs`, two trees made from `base`, file by file. A
-    /// path that one side changed takes that side's version. A path both sides
-    /// changed differently is a conflict, and the merge keeps `ours`. So two
-    /// sides that changed different files of a directory merge cleanly. Without
-    /// a base, every path either side has counts as changed. A withheld
-    /// directory that both sides changed is a conflict, like a file. Subtrees
-    /// with equal ids are never read, so the cost follows the size of the
-    /// changes.
+    /// Combines changes from `ours` and `theirs` relative to `base`. Merges
+    /// readable text files present in all three trees by line. Keeps `ours`
+    /// at unresolved paths, including those with missing blobs. Without a
+    /// base, every path on either side counts as added.
     ///
     /// # Errors
     ///
-    /// Fails if a tree that differs cannot be read.
+    /// Fails if a required tree is missing or a tree or blob cannot be read or decoded.
     pub fn merge(
         &self,
         base: Option<TreeId>,
@@ -176,10 +176,10 @@ impl<P: Platform> Store<P> {
         self.merge_with(base, ours, theirs, OnConflict::KeepOurs)
     }
 
-    /// Merges like [`Store::merge`], but where both sides changed a text
-    /// file, the merged file holds both versions between conflict markers
-    /// labeled with `labels` (see [`Conflicts::mark`]). Binary files, and paths
-    /// that are a directory on either side, keep `ours`.
+    /// Merges like [`Store::merge`], marking just the unresolved text
+    /// overlaps with `labels` (see [`Conflicts::mark`]). Treats each recorded
+    /// block as one unit. `conflicts` lists the blocks for `base`, `ours`
+    /// and `theirs`, in that order. Keeps `ours` for unmarkable conflicts.
     ///
     /// # Errors
     ///
@@ -190,8 +190,9 @@ impl<P: Platform> Store<P> {
         ours: TreeId,
         theirs: TreeId,
         labels: [&str; 2],
+        conflicts: [&Conflicts; 3],
     ) -> Result<Merge, StoreError> {
-        self.merge_with(base, ours, theirs, OnConflict::Mark(labels))
+        self.merge_with(base, ours, theirs, OnConflict::Mark(labels, conflicts))
     }
 
     /// The entry a merge of merge bases leaves where they conflict. Its id
@@ -203,14 +204,13 @@ impl<P: Platform> Store<P> {
         id: ObjectId::from_bytes([0; ObjectId::LEN]),
     };
 
-    /// Merges like [`Store::merge`], but puts `Store::UNKNOWN` where both
-    /// sides changed a path. This is how several merge bases become one, so
-    /// that a merge from the result conflicts at those paths unless both sides
-    /// agree.
+    /// Merges like [`Store::merge`], placing an unknown entry at unresolved
+    /// paths. A later merge using this base conflicts there unless both
+    /// sides agree.
     ///
     /// # Errors
     ///
-    /// Fails if a tree that differs cannot be read.
+    /// Fails if a required tree is missing or a tree or blob cannot be read or decoded.
     pub fn merge_bases(
         &self,
         base: Option<TreeId>,
@@ -229,8 +229,7 @@ impl<P: Platform> Store<P> {
     ) -> Result<Merge, StoreError> {
         let mut merge = Merge {
             tree: ours,
-            trees: Vec::new(),
-            files: Vec::new(),
+            objects: Vec::new(),
             conflicts: Conflicts::default(),
         };
         let merged = self.merge_dir(
@@ -246,13 +245,11 @@ impl<P: Platform> Store<P> {
         } else {
             let empty = Tree::default().encode();
             let id = empty.id().into();
-            merge.trees.push(empty);
+            merge.objects.push(empty);
             id
         };
-        merge.trees.sort_unstable_by_key(EncodedObject::id);
-        merge.trees.dedup_by_key(|tree| tree.id());
-        merge.files.sort_unstable_by_key(EncodedObject::id);
-        merge.files.dedup_by_key(|file| file.id());
+        merge.objects.sort_unstable_by_key(EncodedObject::id);
+        merge.objects.dedup_by_key(|object| object.id());
         Ok(merge)
     }
 
@@ -316,17 +313,7 @@ impl<P: Platform> Store<P> {
                     id: tree.into(),
                 })
             } else {
-                let written = match on_conflict {
-                    OnConflict::KeepOurs => ours,
-                    OnConflict::Mark(labels) => self.mark(ours, theirs, labels, merge)?,
-                    OnConflict::Unknown => Some(Self::UNKNOWN),
-                };
-                // INVARIANT: paths come in order, each once.
-                merge.conflicts.push(Conflicted {
-                    path: dir.join(name),
-                    written: written.map(|entry| entry.id),
-                });
-                written
+                self.merge_file(dir.join(name), [base, ours, theirs], on_conflict, merge)?
             };
             if let Some(entry) = entry {
                 merged.insert(name.clone(), entry);
@@ -337,43 +324,103 @@ impl<P: Platform> Store<P> {
         }
         let encoded = merged.encode();
         let id = encoded.id().into();
-        merge.trees.push(encoded);
+        merge.objects.push(encoded);
         Ok(Some(id))
     }
 
-    /// Returns the entry of a file both sides changed, `ours` and `theirs`,
-    /// that holds both versions between conflict markers, and adds the new
-    /// file to `merge`. A side that removed the file counts as empty. Keeps
-    /// `ours` if either side isn't a regular file, or is binary or missing from
-    /// the store.
-    fn mark(
+    /// Merges regular text files and their executable bits. Returns the entry
+    /// selected by `mode` for conflicts and records any unresolved ranges in
+    /// `merge`. Fails if a blob cannot be read or decoded.
+    fn merge_file(
         &self,
-        ours: Option<TreeEntry>,
-        theirs: Option<TreeEntry>,
-        labels: [&str; 2],
+        path: RepoPath,
+        [base, ours, theirs]: [Option<TreeEntry>; 3],
+        mode: OnConflict<'_>,
         merge: &mut Merge,
     ) -> Result<Option<TreeEntry>, StoreError> {
-        let content = |entry: Option<TreeEntry>| match entry {
-            None => Ok(Some(Vec::new())),
-            Some(entry) if matches!(entry.kind, EntryKind::File | EntryKind::Executable) => {
-                self.try_blob(entry.id)
+        let (labels, recorded) = match mode {
+            OnConflict::Mark(labels, conflicts) => {
+                (Some(labels), conflicts.map(|side| side.at(&path)))
             }
-            Some(_) => Ok(None),
+            _ => (None, [&[][..]; 3]),
         };
-        let (Some(our_content), Some(their_content)) = (content(ours)?, content(theirs)?) else {
-            return Ok(ours);
+        let mut written = match mode {
+            OnConflict::Unknown => Some(Self::UNKNOWN),
+            _ => ours,
         };
-        let Some(marked) = Conflicts::mark(&our_content, &their_content, labels) else {
-            return Ok(ours);
-        };
-        let file = EncodedObject::blob(&marked);
-        let kind = ours.or(theirs).map_or(EntryKind::File, |entry| entry.kind);
-        let entry = TreeEntry {
-            kind,
-            id: file.id(),
-        };
-        merge.files.push(file);
-        Ok(Some(entry))
+        let base = base.filter(|entry| *entry != Self::UNKNOWN);
+        let entries = [base, ours, theirs];
+        let mut hunks = Vec::new();
+        if self.read_access().is_none_or(|access| access.reads(&path))
+            && let Some([original, left, right]) = self.text_inputs(entries)?
+        {
+            let kind = match (base, ours, theirs) {
+                (Some(base), Some(ours), Some(theirs)) if base.kind == ours.kind => theirs.kind,
+                _ => ours.or(theirs).map_or(EntryKind::File, |entry| entry.kind),
+            };
+            let origin = Origin {
+                path: &path,
+                entries,
+            };
+            if entries.iter().all(Option::is_some) {
+                let text =
+                    TextMerge::merge(&original, &left, &right, labels, recorded, Some(origin));
+                hunks = text.hunks;
+                if let Some(content) = text.content {
+                    written = Some(merge.blob(kind, &content));
+                    if hunks.is_empty() {
+                        return Ok(written);
+                    }
+                }
+            } else if let Some(labels) = labels {
+                let id = Some(origin.id(0));
+                let mut marked = Vec::new();
+                Conflicts::write_markers(&mut marked, &left, &right, labels, id);
+                let span =
+                    |bytes: &[u8]| (0..bytes.split_inclusive(|&b| b == b'\n').count()).into();
+                hunks.push(ConflictHunk {
+                    id,
+                    base: span(&original),
+                    ours: span(&left),
+                    theirs: span(&right),
+                    marked: Some(span(&marked)),
+                });
+                written = Some(merge.blob(kind, &marked));
+            }
+        }
+        // INVARIANT: paths come in order, each once.
+        merge.conflicts.push(Conflicted {
+            path,
+            written: written.map(|entry| entry.id),
+            hunks,
+        });
+        Ok(written)
+    }
+
+    /// Returns the three text inputs, treating absent entries as empty.
+    /// Returns `None` for missing blobs, binary content or non-file entries.
+    /// Fails if a blob cannot be read or decoded.
+    fn text_inputs(
+        &self,
+        entries: [Option<TreeEntry>; 3],
+    ) -> Result<Option<[Vec<u8>; 3]>, StoreError> {
+        let mut inputs = [Vec::new(), Vec::new(), Vec::new()];
+        for (entry, bytes) in entries.into_iter().zip(&mut inputs) {
+            let Some(entry) = entry else { continue };
+            if entry == Self::UNKNOWN
+                || !matches!(entry.kind, EntryKind::File | EntryKind::Executable)
+            {
+                return Ok(None);
+            }
+            let Some(text) = self.try_blob(entry.id)? else {
+                return Ok(None);
+            };
+            if text.contains(&0) {
+                return Ok(None);
+            }
+            *bytes = text;
+        }
+        Ok(Some(inputs))
     }
 }
 
@@ -1095,14 +1142,17 @@ mod tests {
         assert_eq!(files(&store, merge.tree), files(&store, expected));
         assert_eq!(merge.tree, expected, "trees are canonical");
         assert!(
-            merge.trees.iter().any(|tree| tree.id() == expected.into()),
+            merge
+                .objects
+                .iter()
+                .any(|tree| tree.id() == expected.into()),
             "the merged trees are returned to be written"
         );
 
         let unchanged = store
             .merge(Some(base), ours, base)
             .expect("the trees merge");
-        assert_eq!((unchanged.tree, unchanged.trees), (ours, Vec::new()));
+        assert_eq!((unchanged.tree, unchanged.objects), (ours, Vec::new()));
     }
 
     #[test]

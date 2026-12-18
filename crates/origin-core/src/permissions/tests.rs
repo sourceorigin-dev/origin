@@ -430,7 +430,7 @@ fn converging_cannot_smuggle_others_changes() {
         .expect("the trees merge");
     let (id, records) =
         Fixture::revision(5, "user:eve", base, vec![ada_head, eve_head], merged.tree);
-    let mut objects = merged.trees.clone();
+    let mut objects = merged.objects.clone();
     objects.extend(records.clone());
     assert_eq!(
         forbidden(fixture.put(&eve, objects)),
@@ -438,7 +438,7 @@ fn converging_cannot_smuggle_others_changes() {
     );
 
     repo.store
-        .write_all(&merged.trees)
+        .write_all(&merged.objects)
         .expect("the objects are stored");
     repo.store
         .write_all(&records)
@@ -620,6 +620,7 @@ fn successors_resolve_no_conflict_their_writer_cannot_write() {
         .entry_at(snapshot, &path("README.md"))
         .expect("the snapshot reads");
     let conflicts = Conflicts::new(vec![crate::conflict::Conflicted {
+        hunks: Vec::new(),
         path: path("README.md"),
         written: readme.map(|entry| entry.id),
     }]);
@@ -692,6 +693,7 @@ fn revisions_add_no_conflict_their_writer_cannot_write() {
     let listing = |subject, issuer: &str| {
         let readme = fixture.at_main("README.md").map(|entry| entry.id);
         let conflicts = Conflicts::new(vec![crate::conflict::Conflicted {
+            hunks: Vec::new(),
             path: path("README.md"),
             written: readme,
         }]);
@@ -731,6 +733,7 @@ fn revisions_add_no_conflict_their_writer_cannot_write() {
         .entry_at(snapshot, &path("README.md"))
         .expect("the snapshot reads");
     let conflicts = Conflicts::new(vec![crate::conflict::Conflicted {
+        hunks: Vec::new(),
         path: path("README.md"),
         written: readme.map(|entry| entry.id),
     }]);
@@ -771,6 +774,7 @@ fn listing(
 ) -> (StatementId, Vec<EncodedObject>) {
     let mut snapshots = Snapshots::new(store);
     let conflicted = paths.iter().map(|&at| crate::conflict::Conflicted {
+        hunks: Vec::new(),
         path: path(at),
         written: snapshots
             .entry_at(snapshot, &path(at))

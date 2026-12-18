@@ -1187,6 +1187,7 @@ dependencies = [
  "origin-shared",
  "parking_lot",
  "serde",
+ "similar",
  "tempfile",
  "thiserror",
  "toml",
