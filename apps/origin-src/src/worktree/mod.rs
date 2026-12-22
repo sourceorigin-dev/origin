@@ -38,9 +38,7 @@ use parking_lot::Mutex;
 use self::scan::{Listed, Scope};
 use crate::store::{Store, StoreError};
 use crate::tree::{FileChange, Snapshots};
-
-/// The directory at a working copy's root that holds its metadata.
-pub(crate) const META_DIR: &str = ".origin";
+use crate::workspace::Workspace;
 
 /// File metadata that changes whenever the content might have changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -697,7 +695,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
             for entry in entries {
                 let entry = entry.map_err(io_error)?;
                 let name = entry.file_name();
-                if dir.is_root() && name == META_DIR {
+                if dir.is_root() && name == Workspace::META_DIR {
                     continue;
                 }
                 let Some(name) = name

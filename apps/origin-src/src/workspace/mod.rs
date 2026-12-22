@@ -179,7 +179,7 @@ impl WorkingCopy {
 
 impl Workspace {
     /// The metadata directory at the root of every working copy.
-    pub const META_DIR: &str = crate::worktree::META_DIR;
+    pub const META_DIR: &str = ".origin";
 
     /// The file in [`Workspace::META_DIR`] that names the working copy's revision.
     const POINTER: &str = "workspace";
