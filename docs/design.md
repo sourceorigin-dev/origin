@@ -1369,14 +1369,14 @@ and statements.
 
 A repository can have several working copies, called workspaces, that share its
 store and op log. The main working copy's `.origin` holds the store. The others'
-`.origin` holds only `workspace`, `state`, `readable`, `moving`, `lock`, and a
-`repository` file that names the main one's `.origin`. The main working copy's
-`.origin/workspaces/` holds a file for each other workspace, named by the hash
-of its root and containing that root. Records never change, and only target
-chains, the index and each working copy are locked, so commands run at the same
-time in different workspaces. In one workspace, each command waits for the
-previous one to finish, except `watch`, which never touches the working copy,
-and `workspace rm`, which opens the workspace it removes.
+`.origin` holds only `workspace`, `state`, `readable`, `moving`, `lock`,
+`creating`, and a `repository` file that names the main one's `.origin`. The
+main working copy's `.origin/workspaces/` holds a file for each other workspace,
+named by the hash of its root and containing that root. Records never change,
+and only target chains, the index and each working copy are locked, so commands
+run at the same time in different workspaces. In one workspace, each command
+waits for the previous one to finish, except `watch`, which never touches the
+working copy, and `workspace rm`, which opens the workspace it removes.
 
 Creating a workspace registers it, names the revision it checks out in
 `.origin/creating`, checks out its files, and only then writes its
@@ -1490,8 +1490,8 @@ Checkouts are crash-safe:
 A repository can have several working copies, called workspaces, that share
 its store and op log:
 - The main working copy's `.origin` holds the store. The others' `.origin`
-  holds only `workspace`, `state`, `readable`, `moving`, `lock`, and a
-  `repository` file that names the main one's `.origin`.
+  holds only `workspace`, `state`, `readable`, `moving`, `lock`, `creating`,
+  and a `repository` file that names the main one's `.origin`.
 - Commands in different workspaces run at the same time. In one workspace,
   each command waits for the previous one to finish, except `watch`, which
   never touches the working copy, and `workspace rm`, which opens the
@@ -1617,7 +1617,8 @@ A working copy adds:
 ```
 
 Another workspace's `.origin/` holds only `workspace`, `state`, `readable`,
-`moving`, `lock` and `repository`, which names the main `.origin`.
+`moving`, `lock`, `creating`, which names the revision it was created on, and
+`repository`, which names the main `.origin`.
 
 - **Durability order.** Each batch writes its files beside their
   destinations, syncs them in one batch sync, renames them into place and
