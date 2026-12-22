@@ -1719,9 +1719,9 @@ pub enum WorkspaceError {
     },
     /// A workspace's creation never finished.
     #[error(
-        "the workspace at {root} was never finished: run `origin workspace rm {root}` in another \
-         working copy to remove it",
-        root = .0.display()
+        "the workspace at {} was never finished: remove it with `origin workspace rm <path>` in \
+         another working copy",
+        .0.display()
     )]
     Incomplete(PathBuf),
     /// A workspace's repository is gone.

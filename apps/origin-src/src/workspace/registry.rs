@@ -65,12 +65,13 @@ impl Workspace {
         };
         let root = self.new_root(path, revision.change)?;
         self.write(&records)?;
-        self.write_durably(self.registered(&root), &Self::path_bytes(&root))?;
         let store = self.store.clone();
         let store = store.with_actor(self.store.actor().in_workspace(&root));
         let mut workspace = Self::at(root, store, self.config.clone(), id);
         let empty = Tree::default().encode().id().into();
         let changes = workspace.changes(empty, RecordId::Revision(id))?;
+        let registered = self.registered(&workspace.root);
+        self.write_durably(registered, &Self::path_bytes(&workspace.root))?;
         let repository = Self::path_bytes(self.store.root());
         workspace.write_durably(workspace.meta(Self::REPOSITORY), &repository)?;
         workspace.lock = Some(Self::lock_at(&workspace.root)?);
