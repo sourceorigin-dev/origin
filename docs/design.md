@@ -148,7 +148,7 @@ A snapshot alone is a **draft**: the files as they are, which commands that
 only read the working copy (`status`, `diff`, `show`, `log`) show without
 recording anything. A command that shares or reshapes the change (`describe`,
 `new`, `edit`, `push`, `land`, `pull`, `converge`, `resolve`, `abandon`,
-`annotate`, `undo`, `workspace new`, a plugin) first records the draft as a
+`annotate`, `undo`, `workspace new`, `record`) first records the draft as a
 new revision of the change, if it changed. A change's history then holds the
 points that mattered, not every command run while editing.
 
@@ -781,10 +781,10 @@ plugin can do nothing the API can't, which keeps the API complete.
   bot, a semantic differ.
 - **Tools** are executables named `origin-<name>` on `PATH`. `origin <name>`
   replaces itself with them, as cargo and git do with their subcommands. Run
-  in a working copy, it sets `ORIGIN_REPOSITORY`, `ORIGIN_REVISION`,
-  `ORIGIN_PRINCIPAL` and `ORIGIN_REMOTE`. It records the draft first except
-  for `origin ci worker`, which uses the saved context so the worker's token
-  never authors local edits or contacts an unrelated saved remote.
+  in a working copy, it sets `ORIGIN_REPOSITORY`, `ORIGIN_REVISION` and
+  `ORIGIN_REMOTE`. It records nothing and contacts no remote. A tool that
+  needs the edits made since that revision runs `origin record`, which
+  records the draft and prints the revision and who authors records there.
 
 Official plugins live in `apps/origin-<name>`. The first is `origin-ci`:
 - **Tool mode:** `origin ci run [<rev>]` checks a revision as the user.
@@ -838,10 +838,13 @@ external = true          # reads the network: never promoted
 The environment of a tool run in a working copy: `ORIGIN_REPOSITORY` is the
 directory holding the repository's store (its main working copy's `.origin`),
 which a remote on a local path accepts; `ORIGIN_REVISION` is the full id of the
-revision the working copy is. `ORIGIN_PRINCIPAL` names the working copy's
-author, so a tool such as `origin ci run` issues results as that principal.
-`ORIGIN_REMOTE` is the repository's remote, if it has one.
-Outside a working copy, none of them is set.
+working copy's last recorded revision; `ORIGIN_REMOTE` is the repository's
+remote, if it has one. Outside a working copy, none of them is set.
+`origin record` records the draft and prints `<revision> <principal>`: the
+working copy's revision, now holding the edits, and who authors records there.
+`origin ci run` and `origin ci exec` run it first, then issue their results as
+that principal. `origin ci worker` doesn't, so it never records local edits
+with its own token.
 
 In `checks.toml`, `inputs` lists the files and directories a check reads (the
 whole snapshot by default), and `toolchain` is a command whose output
@@ -1847,8 +1850,8 @@ origin land [<change>] [--onto <target>] | land --from <target> --onto <target> 
 origin clone <url> [path] [--target <t>] | remote [<url>] | fetch | pull | push [<change>...]
 origin watch [--kind ...] [--subject ...] [--since <cursor>] [--local]
 origin workspace new [--change <c>] [path] | workspace list | workspace rm <path>
-origin undo | op log
-origin whoami | permissions | token issue --scope ... [--ttl ...]
+origin undo | op log | record
+origin login | whoami | permissions | token issue --scope ... [--ttl ...]
 origin gc | index rebuild
 origin serve | repo create <path> [--admin <principal>]
 origin <plugin> ...                 # runs origin-<plugin>, e.g. `origin ci run`

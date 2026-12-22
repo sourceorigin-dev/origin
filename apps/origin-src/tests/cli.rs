@@ -973,7 +973,8 @@ fn other_commands_run_plugins_from_the_path() {
     let plugin = plugins.path().join("origin-hello");
     fs::write(
         &plugin,
-        "#!/bin/sh\necho \"$@\"\necho \"$ORIGIN_REPOSITORY $ORIGIN_REVISION $ORIGIN_REMOTE\"\nexit 7\n",
+        "#!/bin/sh\necho \"$@\"\necho \"$ORIGIN_REPOSITORY $ORIGIN_REVISION $ORIGIN_REMOTE\"\n\
+         [ -z \"$ORIGIN_REPOSITORY\" ] || origin record\nexit 7\n",
     )
     .expect("the file is written");
     fs::set_permissions(&plugin, fs::Permissions::from_mode(0o755))
@@ -989,19 +990,21 @@ fn other_commands_run_plugins_from_the_path() {
             .expect("the command runs")
     };
 
+    let saved = repo.revision();
     let output = run(repo.root(), &["hello", "--loud", "world"]);
     assert_eq!(output.status.code(), Some(7), "the plugin's exit code");
     let stdout = String::from_utf8(output.stdout).expect("the output is UTF-8");
-    let revision = repo.revision();
+    let recorded = repo.revision();
+    assert_ne!(saved, recorded, "`origin record` recorded the edits");
     assert_eq!(
         stdout,
         format!(
-            "--loud world\n{} {revision} \n",
+            "--loud world\n{} {saved} \n{recorded} user:ada\n",
             fs::canonicalize(repo.path(".origin"))
                 .expect("the path resolves")
                 .display()
         ),
-        "the working copy, snapshotted first, and no remote"
+        "the last recorded revision and no remote, then the draft's"
     );
     assert!(repo.ok(&["status"]).ends_with("A file\n"));
 

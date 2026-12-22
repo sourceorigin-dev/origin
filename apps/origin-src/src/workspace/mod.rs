@@ -53,7 +53,7 @@ use crate::conflict::Conflicts;
 use crate::index::{FindChangeError, FindError, Index};
 use crate::oplog::{Actor, Effect, Move, Why};
 use crate::output::FileDiff;
-use crate::plugin::Context;
+use crate::plugin::{Context, Recorded};
 use crate::policy::{Policy, PolicyError};
 use crate::queue::{LandError, Queue};
 use crate::remote::{Remote, RemoteError, RemoteUrl};
@@ -417,23 +417,29 @@ impl Workspace {
         }
     }
 
-    /// Returns what a plugin run in this working copy learns of it, after recording
-    /// the draft.
+    /// Records the draft, and returns the working copy's revision and the
+    /// principal that authors records in it.
     ///
     /// # Errors
     ///
-    /// Fails if the working copy cannot be snapshotted, or the remote's URL cannot
-    /// be read.
-    pub fn plugin_context(&mut self) -> Result<Context, WorkspaceError> {
+    /// Fails if the working copy is behind its change or cannot be
+    /// snapshotted, or if the remote doesn't say who holds a new token.
+    pub fn record_draft(&mut self) -> Result<Recorded, WorkspaceError> {
         self.refresh()?;
-        self.saved_context()
+        Ok(Recorded {
+            revision: self.revision,
+            principal: self.config.user(),
+        })
     }
 
-    /// Returns the saved revision and remote for a worker without recording
-    /// edits or using its credential. Fails if the remote URL cannot be read.
-    pub(crate) fn saved_context(&self) -> Result<Context, WorkspaceError> {
+    /// Returns what a plugin run in this working copy learns of it. Records
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the remote's URL cannot be read.
+    pub fn plugin_context(&self) -> Result<Context, WorkspaceError> {
         Ok(Context {
-            principal: self.config.user(),
             repository: self.store.root().to_owned(),
             revision: self.revision,
             remote: Self::remote_url(&self.store)?,

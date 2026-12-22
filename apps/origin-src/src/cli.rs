@@ -233,6 +233,10 @@ enum WorkspaceCommand {
     /// Manage workspaces: working copies that share this repository.
     #[command(subcommand)]
     Workspace(WorkspacesCommand),
+    /// Record the working copy's edits as a revision of its change, if there
+    /// are any. Prints the working copy's revision and your principal, for
+    /// plugins and scripts.
+    Record,
     /// Show the op log: the operations this node ran, in every workspace.
     #[command(subcommand)]
     Op(OpCommand),
@@ -598,11 +602,8 @@ impl Cli {
             Command::Workspace(command) => command.run(config, &actor)?,
             Command::Plugin(args) => {
                 let cwd = env::current_dir().context("cannot read the current directory")?;
-                let worker =
-                    matches!(args.as_slice(), [name, mode, ..] if name == "ci" && mode == "worker");
                 let context = match Workspace::discover(&cwd, config, &actor) {
-                    Ok(workspace) if worker => Some(workspace.saved_context()?),
-                    Ok(mut workspace) => Some(workspace.plugin_context()?),
+                    Ok(workspace) => Some(workspace.plugin_context()?),
                     Err(WorkspaceError::NotFound(_)) => None,
                     Err(error) => return Err(error.into()),
                 };
@@ -671,6 +672,7 @@ impl WorkspaceCommand {
             Self::Fetch { target, change } => workspace.fetch(&target, &change)?,
             Self::Pull => workspace.pull()?,
             Self::Login => workspace.login()?,
+            Self::Record => println!("{}", workspace.record_draft()?),
             Self::Whoami => workspace.whoami()?,
             Self::Permissions => workspace.permissions()?,
             Self::Push { changes } => workspace.push(&changes)?,

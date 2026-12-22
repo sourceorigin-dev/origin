@@ -13,7 +13,7 @@ use origin_shared::api::At;
 use origin_shared::{AcceptanceId, ChangeId, Principal, RecordId, RepoPath, RevisionId};
 use origin_src::config::UserConfig;
 use origin_src::output;
-use origin_src::plugin::Context;
+use origin_src::plugin::{Context, Recorded};
 use origin_src::remote::{Remote, RemoteUrl};
 use origin_src::store::Store;
 
@@ -143,8 +143,9 @@ impl Cli {
         }
     }
 
-    /// Creates a runner for the repository `origin ci <command>` runs in, as
-    /// the user, and returns it with the record `rev` names there.
+    /// Records the draft of the working copy `origin ci <command>` runs in.
+    /// Returns a runner for its repository, as the user, with the record `rev`
+    /// names there.
     fn here(
         context: Option<&Context>,
         config: &UserConfig,
@@ -155,8 +156,9 @@ impl Cli {
             bail!("run `origin ci {command}` in a working copy");
         };
         let url = RemoteUrl::Path(context.repository.clone());
-        let runner = Self::runner(&url, config, context.principal.clone(), None)?;
-        let subject = Self::subject(&runner, context, rev)?;
+        let recorded = Recorded::from_origin()?;
+        let runner = Self::runner(&url, config, recorded.principal, None)?;
+        let subject = Self::subject(&runner, recorded.revision, rev)?;
         Ok((runner, subject))
     }
 
@@ -204,11 +206,11 @@ impl Cli {
         Ok(Runner::new(remote, user, State::open(url)?)?)
     }
 
-    /// Returns the record `rev` names: the working copy, a change's head, or a
+    /// Returns the record `rev` names: `working_copy`, a change's head, or a
     /// revision.
-    fn subject(runner: &Runner, context: &Context, rev: &str) -> Result<RecordId> {
+    fn subject(runner: &Runner, working_copy: RevisionId, rev: &str) -> Result<RecordId> {
         if rev == "@" {
-            return Ok(RecordId::Revision(context.revision));
+            return Ok(RecordId::Revision(working_copy));
         }
         if let Ok(revision) = rev.parse::<RevisionId>() {
             return Ok(RecordId::Revision(revision));
