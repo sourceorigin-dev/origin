@@ -417,11 +417,12 @@ impl PolicyFile {
     fn check_identity_provider(&self) -> Result<(), RuleError> {
         if let Some(provider) = &self.identity_provider {
             let url: url::Url = Self::parse("identity provider URL", provider.clone())?;
-            let (_, rest) = provider
+            let (scheme, rest) = provider
                 .split_once("://")
                 .ok_or(RuleError::IdentityProvider)?;
             let authority = rest.split('/').next().ok_or(RuleError::IdentityProvider)?;
             if !matches!(url.scheme(), "https" | "http")
+                || !scheme.eq_ignore_ascii_case(url.scheme())
                 || authority.is_empty()
                 || authority.contains('@')
                 || authority.ends_with(':')
