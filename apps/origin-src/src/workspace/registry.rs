@@ -3,10 +3,10 @@
 //!
 //! The main working copy's `.origin/workspaces/` holds a file for each other
 //! workspace, named by the hash of its root and containing that root. Creating
-//! one registers it, names its revision in `.origin/creating`, checks out its
-//! files, and only then writes its `.origin/workspace`, so a crash leaves only
-//! a workspace that `origin workspace rm` removes, which records its draft
-//! first.
+//! one registers it, names the repository in `.origin/repository` and its
+//! revision in `.origin/creating`, checks out its files, and only then writes
+//! its `.origin/workspace`, so a crash leaves only a workspace that `origin
+//! workspace rm` removes, which records its draft first.
 
 use std::ffi::OsStr;
 use std::fs;
