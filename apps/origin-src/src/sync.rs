@@ -860,7 +860,7 @@ impl<'a> Sync<'a> {
     /// Pass the `policy` chain first if present. Loads each policy advance
     /// after checking its signature.
     /// Fails if a chain is invalid, a governing policy cannot be read, or
-    /// the issuer changes.
+    /// the identity provider changes.
     fn verify(&self, chains: &[Chain]) -> Result<(), SyncError> {
         let first = match self.store.held(TargetName::POLICY.id())? {
             Some(held) => self

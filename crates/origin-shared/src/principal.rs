@@ -19,7 +19,7 @@ impl PrincipalName {
         byte.is_ascii_alphanumeric() || byte == b'-' || (!first && byte == b'.')
     }
 
-    /// Encodes an issuer's opaque UTF-8 subject as a principal ID.
+    /// Encodes an identity provider's opaque UTF-8 subject as a principal ID.
     ///
     /// # Errors
     ///

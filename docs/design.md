@@ -455,7 +455,7 @@ permissions or land rules is a landing on `policy`:
 ```toml
 # policy.toml, in the snapshot of the `policy` target
 repository_seed = "<64 lowercase hex digits>"
-issuer = "https://accounts.example.org"
+identity_provider = "https://accounts.example.org"
 
 [nodes]
 hosted = "ed25519:<64 lowercase hex digits>"
@@ -930,12 +930,13 @@ twice.
 ## Permissions and credentials
 
 A repository either uses local IDs or names one identity provider in the
-founding policy. `origin repo create --issuer <url>` records its exact HTTP(S)
-URL without credentials, query or fragment. Adding, removing or changing
-the issuer later would reinterpret old records and is refused. An identity
-provider adapter must match that exact issuer and encode its verified
-subject (`sub`). Static and scoped credentials already name encoded IDs.
-Handles, task descriptions and other mutable labels stay out of records.
+founding policy. `origin repo create --identity-provider <url>` records its
+exact HTTP(S) URL without credentials, query or fragment. Adding, removing or
+changing the identity provider later would reinterpret old records and is
+refused. An adapter for it must match its token issuer (`iss`) to that exact
+URL and encode its verified subject (`sub`). Static and scoped credentials
+already name encoded IDs. Handles, task descriptions and other mutable labels
+stay out of records.
 
 A principal ID encodes a nonempty UTF-8 subject. ASCII letters, digits,
 hyphens and dots pass through, except a leading dot. Every other byte,
@@ -1206,8 +1207,8 @@ its signature verifies. It checks signatures as follows.
 - Any other acceptance is governed by the policy it names, which must be on
   this node's verified chain of `policy`.
 - On first contact a clone follows the policy tip's predecessors to
-  genesis, verifies the signatures and issuer in forward order, and stores
-  the earlier policy acceptances and snapshots without following their
+  genesis, verifies the signatures and identity provider in forward order, and
+  stores the earlier policy acceptances and snapshots without following their
   landed changes. An older policy can govern only if that chain contains it.
 - Any other acceptance this node only stores, such as a fetched revision's
   base, never governs anything.

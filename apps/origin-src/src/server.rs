@@ -113,12 +113,15 @@ impl ServerConfig {
         &self,
         root: &Path,
         admin: Option<&Principal>,
-        issuer: Option<String>,
+        identity_provider: Option<String>,
     ) -> anyhow::Result<()> {
         let node = self.node()?;
         let mut policy = Policy::initial(&node.name, &node.key()?.public(), admin);
-        if let Some(issuer) = issuer {
-            policy = format!("issuer = {}\n{policy}", toml::Value::String(issuer));
+        if let Some(provider) = identity_provider {
+            policy = format!(
+                "identity_provider = {}\n{policy}",
+                toml::Value::String(provider)
+            );
             toml::from_str::<Policy>(&policy).context("invalid initial policy")?;
         }
         let service = OriginService::create(root.to_owned(), node, &policy)?;

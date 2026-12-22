@@ -59,7 +59,7 @@ use crate::store::{Store, StoreError};
 #[serde(try_from = "PolicyFile")]
 pub struct Policy {
     /// The one identity provider for this repository. None denotes local IDs.
-    pub issuer: Option<String>,
+    pub identity_provider: Option<String>,
     nodes: BTreeMap<PrincipalName, NodePublicKey>,
     groups: BTreeMap<PrincipalName, Vec<Principal>>,
     targets: BTreeMap<TargetName, TargetRules>,
@@ -103,10 +103,10 @@ impl Policy {
     ///
     /// # Errors
     ///
-    /// Fails if the next policy changes the issuer.
+    /// Fails if the next policy changes the identity provider.
     pub fn successor(&self, next: &Self) -> Result<(), PolicyError> {
-        if self.issuer != next.issuer {
-            return Err(PolicyError::Issuer);
+        if self.identity_provider != next.identity_provider {
+            return Err(PolicyError::IdentityProvider);
         }
         Ok(())
     }
@@ -374,7 +374,7 @@ impl Policy {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PolicyFile {
-    issuer: Option<String>,
+    identity_provider: Option<String>,
     #[serde(rename = "repository_seed")]
     _repository_seed: Option<origin_shared::Digest>,
     #[serde(default)]
@@ -414,19 +414,23 @@ struct PathRuleFile {
 }
 
 impl PolicyFile {
-    fn check_issuer(&self) -> Result<(), RuleError> {
-        if let Some(issuer) = &self.issuer {
-            let url: url::Url = Self::parse("issuer URL", issuer.clone())?;
-            let (_, rest) = issuer.split_once("://").ok_or(RuleError::Issuer)?;
-            let authority = rest.split('/').next().ok_or(RuleError::Issuer)?;
+    fn check_identity_provider(&self) -> Result<(), RuleError> {
+        if let Some(provider) = &self.identity_provider {
+            let url: url::Url = Self::parse("identity provider URL", provider.clone())?;
+            let (_, rest) = provider
+                .split_once("://")
+                .ok_or(RuleError::IdentityProvider)?;
+            let authority = rest.split('/').next().ok_or(RuleError::IdentityProvider)?;
             if !matches!(url.scheme(), "https" | "http")
                 || authority.is_empty()
                 || authority.contains('@')
                 || authority.ends_with(':')
-                || issuer.contains(['\\', '?', '#'])
-                || issuer.chars().any(|c| c.is_whitespace() || c.is_control())
+                || provider.contains(['\\', '?', '#'])
+                || provider
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control())
             {
-                return Err(RuleError::Issuer);
+                return Err(RuleError::IdentityProvider);
             }
         }
         Ok(())
@@ -451,7 +455,7 @@ impl TryFrom<PolicyFile> for Policy {
     type Error = RuleError;
 
     fn try_from(file: PolicyFile) -> Result<Self, Self::Error> {
-        file.check_issuer()?;
+        file.check_identity_provider()?;
         let nodes = file
             .nodes
             .into_iter()
@@ -474,7 +478,7 @@ impl TryFrom<PolicyFile> for Policy {
             })
             .collect::<Result<_, RuleError>>()?;
         let mut policy = Self {
-            issuer: file.issuer,
+            identity_provider: file.identity_provider,
             nodes,
             groups,
             targets: BTreeMap::new(),
@@ -633,8 +637,8 @@ impl FromStr for Grantee {
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RuleError {
     /// An identity provider must have a fixed URL.
-    #[error("issuer must be an HTTP(S) URL without credentials, query or fragment")]
-    Issuer,
+    #[error("identity_provider must be an HTTP(S) URL without credentials, query or fragment")]
+    IdentityProvider,
     /// A value doesn't parse.
     #[error("{what}: {reason}")]
     Invalid {
@@ -743,8 +747,8 @@ pub enum RetentionError {
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
     /// A policy change would reinterpret existing principals.
-    #[error("the identity issuer cannot change after genesis")]
-    Issuer,
+    #[error("the identity provider cannot change after genesis")]
+    IdentityProvider,
     /// The repository has no `policy` target, or it holds no `policy.toml`.
     #[error("the repository has no policy: `policy` holds no policy.toml")]
     Missing,
