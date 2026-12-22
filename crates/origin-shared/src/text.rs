@@ -14,14 +14,14 @@ use crate::policy::{KindPattern, Principals};
 use crate::{
     AcceptanceId, AttachmentId, BlobId, ChangeId, Digest, EntryKind, EntryName, Kind,
     NodePublicKey, ObjectId, Principal, PrincipalName, RecordId, RepoPath, RevisionId, StatementId,
-    TargetId, TargetName, TreeId, Verdict,
+    TargetId, TargetName, Timestamp, TreeId, Verdict,
 };
 
 /// Implements serialization for each type as the string it displays as, and
 /// deserialization by parsing that string. Also describes it in the OpenAPI
 /// document as a string, with an example.
 macro_rules! as_text {
-    ($($type:ty => $example:expr;)*) => {$(
+    ($($type:ty => $example:expr $(, $description:literal)?;)*) => {$(
         impl serde::Serialize for $type {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 serializer.collect_str(self)
@@ -39,6 +39,7 @@ macro_rules! as_text {
             fn schema() -> RefOr<Schema> {
                 ObjectBuilder::new()
                     .schema_type(Type::String)
+                    $(.description(Some($description)))?
                     .examples([$example])
                     .into()
             }
@@ -62,7 +63,7 @@ as_text! {
     TargetId => ID;
     Digest => ID;
     ChangeId => "3fa2c1d0e9b84f6a7c5d2e1f0a9b8c7d";
-    NodePublicKey => "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
+    NodePublicKey => "ed25519:3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
     RecordId => format!("revision:{ID}");
     Kind => "ci.test";
     TargetName => "main";
@@ -74,10 +75,25 @@ as_text! {
     Principals => "group:runners";
     KindPattern => "ci.*";
     Period => "30s";
+    Timestamp => "1735689600000", "Milliseconds since the Unix epoch in UTC, as a decimal string.";
     Capability => "write src";
     Targets => "main";
     At => "main";
     EntryKind => "file";
+}
+
+impl FromStr for Timestamp {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
+    }
+}
+
+impl fmt::Display for Timestamp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 /// A length of time in whole seconds. It is written as a whole number of
@@ -169,6 +185,13 @@ mod tests {
 
     #[test]
     fn values_are_json_strings() {
+        let maximum = Timestamp(u64::MAX);
+        let json = serde_json::to_string(&maximum).expect("the time serializes");
+        assert_eq!(json, format!("\"{}\"", u64::MAX));
+        assert_eq!(
+            serde_json::from_str::<Timestamp>(&json).expect("the time parses"),
+            maximum
+        );
         let record = RecordId::Revision(ID.parse().expect("the text parses"));
         let json = serde_json::to_string(&record).expect("the value serializes");
         assert_eq!(json, format!("\"revision:{ID}\""));

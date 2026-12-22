@@ -24,6 +24,7 @@ fn change(seed: u8) -> ChangeId {
 /// `seed`.
 fn revision(change: ChangeId, predecessors: &[&EncodedObject], seed: &str) -> EncodedObject {
     Revision {
+        timestamp: origin_shared::Timestamp(0),
         change,
         predecessors: predecessors.iter().map(|p| p.id().into()).collect(),
         base: Base::Acceptance(ObjectId::from_bytes([0; 32]).into()),
@@ -38,6 +39,7 @@ fn revision(change: ChangeId, predecessors: &[&EncodedObject], seed: &str) -> En
 /// A passing statement of `kind` about `subject`.
 fn statement(subject: RecordId, kind: &str) -> EncodedObject {
     Statement {
+        timestamp: origin_shared::Timestamp(0),
         subject,
         kind: Kind::new(kind).expect("`Kind::new(kind)` succeeds"),
         verdict: Some(Verdict::Pass),

@@ -23,7 +23,7 @@ pub use name::InvalidName;
 pub use object::{
     Acceptance, AcceptanceBody, Base, EncodedObject, EntryKind, EntryName, InputSource, Inputs,
     Kind, NodeKey, NodePublicKey, Object, ObjectKind, Record, RecordId, Revision, Signature,
-    Source, Statement, Tree, TreeEntry, Verdict,
+    Source, Statement, Timestamp, Tree, TreeEntry, Verdict,
 };
 pub use path::RepoPath;
 pub use principal::{Principal, PrincipalName};

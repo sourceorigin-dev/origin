@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -514,13 +514,11 @@ impl Token {
     /// expiry times use.
     #[must_use]
     pub fn now() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs())
+        crate::Timestamp::now().0 / 1000
     }
 
     fn signed_bytes(claims: &[u8]) -> Vec<u8> {
-        [Self::DOMAIN, claims].concat()
+        [Self::DOMAIN, claims, &[crate::object::ED25519]].concat()
     }
 
     /// Signs the token with `key` and returns it as text.
@@ -529,11 +527,13 @@ impl Token {
         let mut claims = Vec::new();
         self.write(&mut claims);
         let signature = key.sign(&Self::signed_bytes(&claims));
+        let mut bytes = Vec::new();
+        signature.write(&mut bytes);
         format!(
             "{}{}.{}",
             Self::PREFIX,
             hex::string(&claims),
-            hex::string(&signature.to_bytes())
+            hex::string(&bytes)
         )
     }
 
@@ -555,9 +555,10 @@ impl Token {
             .and_then(|rest| rest.split_once('.'))
             .ok_or(InvalidToken::Malformed)?;
         let claims = hex::bytes(claims).ok_or(InvalidToken::Malformed)?;
-        let signature = hex::decode::<{ ed25519_dalek::SIGNATURE_LENGTH }>(signature)
-            .map(|bytes| Signature::from_bytes(&bytes))
-            .ok_or(InvalidToken::Malformed)?;
+        let bytes = hex::bytes(signature).ok_or(InvalidToken::Malformed)?;
+        let mut reader = Reader::new(&bytes);
+        let signature = Signature::read(&mut reader).map_err(InvalidToken::SignatureEncoding)?;
+        reader.finish().map_err(InvalidToken::SignatureEncoding)?;
         if !key.verifies(&Self::signed_bytes(&claims), &signature) {
             return Err(InvalidToken::Signature);
         }
@@ -581,6 +582,9 @@ pub enum InvalidToken {
     /// version signed it.
     #[error("the token's claims are malformed")]
     Claims(#[from] DecodeError),
+    /// The signature or its algorithm tag does not decode.
+    #[error("the token's signature is malformed")]
+    SignatureEncoding(#[source] DecodeError),
     /// This server didn't sign it.
     #[error("the token wasn't signed by this server")]
     Signature,
@@ -741,6 +745,23 @@ mod tests {
         );
         let text = token.sign(&key);
         assert!(Token::is_signed(&text));
+        let fixed = Token {
+            expires: u64::MAX,
+            ..token.clone()
+        };
+        assert_eq!(
+            fixed.sign(&key),
+            "origin1.01030000006164610200000009000000777269746520737263090000006c616e64206d61696effffffffffffffff.01c0c74f8d0baf9ab39d4636dd1ab38adcc6c5a01486ed9a537d738ddfdd7a798f06a9a85c2de5cbe7b232f9566ea68871d2e0f91d034e9d26a1769c1ffdaa4f0d"
+        );
+        let (body, signature) = text.rsplit_once('.').expect("a signed token");
+        let unknown = format!("{body}.02{}", &signature[2..]);
+        assert!(matches!(
+            Token::verify(&unknown, &key.public()),
+            Err(InvalidToken::SignatureEncoding(DecodeError::UnknownTag {
+                tag: 2,
+                ..
+            }))
+        ));
         assert_eq!(Token::verify(&text, &key.public()), Ok(token.clone()));
         let other = NodeKey::from_bytes(&[4; 32]).public();
         assert_eq!(Token::verify(&text, &other), Err(InvalidToken::Signature));

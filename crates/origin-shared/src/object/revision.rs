@@ -24,6 +24,8 @@ pub struct Revision {
     pub description: AttachmentId,
     /// Who wrote the revision.
     pub author: Principal,
+    /// When the author says they made this record.
+    pub timestamp: super::Timestamp,
 }
 
 fields!(Revision {
@@ -34,6 +36,7 @@ fields!(Revision {
     snapshot,
     description,
     author,
+    timestamp,
 });
 
 impl Record for Revision {

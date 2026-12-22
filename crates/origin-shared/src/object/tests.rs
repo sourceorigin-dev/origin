@@ -28,6 +28,7 @@ fn id<T: From<ObjectId>>(seed: &str) -> T {
 
 fn sample_revision() -> Revision {
     Revision {
+        timestamp: Timestamp(0x0102_0304_0506_0708),
         change: ChangeId::from_bytes([7; 16]),
         predecessors: vec![id("old")],
         base: Base::Acceptance(id("main")),
@@ -40,6 +41,7 @@ fn sample_revision() -> Revision {
 
 fn sample_statement() -> Statement {
     Statement {
+        timestamp: Timestamp(0x0102_0304_0506_0708),
         subject: RecordId::Revision(sample_revision().encode().id().into()),
         kind: Kind::new("ci.test").expect("the name is valid"),
         verdict: Some(Verdict::Pass),
@@ -67,6 +69,7 @@ pub(crate) fn sample_key() -> NodeKey {
 
 pub(crate) fn sample_acceptance() -> Acceptance {
     AcceptanceBody {
+        timestamp: Timestamp(0x0102_0304_0506_0708),
         target: TargetName::MAIN.id(),
         seq: 1,
         prev: Some(id("genesis")),
@@ -81,10 +84,11 @@ pub(crate) fn sample_acceptance() -> Acceptance {
     .sign(&sample_key())
 }
 
-fn samples() -> [Object; 7] {
+fn samples() -> [Object; 8] {
     [
         Object::Blob(b"hello\n".to_vec()),
         Object::Blob(Vec::new()),
+        Object::Attachment(b"hello\n".to_vec()),
         Object::Tree(Tree::default()),
         Object::Tree(sample_tree()),
         Object::Revision(sample_revision()),
@@ -112,18 +116,19 @@ fn objects_round_trip() {
 /// every id, so it must never happen by accident.
 #[test]
 fn encoding_is_stable() {
-    let ids = samples().map(|object| object.encode().id().short());
+    let vectors = include_str!("vectors.txt").lines();
+    assert_eq!(vectors.clone().count(), samples().len());
+    for (sample, vector) in samples().into_iter().zip(vectors) {
+        let encoded = sample.encode();
+        let (id, bytes) = vector
+            .split_once(' ')
+            .expect("each vector holds an id and bytes");
+        assert_eq!(encoded.id().to_hex(), id);
+        assert_eq!(crate::id::hex::string(encoded.bytes()), bytes);
+    }
     assert_eq!(
-        ids,
-        [
-            "60200926b98f",
-            "48fc721fbbc1",
-            "ab13bedf42e8",
-            "d06087ffcfd2",
-            "8783b1fca530",
-            "deec8210f35c",
-            "cfdeda35b53c",
-        ]
+        crate::id::hex::string(&sample_key().public().to_bytes()),
+        "01197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61"
     );
 }
 
@@ -146,11 +151,19 @@ fn acceptances_verify_only_against_their_signer() {
     assert!("ab".parse::<NodePublicKey>().is_err());
 
     let mut bytes = acceptance.encode().into_bytes();
-    bytes[1 + 32] += 1;
+    let tag = bytes.len() - ed25519_dalek::SIGNATURE_LENGTH - 1;
+    bytes[tag] = 2;
+    assert!(
+        EncodedObject::hash(bytes.clone())
+            .decode_as::<Acceptance>()
+            .is_err()
+    );
+    bytes[tag] = 1;
+    bytes[tag - 1] ^= 1;
     let tampered: Acceptance = EncodedObject::hash(bytes)
         .decode_as()
         .expect("the object decodes");
-    assert_eq!(tampered.body().seq, 2);
+    assert_ne!(tampered.body().timestamp, acceptance.body().timestamp);
     assert!(tampered.verify(&sample_key().public()).is_err());
 }
 
@@ -169,7 +182,7 @@ fn decode_rejects_non_canonical_fields() {
             tag: 9
         })
     );
-    let external = encoded.bytes().len() - 2 * (1 + ObjectId::LEN) - 1 - 1;
+    let external = encoded.bytes().len() - 8 - 2 * (1 + ObjectId::LEN) - 1 - 1;
     assert_eq!(
         decode(&|bytes| bytes[external] = 2),
         Err(DecodeError::UnknownTag {

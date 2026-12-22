@@ -358,8 +358,8 @@ fn binary_conflicts_resolve_only_when_accepted() {
 
 #[test]
 fn a_revision_is_published_only_after_its_conflicts() {
-    use origin_shared::{EncodedObject, Record, RecordId, Revision, RevisionId};
-    use origin_src::{annotations::Annotations, conflict::Conflicts, store::Store};
+    use origin_shared::RecordId;
+    use origin_src::oplog::Effect;
 
     let repo = Repo::new();
     repo.write("file", "base\n");
@@ -374,42 +374,33 @@ fn a_revision_is_published_only_after_its_conflicts() {
     repo.ok(&["converge", &change]);
 
     let store = Store::new(repo.path(".origin"), origin_platform::Native::default());
-    let converged: RevisionId = fs::read_to_string(&pointer)
-        .expect("`fs::read_to_string(&pointer)` succeeds")
-        .trim()
-        .parse()
-        .expect("`parse()` succeeds");
-    let revision: Revision = store.get(converged).expect("`get(converged)` succeeds");
-    let claims = Annotations::open(&store)
-        .expect("`Annotations::open(&store)` succeeds")
-        .claims(RecordId::Revision(converged))
-        .expect("`claims(RecordId::Revision(converged))` succeeds");
-    let conflicts = Conflicts::of(&store, &claims, &revision)
-        .expect("`Conflicts::of(&store, &claims, &revision)` succeeds");
-    let issuer = revision.author.clone();
-    let described = Revision {
-        predecessors: vec![converged],
-        description: EncodedObject::attachment(b"Described").id().into(),
-        ..revision
-    }
-    .encode();
-    let subject = RecordId::Revision(described.id().into());
-    let (_, statement) = conflicts.statement(subject, issuer, None);
-    let hex = statement.encode().id().to_hex();
-
-    let dir = repo.path(&format!(".origin/objects/loose/{}", &hex[..2]));
-    fs::create_dir_all(&dir).expect("`fs::create_dir_all(&dir)` succeeds");
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))
-        .expect("`fs::set_permissions()` succeeds");
-    repo.fails(&["describe", "Described"]);
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))
-        .expect("`fs::set_permissions()` succeeds");
-
-    assert!(
-        !store
-            .contains(described.id())
-            .expect("`contains(described.id())` succeeds")
-    );
+    let oplog = store.oplog();
+    let before = oplog.last_seq().expect("the sequence is read");
+    repo.ok(&["describe", "Described"]);
+    let described = revision_of(&repo);
+    let entries = oplog
+        .after(before)
+        .expect("the publication is logged")
+        .entries;
+    let records: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| match &entry.effect {
+            Effect::Wrote(records) if !records.is_empty() => {
+                let [record] = records.as_slice() else {
+                    panic!("expected separate publication of the conflict and revision");
+                };
+                Some(record.record())
+            }
+            _ => None,
+        })
+        .collect();
+    let [RecordId::Statement(conflict), RecordId::Revision(revision)] = records[..] else {
+        panic!("expected conflicts before the revision, found {records:?}");
+    };
+    assert_eq!(revision, described);
+    let statement = store.get(conflict).expect("the conflict is stored");
+    assert_eq!(statement.kind, Kind::CONFLICT);
+    assert_eq!(statement.subject, RecordId::Revision(described));
     let refused = repo.fails(&["land"]);
     assert!(refused.contains("unresolved conflicts"), "{refused}");
 }
@@ -474,6 +465,7 @@ fn a_prefix_naming_a_change_and_another_revision_is_ambiguous() {
     change[..4].copy_from_slice(&ours.as_bytes()[..4]);
     let revision: Revision = store.get(ours).expect("`get(ours)` succeeds");
     let other = Revision {
+        timestamp: origin_shared::Timestamp(0),
         change: ChangeId::from_bytes(change),
         predecessors: Vec::new(),
         ..revision
@@ -495,6 +487,7 @@ fn a_promotion_lists_without_its_original() {
     repo.ok(&["describe", "Ours"]);
     let missing = StatementId::from(EncodedObject::blob(b"elsewhere").id());
     let promotion = Statement {
+        timestamp: origin_shared::Timestamp(0),
         subject: origin_shared::RecordId::Revision(revision_of(&repo)),
         kind: Kind::new("ci.test").expect("`Kind::new()` succeeds"),
         verdict: Some(Verdict::Pass),
@@ -586,6 +579,24 @@ fn a_statement_takes_its_details_as_text_or_from_stdin() {
         "-",
     ]);
     assert!(both.contains("cannot be used with"), "{both}");
+}
+
+#[test]
+fn unknown_layouts_are_never_reinitialized() {
+    let repo = Repo::new();
+    let marker = ".origin/layout";
+    assert_eq!(repo.read(marker), "1\n");
+    for version in ["2\n", "0\n", "1", "broken"] {
+        repo.write(marker, version);
+        assert!(
+            repo.fails(&["status"])
+                .contains("unsupported repository layout")
+        );
+        assert_eq!(repo.read(marker), version);
+    }
+    fs::remove_file(repo.path(marker)).expect("the marker is removed");
+    assert!(repo.fails(&["status"]).contains("unversioned"));
+    assert!(!repo.path(marker).exists());
 }
 
 #[test]
@@ -1906,6 +1917,28 @@ fn undo_moves_only_its_own_workspace() {
 }
 
 #[test]
+fn undo_keeps_the_recovered_description_and_later_edits() {
+    let repo = Repo::new();
+    let before = repo.read(".origin/workspace");
+    repo.ok(&["describe", "Recovered"]);
+    let saved = revision_of(&repo);
+    let store = Store::new(repo.path(".origin"), Native::default());
+    let revision: Revision = store.get(saved).expect("the revision was published");
+    let tree = revision.snapshot;
+    repo.write(".origin/workspace", &before);
+    repo.write(
+        ".origin/moving",
+        &format!("{tree} {tree} {saved} command\n"),
+    );
+    repo.write("notes", "after the crash\n");
+
+    repo.ok(&["new", "Next"]);
+    repo.ok(&["undo"]);
+    assert_eq!(repo.read("notes"), "after the crash\n");
+    assert!(repo.ok(&["status"]).contains(" Recovered\n"));
+}
+
+#[test]
 fn a_move_cut_short_is_finished_without_losing_edits() {
     let repo = Repo::new();
     repo.write("a", "a\n");
@@ -2135,6 +2168,7 @@ fn revisions_never_follow_one_the_queue_rebased_and_landed() {
     };
     let before: origin_shared::Acceptance = store.get(base).expect("the record is stored");
     let landed = origin_shared::AcceptanceBody {
+        timestamp: before.body().timestamp,
         target: before.body().target,
         seq: before.body().seq + 1,
         prev: Some(base),

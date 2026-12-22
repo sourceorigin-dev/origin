@@ -150,6 +150,7 @@ fn append(bencher: Bencher<'_, '_>) {
     bencher.bench_local(|| {
         let head = store.head(&main).expect("`head(&main)` succeeds");
         let acceptance = AcceptanceBody {
+            timestamp: origin_shared::Timestamp(0),
             target: main.id(),
             seq: head.map_or(0, |head| head.seq + 1),
             prev: head.map(|head| head.acceptance),
@@ -178,6 +179,7 @@ fn records(count: usize) -> Vec<EncodedObject> {
             if i % 10 == 0 {
                 let change = i / 10 % heads.len();
                 let encoded = Revision {
+                    timestamp: origin_shared::Timestamp(0),
                     change: ChangeId::from_bytes(
                         [u8::try_from(change).expect("`u8::try_from(change)` succeeds"); 16],
                     ),
@@ -194,6 +196,7 @@ fn records(count: usize) -> Vec<EncodedObject> {
                 encoded
             } else {
                 Statement {
+                    timestamp: origin_shared::Timestamp(0),
                     subject: RecordId::Revision(revision.expect("`revision` yields a value")),
                     kind: Kind::new(format!("ci.check-{i}")).expect("the kind is valid"),
                     verdict: Some(Verdict::Pass),

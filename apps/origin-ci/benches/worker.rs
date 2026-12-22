@@ -188,6 +188,7 @@ impl Hosted {
         id[..8].copy_from_slice(&n.to_le_bytes());
         let change = ChangeId::from_bytes(id);
         let revision = Revision {
+            timestamp: origin_shared::Timestamp(0),
             change,
             predecessors: Vec::new(),
             base: Base::Acceptance(tip),

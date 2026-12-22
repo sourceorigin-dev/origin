@@ -21,6 +21,7 @@ fn key() -> NodeKey {
 /// Builds an acceptance of `target` that follows `prev`.
 fn acceptance(target: &TargetName, prev: Option<Head>) -> Acceptance {
     AcceptanceBody {
+        timestamp: origin_shared::Timestamp::now(),
         target: target.id(),
         seq: prev.map_or(0, |prev| prev.seq + 1),
         prev: prev.map(|prev| prev.acceptance),

@@ -120,7 +120,8 @@ static SETUP: LazyLock<Setup> = LazyLock::new(|| {
         &remote,
         "laptop".parse().expect("the text parses"),
         bench_user(),
-    );
+    )
+    .expect("the repositories match");
     sync.fetch_chains(&[TargetName::MAIN])
         .expect("the chains are fetched");
     sync.need(tip.into(), &[]).expect("the records are needed");
@@ -214,6 +215,7 @@ fn land(service: &OriginService, target: &TargetName, snapshot: TreeId) -> Base 
 fn revision(base: Base, snapshot: TreeId) -> (EncodedObject, EncodedObject) {
     let description = EncodedObject::attachment(b"bench");
     let revision = Revision {
+        timestamp: origin_shared::Timestamp(0),
         change: ChangeId::random().expect("the system has randomness"),
         predecessors: Vec::new(),
         base,
@@ -272,7 +274,8 @@ fn clone_snapshot(bencher: Bencher<'_, '_>) {
                 &remote,
                 "laptop".parse().expect("the text parses"),
                 bench_user(),
-            );
+            )
+            .expect("the repositories match");
             assert!(
                 sync.need(setup.tip.into(), &[])
                     .expect("the records are needed")
@@ -290,7 +293,8 @@ fn fetch_100_edited(bencher: Bencher<'_, '_>) {
         &remote,
         "laptop".parse().expect("the text parses"),
         bench_user(),
-    );
+    )
+    .expect("the repositories match");
     let next = AtomicUsize::new(0);
     bencher
         .with_inputs(|| setup.theirs[next.fetch_add(1, Ordering::Relaxed) % SAMPLES as usize])
@@ -311,7 +315,8 @@ fn push_100_edited(bencher: Bencher<'_, '_>) {
         &remote,
         "laptop".parse().expect("the text parses"),
         bench_user(),
-    );
+    )
+    .expect("the repositories match");
     let next = AtomicUsize::new(0);
     bencher
         .with_inputs(|| {
@@ -381,6 +386,7 @@ static HISTORY_SETUP: LazyLock<History> = LazyLock::new(|| {
         bytes[..4].copy_from_slice(&change.to_le_bytes());
         let change = ChangeId::from_bytes(bytes);
         let revision = Revision {
+            timestamp: origin_shared::Timestamp(0),
             change,
             predecessors: Vec::new(),
             base: Base::Acceptance(tip.acceptance),
@@ -391,6 +397,7 @@ static HISTORY_SETUP: LazyLock<History> = LazyLock::new(|| {
         }
         .encode();
         let statement = Statement {
+            timestamp: origin_shared::Timestamp(0),
             subject: RecordId::Revision(revision.id().into()),
             kind: Kind::new("ci.test").expect("the name is valid"),
             verdict: Some(Verdict::Pass),
@@ -417,7 +424,8 @@ static HISTORY_SETUP: LazyLock<History> = LazyLock::new(|| {
         &remote,
         "laptop".parse().expect("the text parses"),
         bench_user(),
-    );
+    )
+    .expect("the repositories match");
     let fetch = sync
         .fetch(&[TargetName::MAIN], &changes, None)
         .expect("the remote answers");
@@ -443,7 +451,8 @@ fn fetch_unchanged(bencher: Bencher<'_, '_>) {
         &history.remote,
         "laptop".parse().expect("the text parses"),
         bench_user(),
-    );
+    )
+    .expect("the repositories match");
     bencher.bench_local(|| {
         let fetch = sync
             .fetch(&[], &[], Some(&history.cursor))
@@ -462,7 +471,8 @@ fn fetch_unchanged_without_cursor(bencher: Bencher<'_, '_>) {
         &history.remote,
         "laptop".parse().expect("the text parses"),
         bench_user(),
-    );
+    )
+    .expect("the repositories match");
     bencher.bench_local(|| {
         let fetch = sync.fetch(&[], &[], None).expect("the remote answers");
         assert_eq!(fetch.fetched, Fetched::default());
@@ -536,7 +546,8 @@ fn clone_chains(bencher: Bencher<'_, '_>) {
                 &landed.remote,
                 "laptop".parse().expect("the text parses"),
                 bench_user(),
-            );
+            )
+            .expect("the repositories match");
             sync.fetch_chains(&[TargetName::MAIN])
                 .expect("the chains are fetched");
         });

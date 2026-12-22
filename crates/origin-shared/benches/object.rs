@@ -66,6 +66,7 @@ fn id<T: From<ObjectId>>(seed: &str) -> T {
 /// Builds a CI result with declared inputs, the most common statement.
 fn statement() -> Statement {
     Statement {
+        timestamp: origin_shared::Timestamp(0),
         subject: RecordId::Revision(id("revision")),
         kind: Kind::new("ci.test").expect("the name is valid"),
         verdict: Some(Verdict::Pass),
@@ -109,6 +110,7 @@ fn decode_statement(bencher: Bencher<'_, '_>) {
 #[expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
 fn encode_revision(bencher: Bencher<'_, '_>) {
     let revision = Revision {
+        timestamp: origin_shared::Timestamp(0),
         change: ChangeId::from_bytes([7; 16]),
         predecessors: vec![id("old")],
         base: Base::Acceptance(id("main")),
@@ -122,6 +124,7 @@ fn encode_revision(bencher: Bencher<'_, '_>) {
 
 fn acceptance() -> AcceptanceBody {
     AcceptanceBody {
+        timestamp: origin_shared::Timestamp(0),
         target: TargetName::MAIN.id(),
         seq: 41,
         prev: Some(id("prev")),

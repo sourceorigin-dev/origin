@@ -552,6 +552,10 @@ impl<P: Platform> Store<P> {
             Some(_) => saved,
         };
         let mut previous = latest;
+        let mut timestamp = latest
+            .map(|head| self.get(head.acceptance))
+            .transpose()?
+            .map(|entry| entry.body().timestamp);
         for (acceptance, &id) in acceptances.iter().zip(&ids) {
             let body = acceptance.body();
             let follows = body.seq < u64::MAX
@@ -561,13 +565,14 @@ impl<P: Platform> Store<P> {
                         body.seq == previous.seq + 1 && body.prev == Some(previous.acceptance)
                     }
                 };
-            if !follows {
+            if !follows || timestamp.is_some_and(|time| body.timestamp < time) {
                 return Err(StoreError::Conflict {
                     target: target.clone(),
                     expected: body.seq,
                     actual: latest,
                 });
             }
+            timestamp = Some(body.timestamp);
             previous = Some(Head {
                 seq: body.seq,
                 acceptance: id,

@@ -116,6 +116,7 @@ fn policy_landings_keep_a_valid_policy() {
          require = [{ kind = \"review\", verdict = \"pass\", issuer = \"user:bob\" }]\n",
     );
     let encoded = Revision {
+        timestamp: origin_shared::Timestamp(0),
         change: ChangeId::from_bytes([3; 16]),
         predecessors: Vec::new(),
         base: tip,
