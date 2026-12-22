@@ -176,9 +176,9 @@ points that mattered, not every command run while editing.
 
 ### Conflicts
 
-When a merge (`converge` or `pull`) leaves both sides' changes to the same
-file, the file gets conflict markers. The new revision gets a `core.conflict` statement listing each conflicted path and
-the exact content written there.
+When a merge (`converge` or `pull`) leaves both sides' changes to the same file,
+the file gets conflict markers. The new revision gets a `core.conflict`
+statement listing each conflicted path and the exact content written there.
 
 - A path is resolved once a later revision has different content there, or
   when the user runs `origin resolve <path>...` to accept it as it is.
@@ -1338,10 +1338,10 @@ and statements.
   as each entry says), a revision's snapshot (a tree), description (an
   attachment), base and dependencies, and a statement's subject and the
   statements it supersedes or promotes. So the repository never holds a record
-  it cannot use. A statement's payload may be missing, but if the repository
-  has it, it must be an attachment; the payload of a `core.conflict` or
-  `core.blocked`, its list of conflicts, must be present. Records are looked up in the pack before the
-  repository, so a pack may hold a whole stack.
+  it cannot use. A statement's payload may be missing, but if the repository has
+  it, it must be an attachment; the payload of a `core.conflict` or
+  `core.blocked`, its list of conflicts, must be present. Records are looked up
+  in the pack before the repository, so a pack may hold a whole stack.
 - Acceptances are refused: only a target's authority writes them, by landing.
   A statement of a reserved kind must come from whom the policy names
   (`Policy::authorizes`), whoever puts it. A caller other than the owner may

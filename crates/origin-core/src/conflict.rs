@@ -167,8 +167,9 @@ impl Conflicts {
     }
 
     /// Reads the conflicts listed in the payload of a `core.conflict` or
-    /// `core.blocked` statement. A payload missing from the store is an error, not an empty list, because
-    /// retention keeps the payload of every reserved kind.
+    /// `core.blocked` statement. A payload missing from the store is an error,
+    /// not an empty list, because retention keeps the payload of every
+    /// reserved kind.
     ///
     /// # Errors
     ///
