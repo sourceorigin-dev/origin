@@ -44,8 +44,6 @@ pub struct Conflicted {
 pub struct Conflicts(Vec<Conflicted>);
 
 impl Conflicts {
-    /// Prefix on a landing attempt's list, before the first path.
-    const LANDING: &str = "queue\0";
     /// The marker that starts our side, followed by its label.
     const OURS: &str = "<<<<<<< ";
     /// The marker between the two sides.
@@ -143,30 +141,7 @@ impl Conflicts {
         issuer: Principal,
         supersedes: Option<StatementId>,
     ) -> (EncodedObject, Statement) {
-        self.encode(timestamp, subject, issuer, supersedes, "")
-    }
-
-    /// Lists conflicts found by the queue on a landing attempt. They apply
-    /// only to that attempt, even if the same node authored the revision.
-    pub(crate) fn landing_statement(
-        &self,
-        timestamp: origin_shared::Timestamp,
-        subject: RecordId,
-        issuer: Principal,
-        supersedes: Option<StatementId>,
-    ) -> (EncodedObject, Statement) {
-        self.encode(timestamp, subject, issuer, supersedes, Self::LANDING)
-    }
-
-    fn encode(
-        &self,
-        timestamp: origin_shared::Timestamp,
-        subject: RecordId,
-        issuer: Principal,
-        supersedes: Option<StatementId>,
-        prefix: &str,
-    ) -> (EncodedObject, Statement) {
-        let mut list = prefix.to_owned();
+        let mut list = String::new();
         for conflicted in &self.0 {
             match conflicted.written {
                 Some(id) => list.push_str(&id.to_string()),
@@ -191,8 +166,8 @@ impl Conflicts {
         (payload, statement)
     }
 
-    /// Reads the conflicts listed in a `core.conflict` statement's payload. A
-    /// payload missing from the store is an error, not an empty list, because
+    /// Reads the conflicts listed in the payload of a `core.conflict` or
+    /// `core.blocked` statement. A payload missing from the store is an error, not an empty list, because
     /// retention keeps the payload of every reserved kind.
     ///
     /// # Errors
@@ -202,23 +177,12 @@ impl Conflicts {
         store: &Store<P>,
         statement: &Statement,
     ) -> Result<Self, StoreError> {
-        Self::read(store, statement, false)
-    }
-
-    fn read<P: Platform>(
-        store: &Store<P>,
-        statement: &Statement,
-        workspace: bool,
-    ) -> Result<Self, StoreError> {
         let Some(payload) = statement.payload else {
             return Ok(Self::default());
         };
         let content = store
             .try_attachment(payload)?
             .ok_or(StoreError::NotFound(payload.into()))?;
-        if workspace && content.starts_with(Self::LANDING.as_bytes()) {
-            return Ok(Self::default());
-        }
         let conflicted = String::from_utf8_lossy(&content)
             .split_terminator('\0')
             .filter_map(|line| {
@@ -237,7 +201,7 @@ impl Conflicts {
     /// Returns the unresolved conflicts of `revision`, given `claims`, the
     /// claims about it that hold. These are the paths listed in the latest
     /// `core.conflict` from the revision's author where the revision still has
-    /// the written entry. Landing attempts do not change a revision's conflicts.
+    /// the written entry.
     ///
     /// # Errors
     ///
@@ -268,7 +232,7 @@ impl Conflicts {
         let Some(statement) = latest.last() else {
             return Ok(Self::default());
         };
-        Self::read(store, statement, true)?.remaining(store, revision.snapshot)
+        Self::listed(store, statement)?.remaining(store, revision.snapshot)
     }
 
     /// Returns the conflicts that `snapshot` still has: those whose path still

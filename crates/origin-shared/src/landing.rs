@@ -61,7 +61,7 @@ pub struct Pending {
 pub enum Blocked {
     /// The subject lacks these statements, which the target requires.
     Evidence(Vec<Requirement>),
-    /// Both sides changed these paths. The `core.conflict` statement lists
+    /// Both sides changed these paths. The `core.blocked` statement lists
     /// them too.
     Conflict {
         /// The statement.

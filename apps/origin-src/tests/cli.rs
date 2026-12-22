@@ -1504,7 +1504,7 @@ fn conflicting_landings_are_flagged_and_wait() {
     );
     assert!(
         repo.ok(&["statements"])
-            .contains(" core.conflict by node:ada\n")
+            .contains(" core.blocked by node:ada\n")
     );
     assert_eq!(repo.ok(&["land", "--status"]), conflict);
 }

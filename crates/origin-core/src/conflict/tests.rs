@@ -67,7 +67,7 @@ fn a_path_resolves_once_its_entry_changes() {
 }
 
 #[test]
-fn workspace_conflicts_block_users_and_workers_but_landing_attempts_do_not() {
+fn only_the_authors_conflicts_leave_a_revision_unresolved() {
     let dir = tempfile::tempdir().expect("`tempfile::tempdir()` succeeds");
     let store = Store::new(dir.path().join(".origin"), Native::default());
     store.init().expect("`init()` succeeds");
@@ -90,19 +90,14 @@ fn workspace_conflicts_block_users_and_workers_but_landing_attempts_do_not() {
         path: path("file"),
         written: None,
     }]);
-    let claims = |issuer: &str, landing: bool| {
-        let make = if landing {
-            Conflicts::landing_statement
-        } else {
-            Conflicts::statement
-        };
-        let (payload, statement) = make(
-            &conflicts,
+    let claims = |kind: Kind, issuer: &str| {
+        let (payload, statement) = conflicts.statement(
             origin_shared::Timestamp(0),
             subject,
             issuer.parse().expect("`parse()` succeeds"),
             None,
         );
+        let statement = Statement { kind, ..statement };
         store
             .write_all(&[payload])
             .expect("`write_all(&[payload])` succeeds");
@@ -114,23 +109,23 @@ fn workspace_conflicts_block_users_and_workers_but_landing_attempts_do_not() {
     };
     let ada = revision("user:ada");
     assert_eq!(
-        Conflicts::of(&store, &claims("user:ada", false), &ada)
+        Conflicts::of(&store, &claims(Kind::CONFLICT, "user:ada"), &ada)
             .expect("`Conflicts::of()` succeeds"),
         conflicts
     );
     assert!(
-        Conflicts::of(&store, &claims("user:eve", false), &ada)
+        Conflicts::of(&store, &claims(Kind::CONFLICT, "user:eve"), &ada)
             .expect("`Conflicts::of()` succeeds")
             .is_empty()
     );
     let worker = revision("node:worker");
     assert_eq!(
-        Conflicts::of(&store, &claims("node:worker", false), &worker)
+        Conflicts::of(&store, &claims(Kind::CONFLICT, "node:worker"), &worker)
             .expect("the worker's unresolved paths are read"),
         conflicts
     );
     assert!(
-        Conflicts::of(&store, &claims("node:worker", true), &worker)
+        Conflicts::of(&store, &claims(Kind::BLOCKED, "node:worker"), &worker)
             .expect("`Conflicts::of()` succeeds")
             .is_empty()
     );

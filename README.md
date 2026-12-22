@@ -242,10 +242,10 @@ converges it again. The statements you push need their kind's `annotate`, promot
 included, but for the reserved `core.*` kinds, which come only from whom
 core names: `core.abandon` from the change's creator, who made its root
 revision, or an `admin`, so you can't abandon a change you took over;
-`core.conflict` from a revision's author, or a node. Each user of a clone,
-and each scope of their tokens, keeps their own rights on the remote, as
-of their last fetch, so workspaces of one clone can act for different
-users, or agents.
+`core.conflict` from a revision's author; `core.blocked` and
+`core.divergent` from a node. Each user of a clone, and each scope of their
+tokens, keeps their own rights on the remote, as of their last fetch, so
+workspaces of one clone can act for different users, or agents.
 
 `origin token issue --scope <capability>... --ttl <period>` asks the remote
 for a token acting for you with a narrower scope, such as `write src`,

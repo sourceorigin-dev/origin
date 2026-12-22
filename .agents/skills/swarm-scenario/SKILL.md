@@ -212,7 +212,7 @@ step 4 with these steps:
 Expected:
 
 - Whichever of a and b lands second conflicts in `src/app.py`, with a
-  `core.conflict`.
+  `core.blocked`.
 - c's landing waits only for `ci.docs`, because its `ci.test` result is
   promoted from that of the first of a and b to land, on `swarm`. Results
   carry over within a target only, which is why c waits for `swarm #1`.

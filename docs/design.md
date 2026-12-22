@@ -176,9 +176,8 @@ points that mattered, not every command run while editing.
 
 ### Conflicts
 
-When a merge (`converge`, `pull`, or a rebase in the landing queue) leaves
-both sides' changes to the same file, the file gets conflict markers. The new
-revision gets a `core.conflict` statement listing each conflicted path and
+When a merge (`converge` or `pull`) leaves both sides' changes to the same
+file, the file gets conflict markers. The new revision gets a `core.conflict` statement listing each conflicted path and
 the exact content written there.
 
 - A path is resolved once a later revision has different content there, or
@@ -202,10 +201,11 @@ the exact content written there.
   ```
 
   For a binary file, or a path that is a directory on either side, it keeps
-  one side instead. Both people and workers issue conflicts on their own
+  one side instead. Both people and workers issue `core.conflict` on their own
   revisions. A path stays unresolved while the revision has that entry.
-  A queue prefixes the list in its `core.conflict` payload with `queue` and
-  a NUL byte. This blocks only that landing. Each retry merges again.
+- A landing that conflicts makes no revision. The queue issues a
+  `core.blocked` statement instead, whose payload lists the conflicts the same
+  way. It blocks only that landing, and each retry merges again.
 
 ### Behind
 
@@ -288,7 +288,8 @@ about kinds beyond the reserved `core.*` ones, which each have authors:
 | Kind | Who may issue it | Meaning |
 |---|---|---|
 | `core.abandon` | the change's creator, or an admin | The change was given up; the payload says why. |
-| `core.conflict` | the revision's author, or a node | Paths left conflicted, with the content written there. A queue marks the list as specific to a landing. |
+| `core.blocked` | a node | A landing could not merge the record into the target; the payload lists the conflicting paths. |
+| `core.conflict` | the revision's author | Paths left conflicted, with the content written there. |
 | `core.divergent` | a node | The change has more than one head; the payload lists them. |
 
 A change's creator is the author of its first revisions, who wrote the change,
@@ -658,7 +659,7 @@ and stops at the first one that waits.
      as an acceptance of the same state that needs no evidence, so later
      merges start from it, unless either tip is already in the other's
      history: then neither has anything the other lacks.
-3. **On conflict,** issue a `core.conflict` statement and keep the landing
+3. **On conflict,** issue a `core.blocked` statement and keep the landing
    blocked. Nothing fails, and landing again retries it.
 4. **Check the policy** in force *now*:
    - this node must be the target's authority;
@@ -692,7 +693,7 @@ Details of a landing:
 - A revision made on the tip lands as it is; the queue's node rebases any other
   into a new revision of its change, on the tip. If the merge would leave the
   target unchanged, nothing lands.
-- If both sides changed a path, a `core.conflict` statement about the revision
+- If both sides changed a path, a `core.blocked` statement about the revision
   lists the paths, and the change waits until a new revision of it merges.
 - The submitter must have write access to every path the landing changes on the
   target, whatever it lands, so landing a revision made on an old acceptance, or
@@ -1171,8 +1172,8 @@ still need a divergence notice.
     subject and the statements it supersedes or promotes. So the repository
     never holds a record it cannot use.
   - A statement's payload may be missing, but if the repository has it, it
-    must be an attachment; a `core.conflict`'s payload, its list of conflicts,
-    must be present.
+    must be an attachment; the payload of a `core.conflict` or `core.blocked`,
+    its list of conflicts, must be present.
   - Acceptances are refused: only a target's authority writes them, by landing.
   - Blobs and trees are made durable before the records that refer to them, and
     statements before the revisions they are about. Promotions come last: each
@@ -1304,8 +1305,8 @@ and statements.
   statements it supersedes or promotes. So the repository never holds a
   record it cannot use.
 - A statement's payload may be missing, but if the repository has it, it must
-  be an attachment; a `core.conflict`'s payload, its list of conflicts, must
-  be present.
+  be an attachment; the payload of a `core.conflict` or `core.blocked`, its
+  list of conflicts, must be present.
 - Records are looked up in the pack before the repository, so a pack may hold
   a whole stack.
 - Acceptances are refused: only a target's authority writes them, by landing.
@@ -1338,8 +1339,8 @@ and statements.
   attachment), base and dependencies, and a statement's subject and the
   statements it supersedes or promotes. So the repository never holds a record
   it cannot use. A statement's payload may be missing, but if the repository
-  has it, it must be an attachment; a `core.conflict`'s payload, its list of
-  conflicts, must be present. Records are looked up in the pack before the
+  has it, it must be an attachment; the payload of a `core.conflict` or
+  `core.blocked`, its list of conflicts, must be present. Records are looked up in the pack before the
   repository, so a pack may hold a whole stack.
 - Acceptances are refused: only a target's authority writes them, by landing.
   A statement of a reserved kind must come from whom the policy names

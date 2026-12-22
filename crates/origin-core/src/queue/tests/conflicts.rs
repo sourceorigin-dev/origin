@@ -26,7 +26,7 @@ fn conflicts_block_until_a_revision_merges() {
         .store
         .get(*statement)
         .expect("`get(*statement)` succeeds");
-    assert_eq!(conflict.kind, Kind::CONFLICT);
+    assert_eq!(conflict.kind, Kind::BLOCKED);
     assert_eq!(conflict.subject, RecordId::Revision(two));
     assert_eq!(repo.land(2), blocked, "retrying issues the same statement");
     assert_eq!(

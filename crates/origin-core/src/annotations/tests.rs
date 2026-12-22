@@ -306,6 +306,12 @@ fn reserved_kinds_have_authors() {
     assert!(!authorizes(&reserved(Kind::ABANDON, "user:eve")));
     assert!(authorizes(&reserved(Kind::CONFLICT, "node:queue")));
     assert!(
+        !authorizes(&reserved(Kind::CONFLICT, "node:laptop")),
+        "not its revision"
+    );
+    assert!(authorizes(&reserved(Kind::BLOCKED, "node:laptop")));
+    assert!(!authorizes(&reserved(Kind::BLOCKED, "user:alice")));
+    assert!(
         !authorizes(&reserved(Kind::CONFLICT, "user:alice")),
         "not her revision"
     );
