@@ -233,6 +233,10 @@ enum WorkspaceCommand {
     /// Manage workspaces: working copies that share this repository.
     #[command(subcommand)]
     Workspace(WorkspacesCommand),
+    /// Record the working copy's edits as a revision of its change, if there
+    /// are any. Prints the working copy's revision and your principal, for
+    /// plugins and scripts.
+    Record,
     /// Show the op log: the operations this node ran, in every workspace.
     #[command(subcommand)]
     Op(OpCommand),
@@ -260,6 +264,8 @@ enum WorkspaceCommand {
     /// where its change went, or onto its target's new tip, keeping the edits
     /// made since.
     Pull,
+    /// Sign in with the configured remote token and adopt your current unshared stack.
+    Login,
     /// Show who the remote thinks you are.
     Whoami,
     /// Show what the remote lets you do: the paths you read and write, the
@@ -597,7 +603,10 @@ impl Cli {
             Command::Plugin(args) => {
                 let cwd = env::current_dir().context("cannot read the current directory")?;
                 let context = match Workspace::discover(&cwd, config, &actor) {
-                    Ok(mut workspace) => Some(workspace.plugin_context()?),
+                    Ok(workspace) => {
+                        let origin = env::current_exe().context("cannot find this executable")?;
+                        Some(workspace.plugin_context(origin)?)
+                    }
                     Err(WorkspaceError::NotFound(_)) => None,
                     Err(error) => return Err(error.into()),
                 };
@@ -665,6 +674,8 @@ impl WorkspaceCommand {
             Self::Remote { url } => workspace.set_remote(url.as_deref())?,
             Self::Fetch { target, change } => workspace.fetch(&target, &change)?,
             Self::Pull => workspace.pull()?,
+            Self::Login => workspace.login()?,
+            Self::Record => println!("{}", workspace.record_draft()?),
             Self::Whoami => workspace.whoami()?,
             Self::Permissions => workspace.permissions()?,
             Self::Push { changes } => workspace.push(&changes)?,

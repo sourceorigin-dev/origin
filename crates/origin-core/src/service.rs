@@ -863,8 +863,8 @@ impl OriginService {
 
     /// Checks that the payload `record` (`id`) carries, if any, is an attachment,
     /// as far as `kind` knows the object. The repository may lack a payload, since
-    /// it is a detail, except a `core.conflict`'s: reading the conflict needs its
-    /// list (see [`Conflicts::listed`](crate::conflict::Conflicts::listed)).
+    /// it is a detail, except those of `core.conflict` and `core.blocked`: reading
+    /// the conflicts needs the list (see [`Conflicts::listed`](crate::conflict::Conflicts::listed)).
     fn check_payload(
         id: ObjectId,
         record: &Object,
@@ -878,7 +878,9 @@ impl OriginService {
         };
         let needed = payload.into();
         match kind(needed)? {
-            None if statement.kind == Kind::CONFLICT => Err(ServiceError::Missing { id, needed }),
+            None if [Kind::BLOCKED, Kind::CONFLICT].contains(&statement.kind) => {
+                Err(ServiceError::Missing { id, needed })
+            }
             Some(kind) if kind != ObjectKind::Attachment => Err(ServiceError::WrongKind {
                 id,
                 needed,

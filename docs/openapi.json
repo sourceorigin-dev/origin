@@ -3955,14 +3955,14 @@
           },
           {
             "type": "object",
-            "description": "Both sides changed these paths. The `core.conflict` statement lists\nthem too.",
+            "description": "Both sides changed these paths. The `core.blocked` statement lists\nthem too.",
             "required": [
               "conflict"
             ],
             "properties": {
               "conflict": {
                 "type": "object",
-                "description": "Both sides changed these paths. The `core.conflict` statement lists\nthem too.",
+                "description": "Both sides changed these paths. The `core.blocked` statement lists\nthem too.",
                 "required": [
                   "statement",
                   "paths"

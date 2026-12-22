@@ -973,7 +973,8 @@ fn other_commands_run_plugins_from_the_path() {
     let plugin = plugins.path().join("origin-hello");
     fs::write(
         &plugin,
-        "#!/bin/sh\necho \"$@\"\necho \"$ORIGIN_REPOSITORY $ORIGIN_REVISION $ORIGIN_REMOTE\"\nexit 7\n",
+        "#!/bin/sh\necho \"$@\"\necho \"$ORIGIN_REPOSITORY $ORIGIN_REVISION $ORIGIN_REMOTE\"\n\
+         [ -z \"$ORIGIN_REPOSITORY\" ] || \"$ORIGIN_BIN\" record\nexit 7\n",
     )
     .expect("the file is written");
     fs::set_permissions(&plugin, fs::Permissions::from_mode(0o755))
@@ -989,19 +990,21 @@ fn other_commands_run_plugins_from_the_path() {
             .expect("the command runs")
     };
 
+    let saved = repo.revision();
     let output = run(repo.root(), &["hello", "--loud", "world"]);
     assert_eq!(output.status.code(), Some(7), "the plugin's exit code");
     let stdout = String::from_utf8(output.stdout).expect("the output is UTF-8");
-    let revision = repo.revision();
+    let recorded = repo.revision();
+    assert_ne!(saved, recorded, "`origin record` recorded the edits");
     assert_eq!(
         stdout,
         format!(
-            "--loud world\n{} {revision} \n",
+            "--loud world\n{} {saved} \n{recorded} user:ada\n",
             fs::canonicalize(repo.path(".origin"))
                 .expect("the path resolves")
                 .display()
         ),
-        "the working copy, snapshotted first, and no remote"
+        "the last recorded revision and no remote, then the draft's"
     );
     assert!(repo.ok(&["status"]).ends_with("A file\n"));
 
@@ -1501,7 +1504,7 @@ fn conflicting_landings_are_flagged_and_wait() {
     );
     assert!(
         repo.ok(&["statements"])
-            .contains(" core.conflict by node:ada\n")
+            .contains(" core.blocked by node:ada\n")
     );
     assert_eq!(repo.ok(&["land", "--status"]), conflict);
 }
@@ -1958,10 +1961,10 @@ fn a_move_cut_short_is_finished_without_losing_edits() {
     repo.write("notes", "mine\n");
     repo.write("keep", "edited\n");
 
-    let status = repo.ok(&["status"]);
+    let [status, notice] = repo.ok_with_errors(repo.root(), &["status"]);
     assert!(
-        status.starts_with("Finished moving the working copy to "),
-        "{status}"
+        notice.starts_with("Finished moving the working copy to "),
+        "{notice}"
     );
     assert!(
         status.contains("Working copy: ") && status.contains("A notes\n"),
@@ -1998,8 +2001,8 @@ fn a_move_cut_short_before_its_revision_is_written_is_taken_back() {
     assert!(other.join(".origin/moving").exists());
     fs::write(other.join("own"), "edited\n").expect("`fs::write()` succeeds");
 
-    let status = repo.ok_in(&other, &["status"]);
-    assert!(status.starts_with("Took back a move"), "{status}");
+    let [_, notice] = repo.ok_with_errors(&other, &["status"]);
+    assert!(notice.starts_with("Took back a move"), "{notice}");
     assert!(!other.join("ro/b").exists());
     assert!(!other.join("upstream").exists());
     assert_eq!(
@@ -2020,10 +2023,10 @@ fn an_unreadable_move_marker_leaves_the_files() {
     let first = repo.revision();
     fs::write(repo.path(".origin/moving"), b"").expect("`fs::write()` succeeds");
     repo.write("a", "half checked out\n");
-    let status = repo.ok(&["status"]);
+    let [_, notice] = repo.ok_with_errors(repo.root(), &["status"]);
     assert!(
-        status.starts_with("Found a move of the working copy a crash cut short"),
-        "{status}"
+        notice.starts_with("Found a move of the working copy a crash cut short"),
+        "{notice}"
     );
     assert_eq!(repo.read("a"), "half checked out\n");
     assert_eq!(repo.revision(), first, "the draft has it");
@@ -2092,10 +2095,10 @@ fn a_move_that_cannot_be_finished_leaves_the_files() {
     assert!(repo.path(".origin/moving").exists());
     unreadable_object(&repo, b"b\n", true);
 
-    let status = repo.ok(&["status"]);
+    let [status, notice] = repo.ok_with_errors(repo.root(), &["status"]);
     assert!(
-        status.starts_with("Cannot finish a move of the working copy a crash cut short"),
-        "{status}"
+        notice.starts_with("Cannot finish a move of the working copy a crash cut short"),
+        "{notice}"
     );
     assert!(status.contains(" Second\n"), "{status}");
     assert_eq!(repo.read("a"), "a\n");
@@ -2135,12 +2138,26 @@ fn watch_prints_events_from_a_cursor_or_as_they_happen() {
     );
 }
 
+fn rebase_on_main(store: &Store, head: RevisionId) -> Revision {
+    let tip = store
+        .head(&origin_shared::TargetName::MAIN)
+        .expect("the tip is read")
+        .expect("main exists");
+    Revision {
+        predecessors: vec![head],
+        author: "node:ada".parse().expect("the text parses"),
+        base: origin_shared::Base::Acceptance(tip.acceptance),
+        ..store.get(head).expect("the record is stored")
+    }
+}
+
 /// The queue's rebase of the working copy lands while `describe` waits to
 /// publish: the change has moved on, so a revision on the old one would make
 /// it diverge.
 #[test]
 fn revisions_never_follow_one_the_queue_rebased_and_landed() {
     let repo = Repo::new();
+    repo.ok(&["new", "Stacked"]);
     repo.write("file", "work\n");
     repo.ok(&["describe", "Work"]);
     let head: RevisionId = repo.revision().parse().expect("the text parses");
@@ -2154,11 +2171,7 @@ fn revisions_never_follow_one_the_queue_rebased_and_landed() {
         .expect("the command starts");
     // wall-clock: `describe` reads the change before it waits for the lock.
     thread::sleep(Duration::from_millis(500));
-    let rebased = Revision {
-        predecessors: vec![head],
-        author: "node:queue".parse().expect("the text parses"),
-        ..store.get(head).expect("the record is stored")
-    };
+    let rebased = rebase_on_main(&store, head);
     let encoded = rebased.encode();
     store
         .write_all(slice::from_ref(&encoded))
@@ -2193,6 +2206,7 @@ fn revisions_never_follow_one_the_queue_rebased_and_landed() {
 #[test]
 fn revisions_never_follow_one_the_queue_rebased_meanwhile() {
     let repo = Repo::new();
+    repo.ok(&["new", "Stacked"]);
     repo.write("file", "work\n");
     repo.ok(&["describe", "Work"]);
     let head: RevisionId = repo.revision().parse().expect("the text parses");
@@ -2206,11 +2220,7 @@ fn revisions_never_follow_one_the_queue_rebased_meanwhile() {
         .expect("the command starts");
     // wall-clock: `describe` reads the change before it waits for the lock, which nothing signals.
     thread::sleep(Duration::from_millis(500));
-    let rebased = Revision {
-        predecessors: vec![head],
-        author: "node:queue".parse().expect("the text parses"),
-        ..store.get(head).expect("the record is stored")
-    };
+    let rebased = rebase_on_main(&store, head);
     store
         .write_all(&[rebased.encode()])
         .expect("the records are stored");

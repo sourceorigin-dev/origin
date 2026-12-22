@@ -166,9 +166,10 @@ impl Conflicts {
         (payload, statement)
     }
 
-    /// Reads the conflicts listed in a `core.conflict` statement's payload. A
-    /// payload missing from the store is an error, not an empty list, because
-    /// retention keeps the payload of every reserved kind.
+    /// Reads the conflicts listed in the payload of a `core.conflict` or
+    /// `core.blocked` statement. A payload missing from the store is an error,
+    /// not an empty list, because retention keeps the payload of every
+    /// reserved kind.
     ///
     /// # Errors
     ///
@@ -201,8 +202,7 @@ impl Conflicts {
     /// Returns the unresolved conflicts of `revision`, given `claims`, the
     /// claims about it that hold. These are the paths listed in the latest
     /// `core.conflict` from the revision's author where the revision still has
-    /// the written entry. Returns none if the author is a node: a node's
-    /// `core.conflict` only means a landing queue could not rebase it.
+    /// the written entry.
     ///
     /// # Errors
     ///
@@ -227,9 +227,6 @@ impl Conflicts {
         statements: impl IntoIterator<Item = &'s Statement>,
         revision: &Revision,
     ) -> Result<Self, StoreError> {
-        if matches!(revision.author, Principal::Node(_)) {
-            return Ok(Self::default());
-        }
         let latest = statements.into_iter().filter(|statement| {
             statement.kind == Kind::CONFLICT && statement.issuer == revision.author
         });

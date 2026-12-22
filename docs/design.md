@@ -148,7 +148,7 @@ A snapshot alone is a **draft**: the files as they are, which commands that
 only read the working copy (`status`, `diff`, `show`, `log`) show without
 recording anything. A command that shares or reshapes the change (`describe`,
 `new`, `edit`, `push`, `land`, `pull`, `converge`, `resolve`, `abandon`,
-`annotate`, `undo`, `workspace new`, a plugin) first records the draft as a
+`annotate`, `undo`, `workspace new`, `record`) first records the draft as a
 new revision of the change, if it changed. A change's history then holds the
 points that mattered, not every command run while editing.
 
@@ -176,10 +176,9 @@ points that mattered, not every command run while editing.
 
 ### Conflicts
 
-When a merge (`converge`, `pull`, or a rebase in the landing queue) leaves
-both sides' changes to the same file, the file gets conflict markers. The new
-revision gets a `core.conflict` statement listing each conflicted path and
-the exact content written there.
+When a merge (`converge` or `pull`) leaves both sides' changes to the same file,
+the file gets conflict markers. The new revision gets a `core.conflict`
+statement listing each conflicted path and the exact content written there.
 
 - A path is resolved once a later revision has different content there, or
   when the user runs `origin resolve <path>...` to accept it as it is.
@@ -202,10 +201,11 @@ the exact content written there.
   ```
 
   For a binary file, or a path that is a directory on either side, it keeps
-  one side instead. The statement's author is the merging user, or the node
-  for the landing queue. A path stays unresolved while a revision still has
-  that entry there. A queue's own `core.conflict` only blocks landing on that
-  target; each retry merges again.
+  one side instead. Both people and workers issue `core.conflict` on their own
+  revisions. A path stays unresolved while the revision has that entry.
+- A landing that conflicts makes no revision. The queue issues a
+  `core.blocked` statement instead, whose payload lists the conflicts the same
+  way. It blocks only that landing, and each retry merges again.
 
 ### Behind
 
@@ -213,8 +213,10 @@ After a landing, the working copy of the workspace that ran it follows its
 change. If the change landed, or the target already had it, the working copy
 starts a new change on the target's tip, so later edits build on what the target
 has. If the queue rebased the change, the working copy moves to the rebased
-revision. If the working copy is on top of a change that landed, it is rebased
-onto the tip.
+revision. A queue rebase preserves the description, changes the base to
+a target tip and comes from a node that held authority over the target
+since that tip. If the working copy is on top of a change that landed, it
+is rebased onto the tip.
 
 Other workspaces don't move: they are behind their change until `origin pull`
 moves them the same way, merging the edits made since. Where those edits
@@ -286,12 +288,12 @@ about kinds beyond the reserved `core.*` ones, which each have authors:
 | Kind | Who may issue it | Meaning |
 |---|---|---|
 | `core.abandon` | the change's creator, or an admin | The change was given up; the payload says why. |
-| `core.conflict` | the revision's author, or a node | Paths left conflicted, with the content written there. From a node, it blocks only that landing. |
+| `core.blocked` | a node | A landing could not merge the record into the target; the payload lists the conflicting paths. |
+| `core.conflict` | the revision's author | Paths left conflicted, with the content written there. |
 | `core.divergent` | a node | The change has more than one head; the payload lists them. |
 
 A change's creator is the author of its first revisions, who wrote the change,
-not someone who took it over or rebased it. A `core.conflict` comes from a node
-when a landing queue could not rebase the record. Reserved kinds can't be
+not someone who took it over or rebased it. Reserved kinds can't be
 promoted, and `origin annotate` refuses them.
 
 Every other kind (`ci.test`, `review`, `semantic.diff`, `flaky`) belongs to
@@ -657,7 +659,7 @@ and stops at the first one that waits.
      as an acceptance of the same state that needs no evidence, so later
      merges start from it, unless either tip is already in the other's
      history: then neither has anything the other lacks.
-3. **On conflict,** issue a `core.conflict` statement and keep the landing
+3. **On conflict,** issue a `core.blocked` statement and keep the landing
    blocked. Nothing fails, and landing again retries it.
 4. **Check the policy** in force *now*:
    - this node must be the target's authority;
@@ -691,7 +693,7 @@ Details of a landing:
 - A revision made on the tip lands as it is; the queue's node rebases any other
   into a new revision of its change, on the tip. If the merge would leave the
   target unchanged, nothing lands.
-- If both sides changed a path, a `core.conflict` statement about the revision
+- If both sides changed a path, a `core.blocked` statement about the revision
   lists the paths, and the change waits until a new revision of it merges.
 - The submitter must have write access to every path the landing changes on the
   target, whatever it lands, so landing a revision made on an old acceptance, or
@@ -780,8 +782,11 @@ plugin can do nothing the API can't, which keeps the API complete.
   bot, a semantic differ.
 - **Tools** are executables named `origin-<name>` on `PATH`. `origin <name>`
   replaces itself with them, as cargo and git do with their subcommands. Run
-  in a working copy, it records the draft first and sets
-  `ORIGIN_REPOSITORY`, `ORIGIN_REVISION` and `ORIGIN_REMOTE`.
+  in a working copy, it sets `ORIGIN_BIN`, `ORIGIN_REPOSITORY`,
+  `ORIGIN_REVISION` and `ORIGIN_REMOTE`. It records nothing and contacts no
+  remote. A tool that needs the edits made since that revision runs
+  `"$ORIGIN_BIN" record`, which records the draft and prints the revision and
+  who authors records there.
 
 Official plugins live in `apps/origin-<name>`. The first is `origin-ci`:
 - **Tool mode:** `origin ci run [<rev>]` checks a revision as the user.
@@ -832,11 +837,17 @@ external = true          # reads the network: never promoted
 - A change in a toolchain's output only reaches the queue's promotions through
   the inputs. Pin toolchains in an input file, such as `rust-toolchain.toml`.
 
-The environment of a tool run in a working copy: `ORIGIN_REPOSITORY` is the
+The environment of a tool run in a working copy: `ORIGIN_BIN` is the path of
+the `origin` executable that runs the tool; `ORIGIN_REPOSITORY` is the
 directory holding the repository's store (its main working copy's `.origin`),
 which a remote on a local path accepts; `ORIGIN_REVISION` is the full id of the
-revision the working copy is; `ORIGIN_REMOTE` is the repository's remote, if it
-has one. Outside a working copy, none of them is set.
+working copy's last recorded revision; `ORIGIN_REMOTE` is the repository's
+remote, if it has one. Outside a working copy, none of them is set.
+`origin record` records the draft and prints `<revision> <principal>`: the
+working copy's revision, now holding the edits, and who authors records there.
+`origin ci run` and `origin ci exec` run it first, then issue their results as
+that principal. `origin ci worker` doesn't, so it never records local edits
+with its own token.
 
 In `checks.toml`, `inputs` lists the files and directories a check reads (the
 whole snapshot by default), and `toolchain` is a command whose output
@@ -949,6 +960,31 @@ own behalf uses `node:<id>`.
 Path rules map a path to `none`, `read` or `write` for everyone, groups and
 users. The most specific rule wins. Paths no rule mentions are writable by
 signed-in callers and readable by anonymous ones.
+
+Without an explicit ID, Origin generates a random local principal beside
+the node key, independently of the login name. An authenticated clone uses
+the remote's principal. `origin login` uses the configured token and remembers
+the authenticated principal for that remote and credential, including for
+offline work. Before recording work with an unfamiliar credential, Origin
+asks the remote who holds it. A new token can belong to a different user
+even in the same workspace. An anonymous clone can start work before signing in.
+Login copies an unshared local stack under the authenticated ID, retaining
+its times, descriptions, snapshots and revision relationships. The copies
+get new change IDs so the original versions stay private and recoverable.
+Each original change records the adopting principal and new change ID in
+`.origin/adopted/`. Workspaces on the same draft reuse that copy. A second
+principal cannot adopt the original again.
+Login copies the author's statements too, including conflict markers,
+and updates their subjects and references to other statements. Local
+promotions follow a copied result and keep their node issuer. A promotion
+from outside the stack stays on the original draft. Run `origin promote` on
+the copy to reuse a matching result. The node regenerates divergence
+notices for changes that still have several heads.
+Login leaves unsaved edits in place. It refuses to copy shared work, other
+principals' records or statements that depend on records outside the stack.
+A marker in `.origin/published/` remembers each change received or
+acknowledged by the remote, even if a later restore loses that change
+on the server.
 
 Access is split into capabilities:
 
@@ -1138,8 +1174,8 @@ still need a divergence notice.
     subject and the statements it supersedes or promotes. So the repository
     never holds a record it cannot use.
   - A statement's payload may be missing, but if the repository has it, it
-    must be an attachment; a `core.conflict`'s payload, its list of conflicts,
-    must be present.
+    must be an attachment; the payload of a `core.conflict` or `core.blocked`,
+    its list of conflicts, must be present.
   - Acceptances are refused: only a target's authority writes them, by landing.
   - Blobs and trees are made durable before the records that refer to them, and
     statements before the revisions they are about. Promotions come last: each
@@ -1234,7 +1270,10 @@ every change this node knows.
 Snapshots are fetched when something reads them, such as a checkout, so a
 clone fetches a single snapshot, its target's tip. The remote withholds the
 content of the paths the user may not read: their tree entries stay, and
-nothing here reads them (`Store::with_withheld`).
+nothing here reads them (`Store::with_withheld`). The first fetch of a
+snapshot brings all its readable content, even when a grant prompted a
+request for one path. Once the store holds that snapshot, it can fetch
+just the missing paths, including old versions needed to show deletions.
 
 ### Pushing
 
@@ -1268,8 +1307,8 @@ and statements.
   statements it supersedes or promotes. So the repository never holds a
   record it cannot use.
 - A statement's payload may be missing, but if the repository has it, it must
-  be an attachment; a `core.conflict`'s payload, its list of conflicts, must
-  be present.
+  be an attachment; the payload of a `core.conflict` or `core.blocked`, its
+  list of conflicts, must be present.
 - Records are looked up in the pack before the repository, so a pack may hold
   a whole stack.
 - Acceptances are refused: only a target's authority writes them, by landing.
@@ -1301,10 +1340,10 @@ and statements.
   as each entry says), a revision's snapshot (a tree), description (an
   attachment), base and dependencies, and a statement's subject and the
   statements it supersedes or promotes. So the repository never holds a record
-  it cannot use. A statement's payload may be missing, but if the repository
-  has it, it must be an attachment; a `core.conflict`'s payload, its list of
-  conflicts, must be present. Records are looked up in the pack before the
-  repository, so a pack may hold a whole stack.
+  it cannot use. A statement's payload may be missing, but if the repository has
+  it, it must be an attachment; the payload of a `core.conflict` or
+  `core.blocked`, its list of conflicts, must be present. Records are looked up
+  in the pack before the repository, so a pack may hold a whole stack.
 - Acceptances are refused: only a target's authority writes them, by landing.
   A statement of a reserved kind must come from whom the policy names
   (`Policy::authorizes`), whoever puts it. A caller other than the owner may
@@ -1330,8 +1369,8 @@ and statements.
 
 A repository can have several working copies, called workspaces, that share its
 store and op log. The main working copy's `.origin` holds the store. The others'
-`.origin` holds only `workspace`, `state`, `moving`, `lock`, and a `repository`
-file that names the main one's `.origin`. The main working copy's
+`.origin` holds only `workspace`, `state`, `readable`, `moving`, `lock`, and a
+`repository` file that names the main one's `.origin`. The main working copy's
 `.origin/workspaces/` holds a file for each other workspace, named by the hash
 of its root and containing that root. Records never change, and only target
 chains, the index and each working copy are locked, so commands run at the same
@@ -1342,9 +1381,22 @@ and `workspace rm`, which opens the workspace it removes.
 Creating a workspace registers it and checks out its files, and only then
 writes its `.origin/workspace`. So a crash never leaves partial files that a
 command would record, only a workspace that `origin workspace rm` removes.
-Removing a workspace records its draft first. Move any ignored files you
-need elsewhere before running `origin workspace rm`. It deletes the whole
-directory and ignored files are absent from the draft.
+Removing a workspace records its draft first, so its work stays a revision of
+its change. While any file on disk sits at a path the user may not read,
+under its own name or the name the repository tracks it by, removal stops
+until the user moves the file elsewhere or gains read access and fetches.
+That holds for tracked and untracked files, ignored or not, since the draft
+cannot hold them and an ignore rule may arrive later. A non-empty directory
+whose tracked names are unavailable stops removal too. Removal goes by the
+user's own rights, asking the remote when none are saved, never by rights
+another user's clone left behind. A checkout that
+would change or stop tracking a withheld tracked file also stops, even on
+pull, including inside ignored directories. When the tracked names inside
+a local directory are unavailable, a checkout may keep that directory in
+place. Dropping or replacing the directory also requires moving it out of
+the way or fetching with read access first. Move other untracked ignored
+files you need elsewhere before removal. They are absent from the draft
+and removal deletes the whole directory.
 
 The working copy is always on a revision of the current change. Every command
 that reads the working copy snapshots its files first. The files it finds are
@@ -1383,19 +1435,23 @@ Each clone and fetch saves the user's rights on the remote in the repository's
 are and their token's scope. So users, or tokens of one user, whose
 workspaces share the repository never check their work against each other's
 rights, and a new token with the same scope keeps what the old one knew.
-For a clone saved before namespaces were supported, offline reads still
-check the token configured for the old server prefix. New token keys
-include the server base. Pushes and event cursors use only the current
-address format.
-Until a user syncs, they get the rights of whoever cloned the repository.
-- The paths a user may not read are withheld: their content never reaches the
-  repository, they are never in the working copy, and snapshots keep them as
-  they were.
+The token key includes the server base, repository URL and credential.
+Each working copy tracks which paths it has checked out separately from
+these shared rights. It starts with the paths the clone or new workspace
+received. A snapshot preserves files still withheld in that working copy,
+even if another workspace has already fetched them.
+- The remote withholds content the user cannot read. Other users of the
+  same store may already have fetched it.
 - A push that changes a path the user may not write fails before sending
   anything. It checks the user's own rights, which it asks the remote for if
   they never synced.
-- When the remote lets the user read more, a fetch restores the files they
-  can now read.
+- When the remote lets the user read more, login or fetch restores the files
+  they can now read. Before recording edits, a sibling workspace restores
+  missing files on newly readable paths from the shared store. If the store
+  lacks any of that content, those paths stay withheld until the next sync.
+  Recording an offline edit never needs to fetch them. Sync fetches the
+  newly readable paths for both the working revision and its base, following
+  local edits, rebases and merges back to their shared predecessors.
 A working copy is always on a revision of the current change, and a workspace
 logs every move of it in the op log, in an entry made durable together with
 the `workspace` file that names the new revision. Records are written before
@@ -1432,8 +1488,8 @@ Checkouts are crash-safe:
 A repository can have several working copies, called workspaces, that share
 its store and op log:
 - The main working copy's `.origin` holds the store. The others' `.origin`
-  holds only `workspace`, `state`, `moving`, `lock`, and a `repository` file
-  that names the main one's `.origin`.
+  holds only `workspace`, `state`, `readable`, `moving`, `lock`, and a
+  `repository` file that names the main one's `.origin`.
 - Commands in different workspaces run at the same time. In one workspace,
   each command waits for the previous one to finish, except `watch`, which
   never touches the working copy, and `workspace rm`, which opens the
@@ -1548,15 +1604,18 @@ A working copy adds:
 ```
   workspace                              # the working copy's revision
   state                                  # the stat cache
+  readable                               # this checkout's path rules
   moving                                 # a move in progress
   lock                                   # held by the command working in the working copy
   workspaces/<hash>                      # the other workspaces of this repository
+  adopted/<change>                       # principal and change ID assigned at login
+  published/<change>                     # changes this client has seen shared
   remote                                 # the remote's URL
   access/                                # each user's rights and event cursor on the remote
 ```
 
-Another workspace's `.origin/` holds only `workspace`, `state`, `moving`,
-`lock` and `repository`, which names the main `.origin`.
+Another workspace's `.origin/` holds only `workspace`, `state`, `readable`,
+`moving`, `lock` and `repository`, which names the main `.origin`.
 
 - **Durability order.** Each batch writes its files beside their
   destinations, syncs them in one batch sync, renames them into place and
@@ -1794,8 +1853,8 @@ origin land [<change>] [--onto <target>] | land --from <target> --onto <target> 
 origin clone <url> [path] [--target <t>] | remote [<url>] | fetch | pull | push [<change>...]
 origin watch [--kind ...] [--subject ...] [--since <cursor>] [--local]
 origin workspace new [--change <c>] [path] | workspace list | workspace rm <path>
-origin undo | op log
-origin whoami | permissions | token issue --scope ... [--ttl ...]
+origin undo | op log | record
+origin login | whoami | permissions | token issue --scope ... [--ttl ...]
 origin gc | index rebuild
 origin serve | repo create <path> [--admin <principal>]
 origin <plugin> ...                 # runs origin-<plugin>, e.g. `origin ci run`

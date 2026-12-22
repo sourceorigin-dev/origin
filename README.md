@@ -52,6 +52,7 @@ origin workspace list | rm <path>
 
 origin op log [-n <count>]          # what this node did, operation by operation, in every workspace
 origin undo                         # move this workspace's working copy back one operation
+origin record                       # record your edits, and print the revision and who you are, for scripts
 origin watch [--kind <kind>] [--subject <id>] [--since <cursor>] [--local]  # events, as they happen
 
 origin clone <url> [<path>] [--target <target>]  # follow a remote's target, starting a change on its tip
@@ -121,9 +122,14 @@ copy onto its target's new tip, like a landing elsewhere does.
 
 Changes are named by a unique prefix of their id, or `@` for the working
 copy's. A revision is `@`, a change (for its head), or a unique prefix of
-the revision's id. Your name and node key live in `$ORIGIN_CONFIG_DIR`, or
-else `origin` in `$XDG_CONFIG_HOME` or `~/.config`: set `user = "<name>"`
-in its `config.toml` if `$USER` isn't the name you want, and the token to
+the revision's id. Origin keeps your random local ID and node key
+in `$ORIGIN_CONFIG_DIR`, or else `origin` in `$XDG_CONFIG_HOME` or `~/.config`.
+Explicit `user` and `node` values in `config.toml` are stable encoded IDs.
+A signed-in remote's principal takes precedence over the local `user`
+for work in that clone, including local CI results. The first command that
+records work with a new token contacts the server to identify its holder.
+Later commands with that token can record work offline. After an anonymous clone,
+run `origin login` to adopt unshared local work. Configure the token to
 send each server under `[tokens]`, by its URL. For example, for
 `origin clone https://origin.example.com/team/demo`, use
 `"https://origin.example.com" = "<token>"`. Include the scheme, port if
@@ -136,10 +142,12 @@ configured token for every server. See
 
 `origin <name>` runs `origin-<name>` from `PATH` when `<name>` isn't a
 built-in command, with its arguments; its output and exit code are the
-command's. Run in a working copy, whose draft it records first, it passes
-the plugin `ORIGIN_REPOSITORY`, the directory holding the repository's store,
-`ORIGIN_REVISION`, the working copy's revision, and `ORIGIN_REMOTE`, the
-remote, if there's one. Plugins use origin's public API only: a server's
+command's. Run in a working copy, it passes the plugin `ORIGIN_BIN`, its own
+executable, `ORIGIN_REPOSITORY`, the directory holding the repository's store,
+`ORIGIN_REVISION`, the working copy's last recorded revision, and
+`ORIGIN_REMOTE`, the remote, if there's one. A plugin that needs the edits made
+since runs `"$ORIGIN_BIN" record`, which records them and prints
+`<revision> <principal>`. Plugins use origin's public API only: a server's
 over HTTP, or for a local path, the same service in-process.
 
 The first is [`origin-ci`](apps/origin-ci). It reads the checks from
@@ -235,10 +243,10 @@ converges it again. The statements you push need their kind's `annotate`, promot
 included, but for the reserved `core.*` kinds, which come only from whom
 core names: `core.abandon` from the change's creator, who made its root
 revision, or an `admin`, so you can't abandon a change you took over;
-`core.conflict` from a revision's author, or a node. Each user of a clone,
-and each scope of their tokens, keeps their own rights on the remote, as
-of their last fetch, so workspaces of one clone can act for different
-users, or agents.
+`core.conflict` from a revision's author; `core.blocked` and
+`core.divergent` from a node. Each user of a clone, and each scope of their
+tokens, keeps their own rights on the remote, as of their last fetch, so
+workspaces of one clone can act for different users, or agents.
 
 `origin token issue --scope <capability>... --ttl <period>` asks the remote
 for a token acting for you with a narrower scope, such as `write src`,

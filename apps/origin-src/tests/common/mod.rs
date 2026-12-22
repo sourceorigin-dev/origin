@@ -209,6 +209,13 @@ impl Repo {
 
     /// Runs a command in `cwd` that must succeed, returning its output.
     pub fn ok_in(&self, cwd: &Path, args: &[&str]) -> String {
+        let [output, _] = self.ok_with_errors(cwd, args);
+        output
+    }
+
+    /// Runs a command in `cwd` that must succeed, returning its output and what
+    /// it wrote to the standard error.
+    pub fn ok_with_errors(&self, cwd: &Path, args: &[&str]) -> [String; 2] {
         let output = self.run(cwd, args);
         assert!(
             output.status.success(),
@@ -216,7 +223,8 @@ impl Repo {
             args.join(" "),
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8(output.stdout).expect("the output is UTF-8")
+        [output.stdout, output.stderr]
+            .map(|bytes| String::from_utf8(bytes).expect("the output is UTF-8"))
     }
 
     /// Runs a command that must fail, returning its error.

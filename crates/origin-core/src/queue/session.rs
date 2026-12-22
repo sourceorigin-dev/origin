@@ -14,7 +14,7 @@ use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
 use origin_shared::policy::Requirement;
 use origin_shared::{
     AcceptanceBody, AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, Record, RecordId,
-    Revision, RevisionId, Source, StatementId, TargetId, TargetName, TreeId,
+    Revision, RevisionId, Source, Statement, StatementId, TargetId, TargetName, TreeId,
 };
 
 use crate::ancestry::Ancestry;
@@ -325,7 +325,7 @@ impl<P: Platform> Session<'_, '_, P> {
     }
 
     /// Blocks a landing on `conflicts` and keeps it waiting. Issues a
-    /// `core.conflict` statement about `subject` listing them, unless this
+    /// `core.blocked` statement about `subject` listing them, unless this
     /// node's latest one already lists the same.
     pub(super) fn block(
         &mut self,
@@ -334,17 +334,19 @@ impl<P: Platform> Session<'_, '_, P> {
         conflicts: &Conflicts,
     ) -> Result<Landing, LandError> {
         let issuer = self.queue.principal();
-        let current = self
-            .annotations
-            .current(subject, &Kind::CONFLICT, &issuer)?;
+        let current = self.annotations.current(subject, &Kind::BLOCKED, &issuer)?;
         let (payload, conflict) = conflicts.statement(self.store().now(), subject, issuer, current);
+        let blocked = Statement {
+            kind: Kind::BLOCKED,
+            ..conflict
+        };
         let unchanged = match current {
-            Some(id) => self.store().get(id)?.payload == conflict.payload,
+            Some(id) => self.store().get(id)?.payload == blocked.payload,
             None => false,
         };
         let statement = match current {
             Some(id) if unchanged => id,
-            _ => self.annotations.issue(&conflict, Some(payload))?,
+            _ => self.annotations.issue(&blocked, Some(payload))?,
         };
         let pending = Pending {
             onto: self.onto.clone(),

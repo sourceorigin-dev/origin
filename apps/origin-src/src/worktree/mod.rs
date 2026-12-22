@@ -27,6 +27,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use origin_platform::{CloneError, CloneFile, Platform};
+use origin_shared::access::Level;
 use origin_shared::object::{DecodeError, Reader};
 use origin_shared::{
     EncodedObject, EntryKind, EntryName, InvalidName, ObjectId, Record, RepoPath, Tree, TreeEntry,
@@ -37,6 +38,7 @@ use parking_lot::Mutex;
 use self::scan::{Listed, Scope};
 use crate::store::{Store, StoreError};
 use crate::tree::{FileChange, Snapshots};
+use crate::workspace::Workspace;
 
 /// File metadata that changes whenever the content might have changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -537,6 +539,187 @@ impl<'a, P: Platform> Worktree<'a, P> {
     #[must_use]
     pub fn new(root: &'a Path, store: &'a Store<P>) -> Self {
         Self { root, store }
+    }
+
+    /// Returns a tracked path of `snapshot` where checkout to `to` could lose
+    /// an edit to a withheld file. This can be a directory whose tracked
+    /// names are unavailable, even if ignored, which checkout would drop.
+    /// Looks paths up by their tracked names. Fails on errors reading local
+    /// trees or file metadata.
+    pub(crate) fn withheld_file(
+        &self,
+        snapshot: TreeId,
+        to: TreeId,
+    ) -> Result<Option<PathBuf>, SnapshotError> {
+        let Some(access) = self.store.read_access() else {
+            return Ok(None);
+        };
+        let mut pending = vec![(RepoPath::root(), snapshot, Some(to))];
+        while let Some((dir, id, next)) = pending.pop() {
+            if Some(id) == next {
+                continue;
+            }
+            let tree: Tree = self.store.get(id)?;
+            let target: Tree = match next.map(|id| self.store.get(id)).transpose() {
+                Ok(Some(tree)) => tree,
+                Ok(None) | Err(StoreError::NotFound(_)) => Tree::default(),
+                Err(error) => return Err(error.into()),
+            };
+            for (name, entry) in &tree {
+                let after = target.get(name.as_str()).copied();
+                let path = dir.join(name);
+                if after == Some(*entry) || access.everywhere_under(&path, Level::Read) {
+                    continue;
+                }
+                let file = self.root.join(path.as_str());
+                let Some(metadata) = Seen::metadata(&file)? else {
+                    continue;
+                };
+                if metadata.is_dir() {
+                    if let Some(tree) = entry.subtree() {
+                        let next = after.and_then(TreeEntry::subtree);
+                        if self.store.contains(entry.id)? {
+                            pending.push((path, tree, next));
+                        } else if next.is_none() {
+                            return Ok(Some(file));
+                        }
+                    }
+                } else if !access.reads(&path) {
+                    return Ok(Some(file));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Returns where `path` is on disk and its metadata, looked up by its own
+    /// spelling, or none if it is the root, missing, or reached through a
+    /// symlink or a file. Fails if a component cannot be inspected.
+    fn spelled(&self, path: &RepoPath) -> Result<Option<(PathBuf, fs::Metadata)>, SnapshotError> {
+        let mut file = self.root.to_path_buf();
+        let mut found: Option<fs::Metadata> = None;
+        for component in path.components() {
+            if found.as_ref().is_some_and(|metadata| !metadata.is_dir()) {
+                return Ok(None);
+            }
+            file.push(component);
+            found = Seen::metadata(&file)?;
+            if found.is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(found.map(|metadata| (file, metadata)))
+    }
+
+    /// Returns a file or directory on disk where removing the working copy
+    /// would delete something at a path the user may not read, tracked or
+    /// not, ignored or not. Names that cannot be tracked count when their
+    /// directory is withheld, as does a non-empty directory of `snapshot`
+    /// whose tracked names are unavailable. Looks paths up by their names on
+    /// disk, by each withheld tracked path of `snapshot`, and by the spelling
+    /// of each withheld policy path and withheld directory above a policy
+    /// path. Fails on errors reading local trees, directories or file
+    /// metadata.
+    pub(crate) fn withheld_for_removal(
+        &self,
+        snapshot: Option<TreeId>,
+    ) -> Result<Option<PathBuf>, SnapshotError> {
+        let Some(access) = self.store.read_access() else {
+            return Ok(None);
+        };
+        let mut pending = vec![RepoPath::root()];
+        let spellings: BTreeSet<RepoPath> = access
+            .rules()
+            .flat_map(|(path, _)| path.ancestors())
+            .filter(|path| !access.everywhere_under(path, Level::Read))
+            .collect();
+        for path in spellings {
+            match self.spelled(&path)? {
+                Some((_, metadata)) if metadata.is_dir() => pending.push(path),
+                Some((file, _)) if !access.reads(&path) => return Ok(Some(file)),
+                _ => {}
+            }
+        }
+        let mut trees: Vec<(RepoPath, TreeId)> = snapshot
+            .map(|id| (RepoPath::root(), id))
+            .into_iter()
+            .collect();
+        while let Some((dir, id)) = trees.pop() {
+            let tree: Tree = self.store.get(id)?;
+            for (name, entry) in &tree {
+                let path = dir.join(name);
+                if access.everywhere_under(&path, Level::Read) {
+                    continue;
+                }
+                let file = self.root.join(path.as_str());
+                match Seen::metadata(&file)? {
+                    Some(metadata) if metadata.is_dir() => {}
+                    Some(_) if !access.reads(&path) => return Ok(Some(file)),
+                    _ => continue,
+                }
+                match entry.subtree() {
+                    Some(tree) if self.store.contains(entry.id)? => {
+                        trees.push((path.clone(), tree));
+                    }
+                    Some(_)
+                        if fs::read_dir(&file)
+                            .and_then(|mut entries| entries.next().transpose())
+                            .map_err(|source| SnapshotError::Io {
+                                path: file.clone(),
+                                source,
+                            })?
+                            .is_some() =>
+                    {
+                        return Ok(Some(file));
+                    }
+                    _ => {}
+                }
+                pending.push(path);
+            }
+        }
+        let mut walked = HashSet::new();
+        while let Some(dir) = pending.pop() {
+            if !walked.insert(dir.clone()) {
+                continue;
+            }
+            let absolute = self.root.join(dir.as_str());
+            let io_error = |source| SnapshotError::Io {
+                path: absolute.clone(),
+                source,
+            };
+            let entries = match fs::read_dir(&absolute) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(io_error(error)),
+            };
+            for entry in entries {
+                let entry = entry.map_err(io_error)?;
+                let name = entry.file_name();
+                if dir.is_root() && name == Workspace::META_DIR {
+                    continue;
+                }
+                let Some(name) = name
+                    .into_string()
+                    .ok()
+                    .and_then(|name| EntryName::new(name).ok())
+                else {
+                    if !access.reads(&dir) {
+                        return Ok(Some(entry.path()));
+                    }
+                    continue;
+                };
+                let path = dir.join(&name);
+                if access.everywhere_under(&path, Level::Read) {
+                    continue;
+                }
+                if entry.file_type().map_err(io_error)?.is_dir() {
+                    pending.push(path);
+                } else if !access.reads(&path) {
+                    return Ok(Some(entry.path()));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Snapshots a working copy with no tracked files. Returns the root tree and

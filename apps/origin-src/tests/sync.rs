@@ -339,3 +339,95 @@ fn a_tip_clone_accepts_a_restore_but_refuses_an_independent_fork() {
     clone.ok(&["fetch"]);
     clone.ok(&["push"]);
 }
+
+#[test]
+fn signing_in_adopts_only_unshared_work_and_keeps_the_originals() {
+    let server = Server::start();
+    server.add_policy(
+        r#"
+[[paths]]
+path = "private"
+grants = { all = "none", "user:ada" = "write" }
+"#,
+    );
+    let seed = Repo::clone(&User::new("ada"), &server.url(), &[]);
+    seed.write("private/file", "existing data\n");
+    seed.ok(&["land"]);
+    let local = User::anonymous("offline");
+    let config = local.config().join("config.toml");
+    fs::remove_file(&config).expect("use a generated local principal");
+    let clone = Repo::clone(&local, &server.url(), &[]);
+    clone.write("local", "offline\n");
+    clone.ok(&["describe", "Sibling"]);
+    clone.ok(&["annotate", "@", "ci.test", "--pass", "--inputs", "local"]);
+    clone.ok(&["new", "--on", "main", "Offline"]);
+    clone.write("local", "offline\n");
+    assert!(clone.ok(&["promote", "@"]).contains("Promoted ci.test"));
+    clone.ok(&["annotate", "@", "review", "--pass"]);
+    let original = clone.revision();
+    clone.ok(&["new", "Stacked"]);
+    clone.write("more", "also offline\n");
+    let tmp = tempfile::tempdir().expect("a temporary directory");
+    let sibling = tmp.path().join("sibling");
+    clone.workspace(&sibling, &["--change", "@"]);
+    assert!(!sibling.join("private/file").exists());
+    fs::write(
+        config,
+        format!("[tokens]\n'{}' = '{}'\n", server.base, Server::token("ada")),
+    )
+    .expect("the authenticated token is configured");
+    clone.ok(&["fetch"]);
+    clone.ok(&["describe", "Online"]);
+    assert!(clone.ok(&["login"]).contains("user:ada"));
+    let head = clone.revision();
+    clone.ok(&["login"]);
+    assert_eq!(clone.revision(), head);
+    let pushed = clone.ok(&["push"]);
+    assert!(pushed.contains("1 statement"), "{pushed}");
+    clone.ok_in(&sibling, &["login"]);
+    assert_eq!(
+        fs::read_to_string(sibling.join("private/file")).expect("the file was restored"),
+        "existing data\n"
+    );
+    assert!(
+        clone
+            .ok_in(&sibling, &["push"])
+            .contains("Everything up to date")
+    );
+    assert!(clone.ok(&["show"]).contains("user:ada"));
+    let store =
+        origin_src::store::Store::new(clone.path(".origin"), origin_platform::Native::default());
+    let original = original
+        .parse::<origin_shared::RevisionId>()
+        .expect("a revision id");
+    let author = store.get(original).expect("the original remains").author;
+    assert_ne!(author.to_string(), "user:ada");
+}
+
+#[test]
+fn a_new_token_is_checked_before_dirty_edits_are_recorded() {
+    let server = Server::start();
+    let user = User::anonymous("ada");
+    let configure = |user_id: &str, token: &str| {
+        fs::write(
+            user.config().join("config.toml"),
+            format!("{user_id}\n[tokens]\n'{}' = '{token}'\n", server.base),
+        )
+        .expect("the token is configured");
+    };
+    configure("user = 'ada'", &Server::token("ada"));
+    let clone = Repo::clone(&user, &server.url(), &[]);
+    clone.write("file", "published");
+    clone.ok(&["describe", "Shared"]);
+    clone.ok(&["push"]);
+    let head = clone.revision();
+    clone.write("file", "unsaved");
+    configure("user = 'ada'", &Server::token("bob"));
+    assert!(clone.fails(&["login"]).contains("cannot re-author shared"));
+    assert_eq!(clone.revision(), head);
+    assert_eq!(clone.read("file"), "unsaved");
+    configure("", &server.issue_token("user:ada", &["read /", "write /"]));
+    clone.ok(&["describe", "With a new token"]);
+    assert!(clone.ok(&["show"]).contains("user:ada"));
+    clone.ok(&["push"]);
+}

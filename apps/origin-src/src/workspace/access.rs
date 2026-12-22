@@ -14,15 +14,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use origin_shared::access::{Capability, PathAccess, Rights};
+use origin_shared::access::{Capability, Level, PathAccess, Rights};
 use origin_shared::api::TokenRequest;
-use origin_shared::{Base, Digest, Period, RepoPath};
+use origin_shared::{Digest, Period, RecordId, RepoPath};
 
 use super::{Workspace, WorkspaceError};
 use crate::config::UserConfig;
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 use crate::tree::{FileChange, Snapshots};
-use crate::worktree::Worktree;
+use crate::worktree::{SnapshotError, Worktree};
 
 impl Workspace {
     /// The directory in the repository's `.origin` that holds what each user who
@@ -86,19 +86,11 @@ impl Workspace {
         url: &str,
         config: &UserConfig,
     ) -> Result<Option<PathBuf>, WorkspaceError> {
-        Self::holder_dir(store, url, &Self::token_file(store, url, config))
-    }
-
-    /// Looks up the holder of a cached token and returns their directory.
-    fn holder_dir(
-        store: &Store,
-        url: &str,
-        path: &Path,
-    ) -> Result<Option<PathBuf>, WorkspaceError> {
-        match fs::read_to_string(path) {
+        let path = Self::token_file(store, url, config);
+        match fs::read_to_string(&path) {
             Ok(name) => Ok(Some(Self::principal_dir(store, url, name.trim_end()))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(WorkspaceError::io(path, source)),
+            Err(source) => Err(WorkspaceError::io(&path, source)),
         }
     }
 
@@ -116,9 +108,11 @@ impl Workspace {
         Ok(Self::user_dir(store, &url, config)?.map(|dir| dir.join(name)))
     }
 
-    /// Returns the rights a file of [`Workspace::ACCESS`] holds, if the file
-    /// exists.
-    fn read_access(path: &Path) -> Result<Option<Rights>, WorkspaceError> {
+    /// Reads the cached rights or path rules at `path`. Returns `None` if missing.
+    /// Fails if the file cannot be read or decoded.
+    fn read_access<T: serde::de::DeserializeOwned>(
+        path: &Path,
+    ) -> Result<Option<T>, WorkspaceError> {
         let content = match fs::read(path) {
             Ok(content) => content,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -134,63 +128,84 @@ impl Workspace {
 
     /// Returns the rights of the user of `config` on the remote, as of their last
     /// sync, if they synced with it.
-    fn own_access(store: &Store, config: &UserConfig) -> Result<Option<Rights>, WorkspaceError> {
+    pub(super) fn own_access(
+        store: &Store,
+        config: &UserConfig,
+    ) -> Result<Option<Rights>, WorkspaceError> {
         match Self::user_file(store, config, "rights")? {
             Some(file) => Self::read_access(&file),
             None => Ok(None),
         }
     }
 
-    /// Returns the rights of the user of `config` on the remote, as of their last
-    /// sync, or else as of the clone, if the repository has a remote.
-    /// For offline reads, also try the old token key with only the final
-    /// segment removed from the URL, preserving any server path prefix.
-    pub(super) fn access(
-        store: &Store,
-        config: &UserConfig,
-    ) -> Result<Option<Rights>, WorkspaceError> {
-        let Some(url) = Self::saved_remote(store)? else {
-            return Ok(None);
-        };
-        if let Some(rights) = Self::own_access(store, config)? {
-            return Ok(Some(rights));
+    /// Signs in with the cached principal, if known, and limits snapshots to
+    /// paths both the credential and the checkout can read.
+    pub(super) fn load_cached_access(&mut self) -> Result<(), WorkspaceError> {
+        if Self::saved_remote(&self.store)?.is_none() {
+            return Ok(());
         }
-        if !Path::new(&url).is_absolute()
-            && let Some((base, _)) = url.rsplit_once('/')
-        {
-            let token = config.token(base).unwrap_or_default();
-            let legacy = Self::token_path(store, &format!("{url}\n{token}"));
-            if let Some(dir) = Self::holder_dir(store, &url, &legacy)? {
-                return Self::read_access(&dir.join("rights"));
+        let mut visible = self.readable()?;
+        if let Some(rights) = Self::own_access(&self.store, &self.config)? {
+            self.config.sign_in(rights.principal);
+            if visible != rights.paths && !(visible.reads_all() && rights.paths.reads_all()) {
+                visible = visible.min(&rights.paths);
+                self.pending_access = Some(rights.paths);
             }
         }
-        Self::read_access(&store.root().join(Self::ACCESS).join("clone/rights"))
+        self.store = self.store.clone().with_withheld(visible);
+        Ok(())
+    }
+
+    /// Returns this checkout's path rules, falling back to the clone's rules or
+    /// full read access. Fails if a cache file is unreadable or malformed.
+    fn readable(&self) -> Result<PathAccess, WorkspaceError> {
+        if let Some(paths) = Self::read_access(&self.meta("readable"))? {
+            return Ok(paths);
+        }
+        let clone = self.store.root().join(Self::ACCESS).join("clone/rights");
+        Ok(Self::read_access::<Rights>(&clone)?
+            .map_or_else(|| PathAccess::uniform(Level::Read), |rights| rights.paths))
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "Rights and path rules always serialize to JSON."
+    )]
+    fn encode_access(value: &impl serde::Serialize) -> Vec<u8> {
+        serde_json::to_vec_pretty(value).expect("access rules serialize to JSON")
+    }
+
+    /// Saves the store's current path rules for this workspace. Fails if the
+    /// rules cannot be written durably.
+    pub(super) fn save_readable(&self) -> Result<(), WorkspaceError> {
+        let paths = self
+            .store
+            .read_access()
+            .cloned()
+            .unwrap_or_else(|| PathAccess::uniform(Level::Read));
+        self.write_durably(self.meta("readable"), &Self::encode_access(&paths))
     }
 
     /// Returns the user's rights on the remote that a push is checked against: as
     /// of their last sync, or, if they never synced, as the remote says now. Never
     /// the clone's rights, since another user may have made the clone.
     pub(super) fn push_access(&mut self) -> Result<Option<Rights>, WorkspaceError> {
-        if Self::saved_remote(&self.store)?.is_some()
-            && Self::own_access(&self.store, &self.config)?.is_none()
-        {
+        if self.borrows_access()? {
             self.refresh_access()?;
         }
         Self::own_access(&self.store, &self.config)
     }
 
-    /// Returns `store`, withholding what the remote withholds from the user of
-    /// `config`.
-    pub(super) fn withholding(store: Store, config: &UserConfig) -> Result<Store, WorkspaceError> {
-        Ok(match Self::access(&store, config)? {
-            Some(rights) => store.with_withheld(rights.paths),
-            None => store,
-        })
+    /// Returns whether the store has a remote but no rights of this user's
+    /// own, so the cached rights may be another user's. Fails if the saved
+    /// remote or rights cannot be read.
+    pub(super) fn borrows_access(&self) -> Result<bool, WorkspaceError> {
+        Ok(Self::saved_remote(&self.store)?.is_some()
+            && Self::own_access(&self.store, &self.config)?.is_none())
     }
 
     /// Saves the rights of the user of `config` on the remote at `url` in `store`,
     /// and also as the clone's rights if `cloning`.
-    #[expect(clippy::expect_used, reason = "Rights always serialize to JSON.")]
     pub(super) fn save_access(
         store: &Store,
         url: &str,
@@ -198,7 +213,7 @@ impl Workspace {
         rights: &Rights,
         cloning: bool,
     ) -> Result<(), WorkspaceError> {
-        let json = serde_json::to_vec_pretty(rights).expect("rights serialize to JSON");
+        let json = Self::encode_access(rights);
         let name = Self::holder_name(rights);
         let write = store.durable_write();
         let mut dirs = vec![Self::principal_dir(store, url, &name)];
@@ -212,45 +227,77 @@ impl Workspace {
                 write.stage(file, format!("{name}\n").as_bytes())
             })
             .and_then(|()| write.commit())
-            .map_err(crate::store::StoreError::from)?;
+            .map_err(StoreError::from)?;
         Ok(())
+    }
+
+    /// Returns whether recording asks the remote for the user's rights first:
+    /// the user isn't signed in but has a token for the remote. Fails if the
+    /// saved remote cannot be read.
+    pub(super) fn refreshes_access(&self) -> Result<bool, WorkspaceError> {
+        Ok(!self.config.is_signed_in()
+            && Self::remote_url(&self.store)?.is_some_and(|url| url.token(&self.config).is_some()))
+    }
+
+    /// Returns the store with the rights removing a workspace is checked
+    /// against: the user's rights from the remote if
+    /// [`Self::refreshes_access`] or [`Self::borrows_access`], otherwise
+    /// rights saved but not yet applied here. Changes nothing on disk. Fails
+    /// if the remote or its rights cannot be read.
+    pub(super) fn removal_access(&self) -> Result<Store, WorkspaceError> {
+        let paths = if self.refreshes_access()? || self.borrows_access()? {
+            Some(self.require_remote()?.whoami()?.paths)
+        } else {
+            self.pending_access.clone()
+        };
+        Ok(paths.map_or_else(
+            || self.store.clone(),
+            |paths| self.store.clone().with_withheld(paths),
+        ))
     }
 
     /// Saves the user's rights on the remote, and withholds what they may not read
     /// from now on. Restores the working copy's files that they can read now but
     /// couldn't before.
     pub(super) fn refresh_access(&mut self) -> Result<(), WorkspaceError> {
+        self.may_move()?;
         let rights = self.require_remote()?.whoami()?;
-        let url = Self::saved_remote(&self.store)?.ok_or(WorkspaceError::NoRemote)?;
-        let name = Self::holder_name(&rights);
-        let dir = Self::principal_dir(&self.store, &url, &name);
-        let saved = Self::read_access(&dir.join("rights"))?;
-        let withheld = Self::access(&self.store, &self.config)?;
-        let known = Self::user_dir(&self.store, &url, &self.config)?.as_ref() == Some(&dir);
-        if known && saved.as_ref() == Some(&rights) {
-            return Ok(());
-        }
-        Self::save_access(&self.store, &url, &self.config, &rights, false)?;
-        if saved.as_ref() != Some(&rights) {
-            self.forget_cursor()?;
-        }
-        if withheld.as_ref() == Some(&rights) {
-            return Ok(());
-        }
-        self.store = self.store.clone().with_withheld(rights.paths.clone());
-        match withheld {
-            Some(old) => self.restore_readable(&old.paths, &rights.paths),
-            None => Ok(()),
-        }
+        self.update_access(&rights)
     }
 
-    /// Fetches and writes the working copy's files under the paths that `now` can
-    /// read and `before` couldn't.
-    fn restore_readable(
-        &self,
-        before: &PathAccess,
+    fn update_access(&mut self, rights: &Rights) -> Result<(), WorkspaceError> {
+        self.config.sign_in(rights.principal.clone());
+        let url = Self::saved_remote(&self.store)?.ok_or(WorkspaceError::NoRemote)?;
+        let name = Self::holder_name(rights);
+        let dir = Self::principal_dir(&self.store, &url, &name);
+        let saved = Self::read_access::<Rights>(&dir.join("rights"))?;
+        let known = Self::user_dir(&self.store, &url, &self.config)?.as_ref() == Some(&dir);
+        if !known || saved.as_ref() != Some(rights) {
+            Self::save_access(&self.store, &url, &self.config, rights, false)?;
+            if saved.as_ref() != Some(rights) {
+                self.forget_cursor()?;
+            }
+        }
+        self.apply_paths(&rights.paths, true)
+    }
+
+    /// Applies `now` to this workspace and restores newly readable files.
+    /// Fetches missing objects if `fetch` is set, otherwise keeps the paths
+    /// withheld. Fails if a pending move is unreadable, the path rules cannot
+    /// be read or saved, or restoration fails.
+    pub(super) fn apply_paths(
+        &mut self,
         now: &PathAccess,
+        fetch: bool,
     ) -> Result<(), WorkspaceError> {
+        let before = self.readable()?;
+        let store = self.store.clone().with_withheld(now.clone());
+        self.pending_access = None;
+        if &before == now || (before.reads_all() && now.reads_all()) {
+            self.store = store;
+            return Ok(());
+        }
+        self.may_move()?;
         let mut paths: Vec<RepoPath> = before
             .rules()
             .chain(now.rules())
@@ -259,19 +306,52 @@ impl Workspace {
             .collect();
         paths.sort_unstable();
         paths.dedup_by(|inner, outer| inner.starts_with(outer));
-        if paths.is_empty() {
-            return Ok(());
+        if !paths.is_empty() {
+            let files = || self.readable_files(&store, &before, &paths);
+            let restored = match files() {
+                Err(StoreError::NotFound(_)) => {
+                    if !fetch {
+                        return Ok(());
+                    }
+                    self.sync_with(&store, self.require_remote()?)
+                        .repair_checkout(RecordId::Revision(self.revision), &paths, || {
+                            files().map(|_| true)
+                        })?;
+                    files()
+                }
+                result => result,
+            };
+            restored
+                .map_err(SnapshotError::Store)
+                .and_then(|changes| Worktree::new(&self.root, &store).restore(&changes))
+                .map_err(|source| WorkspaceError::RestoreReadable {
+                    revision: self.revision,
+                    paths,
+                    source: Box::new(source),
+                })?;
         }
-        let snapshot = self.store.get(self.revision)?.snapshot;
-        let mut base = self.store.get(self.revision)?.base;
-        while let Base::Revision(below) = base {
-            base = self.store.get(below)?.base;
+        self.store = store;
+        self.save_readable()
+    }
+
+    /// Lists files under `paths` that `before` withheld. Fails if the store
+    /// cannot read the revision, its base or the objects needed for diff.
+    fn readable_files(
+        &self,
+        store: &Store,
+        before: &PathAccess,
+        paths: &[RepoPath],
+    ) -> Result<Vec<FileChange>, StoreError> {
+        let revision = store.get(self.revision)?;
+        let snapshot = revision.snapshot;
+        let base = store.base_snapshot(revision.base)?;
+        if let Some(placed) = store.missing_changes(base, snapshot, paths)?.first() {
+            return Err(StoreError::NotFound(placed.entry.id));
         }
-        self.sync(self.require_remote()?)
-            .need_paths(base.into(), paths.clone())?;
         let mut restored = Vec::new();
-        for path in &paths {
-            let at = Snapshots::new(&self.store).entry_at(snapshot, path)?;
+        let mut snapshots = Snapshots::new(store);
+        for path in paths {
+            let at = snapshots.entry_at(snapshot, path)?;
             let (tree, file) = match at {
                 Some(entry) => (entry.subtree(), entry.file()),
                 None => continue,
@@ -283,11 +363,49 @@ impl Workspace {
                     new: Some(file),
                 });
             }
-            restored.extend(self.store.diff_at(path, None, tree)?);
+            restored.extend(store.diff_at(path, None, tree)?);
         }
-        restored
-            .retain(|change| fs::symlink_metadata(self.root.join(change.path.as_str())).is_err());
-        Ok(Worktree::new(&self.root, &self.store).checkout(&restored, &[], None)?)
+        restored.retain(|change| !before.reads(&change.path));
+        for change in &restored {
+            if let Some(file) = change.new
+                && !store.contains(file.id)?
+            {
+                return Err(StoreError::NotFound(file.id));
+            }
+        }
+        Ok(restored)
+    }
+
+    /// Signs in with the configured token. For a local draft, copies its stack
+    /// under the authenticated principal and switches to the copy. The original
+    /// revisions stay local. Holds a shared lock against garbage collection
+    /// while checking and copying the stack.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the remote cannot identify the caller or the draft stack
+    /// has been shared, contains records that cannot be copied, or depends
+    /// on records outside the stack.
+    pub fn login(&mut self) -> Result<(), WorkspaceError> {
+        self.may_move()?;
+        let remote = self.require_remote()?;
+        let rights = remote.whoami()?;
+        let author = rights.principal.clone().ok_or(WorkspaceError::Anonymous)?;
+        let _held = self.store.hold_objects()?;
+        let adoption =
+            self.sync(remote)
+                .adopt(self.revision, &self.config.local_user(), &author)?;
+        self.update_access(&rights)?;
+        if let Some(copy) = adoption {
+            self.write(&[copy.statements, copy.revisions])?;
+            let mut annotations = crate::annotations::Annotations::open(&self.store)?;
+            for change in copy.changes {
+                annotations.flag_divergence(change, self.node_principal())?;
+            }
+            self.point_at(copy.head, crate::oplog::Why::Command)?;
+        }
+        println!("Signed in as {author}");
+        Ok(())
     }
 
     /// `origin whoami`: prints who the remote says the user is.

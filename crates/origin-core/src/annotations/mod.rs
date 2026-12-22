@@ -1,7 +1,7 @@
 //! Statements: issuing them, reading them, promoting them by input digest,
 //! and dropping their payloads once their retention ends.
 //!
-//! Core acts only on the reserved kinds, [`Kind::ABANDON`],
+//! Core acts only on the reserved kinds, [`Kind::ABANDON`], [`Kind::BLOCKED`],
 //! [`Kind::CONFLICT`] and [`Kind::DIVERGENT`], and only when they come from
 //! the issuers [`RevisionView::authorizes`] allows. Any other kind means
 //! whatever its issuer means by it. Supersession only counts within one
@@ -312,8 +312,8 @@ pub trait RevisionView {
     /// Whether `statement`'s issuer may issue a statement of its kind: anyone may
     /// issue a kind that is not reserved. `core.abandon` takes the change's creator
     /// or an `admin` ([`Policy::authorizes`](crate::policy::Policy::authorizes)
-    /// checks that), `core.conflict` a node or the revision's author, `core.divergent`
-    /// a node. A promoted statement of a reserved kind is never allowed.
+    /// checks that), `core.conflict` the revision's author, `core.blocked` and
+    /// `core.divergent` a node. A promoted statement of a reserved kind is never allowed.
     ///
     /// # Errors
     ///
@@ -328,15 +328,15 @@ pub trait RevisionView {
         }
         let is_node = matches!(issuer, Principal::Node(_));
         let RecordId::Revision(subject) = statement.subject else {
-            return Ok(statement.kind == Kind::CONFLICT && is_node);
+            return Ok(statement.kind == Kind::BLOCKED && is_node);
         };
         let kind = &statement.kind;
         Ok(if *kind == Kind::ABANDON {
             self.created(subject, issuer)?
         } else if *kind == Kind::CONFLICT {
-            is_node || self.revision(subject)?.author == *issuer
+            self.revision(subject)?.author == *issuer
         } else {
-            *kind == Kind::DIVERGENT && is_node
+            [Kind::BLOCKED, Kind::DIVERGENT].contains(kind) && is_node
         })
     }
 

@@ -243,8 +243,11 @@ names! {
 impl Kind {
     /// The author gave up the change. The payload says why.
     pub const ABANDON: Self = Self(Cow::Borrowed("core.abandon"));
-    /// A landing could not rebase the change. The payload lists the
-    /// conflicting paths.
+    /// A landing could not merge the record into the target. The payload lists
+    /// the conflicting paths.
+    pub const BLOCKED: Self = Self(Cow::Borrowed("core.blocked"));
+    /// The author left conflicts in the revision. The payload lists the paths
+    /// and what the merge wrote there.
     pub const CONFLICT: Self = Self(Cow::Borrowed("core.conflict"));
     /// The change has more than one head.
     pub const DIVERGENT: Self = Self(Cow::Borrowed("core.divergent"));
@@ -579,7 +582,12 @@ mod tests {
         ] {
             assert!(Kind::new(invalid).is_err(), "{invalid:?}");
         }
-        for reserved in [Kind::ABANDON, Kind::CONFLICT, Kind::DIVERGENT] {
+        for reserved in [
+            Kind::ABANDON,
+            Kind::BLOCKED,
+            Kind::CONFLICT,
+            Kind::DIVERGENT,
+        ] {
             assert!(Kind::is_valid(reserved.as_str()), "{reserved:?}");
             assert!(reserved.is_reserved(), "{reserved:?}");
         }

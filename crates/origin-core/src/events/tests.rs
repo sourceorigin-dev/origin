@@ -102,13 +102,13 @@ fn every_statement_revision_landing_and_request_fires_an_event() {
         2,
         "issued and promoted"
     );
-    assert_eq!(named("statement.issued", Some("core.conflict")), 1);
+    assert_eq!(named("statement.issued", Some("core.blocked")), 1);
     assert_eq!(named("statement.issued", Some("core.divergent")), 1);
     assert_eq!(named("target.advanced", None), 2);
     assert!(all.windows(2).all(|pair| pair[0].cursor <= pair[1].cursor));
     let conflict = all
         .iter()
-        .find(|event| summary_kind(event) == Some("core.conflict"))
+        .find(|event| summary_kind(event) == Some("core.blocked"))
         .expect("`find()` succeeds");
     assert_eq!(
         conflict.kind.subject(),

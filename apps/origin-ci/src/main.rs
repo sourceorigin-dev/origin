@@ -10,7 +10,7 @@ use origin_ci::state::State;
 use origin_ci::worker::Worker;
 use origin_platform::Native;
 use origin_shared::api::At;
-use origin_shared::{AcceptanceId, ChangeId, RecordId, RepoPath, RevisionId};
+use origin_shared::{AcceptanceId, ChangeId, Principal, RecordId, RepoPath, RevisionId};
 use origin_src::config::UserConfig;
 use origin_src::output;
 use origin_src::plugin::Context;
@@ -134,7 +134,7 @@ impl Cli {
                     ),
                     _ => bail!("give the worker a --remote"),
                 };
-                let runner = Self::runner(&url, &config, expected)?;
+                let runner = Self::runner(&url, &config, config.user(), expected)?;
                 let mut worker = Worker::new(runner, &State::open(&url)?)?;
                 println!("Answering the check requests of {url}");
                 worker.run()?;
@@ -143,8 +143,9 @@ impl Cli {
         }
     }
 
-    /// Creates a runner for the repository `origin ci <command>` runs in, as
-    /// the user, and returns it with the record `rev` names there.
+    /// Records the draft of the working copy `origin ci <command>` runs in.
+    /// Returns a runner for its repository, as the user, with the record `rev`
+    /// names there.
     fn here(
         context: Option<&Context>,
         config: &UserConfig,
@@ -155,8 +156,9 @@ impl Cli {
             bail!("run `origin ci {command}` in a working copy");
         };
         let url = RemoteUrl::Path(context.repository.clone());
-        let runner = Self::runner(&url, config, None)?;
-        let subject = Self::subject(&runner, context, rev)?;
+        let recorded = context.record()?;
+        let runner = Self::runner(&url, config, recorded.principal, None)?;
+        let subject = Self::subject(&runner, recorded.revision, rev)?;
         Ok((runner, subject))
     }
 
@@ -180,7 +182,8 @@ impl Cli {
         }
     }
 
-    /// Creates a runner at `url` for the configured user. Checks a local
+    /// Creates a runner at `url` that issues results as the remote's principal,
+    /// falling back to `user` if the remote supplies none. Checks a local
     /// repository against `expected` when supplied. Pins HTTP requests to
     /// `expected` or the repository ID reported on first contact.
     /// Fails if the remote or CI state cannot be opened, the user lookup
@@ -188,6 +191,7 @@ impl Cli {
     fn runner(
         url: &RemoteUrl,
         config: &UserConfig,
+        user: Principal,
         expected: Option<AcceptanceId>,
     ) -> Result<Runner> {
         let remote = Remote::open_for(url, config).with_context(|| format!("cannot open {url}"))?;
@@ -199,14 +203,14 @@ impl Cli {
             }
             None => remote,
         };
-        Ok(Runner::new(remote, config.user(), State::open(url)?)?)
+        Ok(Runner::new(remote, user, State::open(url)?)?)
     }
 
-    /// Returns the record `rev` names: the working copy, a change's head, or a
+    /// Returns the record `rev` names: `working_copy`, a change's head, or a
     /// revision.
-    fn subject(runner: &Runner, context: &Context, rev: &str) -> Result<RecordId> {
+    fn subject(runner: &Runner, working_copy: RevisionId, rev: &str) -> Result<RecordId> {
         if rev == "@" {
-            return Ok(RecordId::Revision(context.revision));
+            return Ok(RecordId::Revision(working_copy));
         }
         if let Ok(revision) = rev.parse::<RevisionId>() {
             return Ok(RecordId::Revision(revision));

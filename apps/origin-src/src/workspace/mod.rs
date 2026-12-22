@@ -53,7 +53,7 @@ use crate::conflict::Conflicts;
 use crate::index::{FindChangeError, FindError, Index};
 use crate::oplog::{Actor, Effect, Move, Why};
 use crate::output::FileDiff;
-use crate::plugin::Context;
+use crate::plugin::{Context, Recorded};
 use crate::policy::{Policy, PolicyError};
 use crate::queue::{LandError, Queue};
 use crate::remote::{Remote, RemoteError, RemoteUrl};
@@ -69,6 +69,8 @@ pub struct Workspace {
     root: PathBuf,
     store: Store,
     config: UserConfig,
+    /// Cached rights that this working copy has not applied yet.
+    pending_access: Option<origin_shared::access::PathAccess>,
     /// The revision the working copy was last recorded as.
     revision: RevisionId,
     /// The path of a `moving` file, left by a crash, that couldn't be read. The
@@ -287,11 +289,11 @@ impl Workspace {
         .map_err(StoreError::from)?;
         let revision =
             Self::read_pointer(root)?.ok_or_else(|| WorkspaceError::Incomplete(root.to_owned()))?;
-        let store = Self::withholding(store, &config)?;
         let mut workspace = Self {
             lock: Some(lock),
             ..Self::at(root.to_owned(), store, config, revision)
         };
+        workspace.load_cached_access()?;
         workspace.finish_move()?;
         workspace.store = workspace.store.with_actor(actor.in_workspace(root));
         Ok(workspace)
@@ -305,6 +307,7 @@ impl Workspace {
             store,
             config,
             revision,
+            pending_access: None,
             unreadable_move: None,
             remote: OnceLock::new(),
             lock: None,
@@ -337,7 +340,7 @@ impl Workspace {
         };
         let Some(moving) = Moving::parse(&moving) else {
             self.moved()?;
-            println!(
+            eprintln!(
                 "Found a move of the working copy a crash cut short: its files stay as they are"
             );
             return Ok(());
@@ -350,7 +353,7 @@ impl Workspace {
         };
         if let Err(error) = self.restore(from, to) {
             self.moved()?;
-            println!(
+            eprintln!(
                 "Cannot finish a move of the working copy a crash cut short, so its files stay as they are: {:#}",
                 anyhow::Error::from(error)
             );
@@ -358,7 +361,7 @@ impl Workspace {
         }
         if !written {
             self.moved()?;
-            println!(
+            eprintln!(
                 "Took back a move of the working copy a crash cut short, before its revision was written"
             );
             return Ok(());
@@ -370,7 +373,7 @@ impl Workspace {
         }
         self.moved()?;
         let revision = self.store.get(moving.revision)?;
-        println!(
+        eprintln!(
             "Finished moving the working copy to {}, which a crash cut short",
             self.headline(&revision)?
         );
@@ -414,17 +417,32 @@ impl Workspace {
         }
     }
 
-    /// Returns what a plugin run in this working copy learns of it, after recording
-    /// the draft.
+    /// Records the draft, and returns the working copy's revision and the
+    /// principal that authors records in it.
     ///
     /// # Errors
     ///
-    /// Fails if the working copy cannot be snapshotted, or the remote's URL cannot
-    /// be read.
-    pub fn plugin_context(&mut self) -> Result<Context, WorkspaceError> {
+    /// Fails if the working copy is behind its change or cannot be
+    /// snapshotted, or if the remote doesn't say who holds a new token.
+    pub fn record_draft(&mut self) -> Result<Recorded, WorkspaceError> {
+        self.refresh()?;
+        Ok(Recorded {
+            revision: self.revision,
+            principal: self.config.user(),
+        })
+    }
+
+    /// Returns what a plugin that the executable `origin` runs in this working
+    /// copy learns of it. Records nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the remote's URL cannot be read.
+    pub fn plugin_context(&self, origin: PathBuf) -> Result<Context, WorkspaceError> {
         Ok(Context {
+            origin,
             repository: self.store.root().to_owned(),
-            revision: self.refresh()?.id,
+            revision: self.revision,
             remote: Self::remote_url(&self.store)?,
         })
     }
@@ -473,6 +491,11 @@ impl Workspace {
     /// files as a draft unless the working copy is behind its change.
     /// Propagates snapshot and save errors.
     fn record(&mut self) -> Result<WorkingCopy, WorkspaceError> {
+        if self.refreshes_access()? {
+            self.refresh_access()?;
+        } else if let Some(paths) = self.pending_access.take() {
+            self.apply_paths(&paths, false)?;
+        }
         let mut working_copy = self.snapshot()?;
         if working_copy.files != working_copy.revision.snapshot && working_copy.behind.is_none() {
             let revision = Revision {
@@ -491,7 +514,7 @@ impl Workspace {
     /// Returns where the working copy's change went without the working copy, whose
     /// ID is `id`, if it did: either the change's only head landed, or the landing
     /// queue made a rebase of the working copy. The queue's rebases are made by
-    /// nodes, and evolve from the working copy, each from the one before.
+    /// the target authority, and evolve from the working copy, each from the one before.
     fn behind(
         &self,
         index: &Index,
@@ -512,16 +535,50 @@ impl Workspace {
     }
 
     /// Whether `head` is `id`, or a rebase of it by the landing queue: reached
-    /// from `head` through revisions nodes made, each from the one before.
+    /// from `head` through revisions by the target's authority, each on a tip.
     fn rebase_of(&self, head: RevisionId, id: RevisionId) -> Result<bool, WorkspaceError> {
         let mut at = head;
         let mut newest: Revision = self.store.get(head)?;
-        while at != id && matches!(newest.author, Principal::Node(_)) {
-            let [predecessor] = newest.predecessors[..] else {
+        while at != id {
+            let (Principal::Node(node), Base::Acceptance(base), [predecessor]) =
+                (&newest.author, newest.base, newest.predecessors.as_slice())
+            else {
                 break;
             };
-            at = predecessor;
-            newest = self.store.get(at)?;
+            let previous = self.store.get(*predecessor)?;
+            if newest.base == previous.base || newest.description != previous.description {
+                break;
+            }
+            let tip = self.store.get(base)?;
+            let target = self.target_name(tip.body().target)?;
+            let first = if target == TargetName::POLICY {
+                base
+            } else {
+                Policy::governing(base, tip.body())?
+            };
+            let (mut current, mut policy) = Policy::in_force(&self.store)?;
+            if current != first {
+                let governing = match self.store.get(first) {
+                    Err(StoreError::NotFound(_)) => return Ok(false),
+                    result => result?,
+                };
+                if governing.body().seq >= self.store.get(current)?.body().seq {
+                    return Ok(false);
+                }
+            }
+            while policy.authority(&target) != Some(node) {
+                if current == first {
+                    return Ok(false);
+                }
+                let Some(previous) = self.store.get(current)?.body().prev else {
+                    return Ok(false);
+                };
+                current = previous;
+                let state = self.store.get(current)?.body().state;
+                policy = Policy::of_snapshot(&self.store, state)?.ok_or(PolicyError::Missing)?;
+            }
+            at = *predecessor;
+            newest = previous;
         }
         Ok(at == id)
     }
@@ -763,13 +820,16 @@ impl Workspace {
         why: Why,
     ) -> Result<(), WorkspaceError> {
         self.may_move()?;
-        let changes = if revision.snapshot == working_copy.files {
-            Vec::new()
-        } else if unwritten.is_empty() {
+        let changes = if unwritten.is_empty() {
             self.changes(working_copy.files, RecordId::Revision(to))?
         } else {
             self.store.diff(working_copy.files, revision.snapshot)?
         };
+        if let Some(file) = Worktree::new(&self.root, &self.store)
+            .withheld_file(working_copy.files, revision.snapshot)?
+        {
+            return Err(WorkspaceError::WithheldFile(file));
+        }
         if changes.is_empty() && unwritten.is_empty() {
             return self.point_at(to, why);
         }
@@ -838,28 +898,44 @@ impl Workspace {
             .store
             .snapshot_of(to)?
             .ok_or(SyncError::NoSnapshot(to))?;
-        let changes = match self.store.diff(from, tree) {
-            Err(StoreError::NotFound(missing)) => match self.remote()? {
-                Some(remote) => {
-                    self.sync(remote).repair(to)?;
-                    self.store.diff(from, tree)?
-                }
-                None => return Err(StoreError::NotFound(missing).into()),
-            },
-            changes => changes?,
-        };
-        if Self::saved_remote(&self.store)?.is_some() {
+        let remote = Self::saved_remote(&self.store)?.is_some();
+        let scan = || -> Result<_, StoreError> {
+            let changes = self.store.diff(from, tree)?;
             let mut missing = Vec::new();
-            for change in &changes {
-                if let Some(new) = change.new
-                    && !self.store.contains(new.id)?
-                {
-                    missing.push(change.path.clone());
+            if remote && let RecordId::Revision(id) = to {
+                let base = self.store.base_snapshot(self.store.get(id)?.base)?;
+                if self.store.holds(base)? {
+                    for placed in self.store.missing_changes(base, tree, &[])? {
+                        missing.push(placed.path);
+                    }
                 }
             }
-            if !missing.is_empty() {
-                self.sync(self.require_remote()?).need_paths(to, missing)?;
+            if remote {
+                for change in &changes {
+                    if let Some(new) = change.new
+                        && !self.store.contains(new.id)?
+                    {
+                        missing.push(change.path.clone());
+                    }
+                }
             }
+            Ok((changes, missing))
+        };
+        let (changes, mut missing) = match scan() {
+            Err(StoreError::NotFound(_)) if remote => {
+                self.sync(self.require_remote()?)
+                    .repair_checkout(to, &[], || scan().map(|_| true))?;
+                scan()?
+            }
+            result => result?,
+        };
+        if !missing.is_empty() {
+            missing.sort_unstable();
+            missing.dedup();
+            self.sync(self.require_remote()?)
+                .repair_checkout(to, &missing, || {
+                    scan().map(|(_, missing)| missing.is_empty())
+                })?;
         }
         Ok(changes)
     }
@@ -1552,6 +1628,9 @@ impl Workspace {
 /// A failure to operate on a working copy.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
+    /// The remote did not identify this caller.
+    #[error("login needs an authenticated remote token")]
+    Anonymous,
     /// No repository was found.
     #[error("not in an origin repository: {} or its parents have no `.origin` directory", .0.display())]
     NotFound(PathBuf),
@@ -1611,13 +1690,23 @@ pub enum WorkspaceError {
         /// Why it doesn't parse.
         source: ParseIdError,
     },
-    /// A file of [`Workspace::ACCESS`] doesn't hold the rights origin saved.
-    #[error("{} doesn't hold the rights origin saved", path.display())]
+    /// Cached rights or checkout path rules could not be decoded.
+    #[error("cannot decode access rules in {}", path.display())]
     MalformedAccess {
         /// The file.
         path: PathBuf,
         /// Why it doesn't parse.
         source: serde_json::Error,
+    },
+    /// Newly readable files could not be restored.
+    #[error("cannot restore {paths:?} for revision {revision}")]
+    RestoreReadable {
+        /// The checked-out revision.
+        revision: RevisionId,
+        /// The newly readable paths to restore.
+        paths: Vec<RepoPath>,
+        /// Why restoring the files failed.
+        source: Box<SnapshotError>,
     },
     /// A workspace's creation never finished.
     #[error(
@@ -1640,6 +1729,11 @@ pub enum WorkspaceError {
     /// `workspace rm` was given the main working copy, which holds the store.
     #[error("{} is the main working copy, which holds the repository", .0.display())]
     RemoveMain(PathBuf),
+    /// A move or removal could lose a withheld edit at or under this path.
+    #[error(
+        "{0} is withheld from the draft. Fetch with read access or move the file or directory first"
+    )]
+    WithheldFile(PathBuf),
     /// A metadata file cannot be accessed.
     #[error("cannot access {}", path.display())]
     Io {
@@ -1756,6 +1850,21 @@ mod tests {
 
     use super::*;
 
+    fn rebase(workspace: &Workspace, head: RevisionId) -> EncodedObject {
+        let tip = workspace
+            .store
+            .head(&TargetName::MAIN)
+            .expect("the tip is read")
+            .expect("main exists");
+        Revision {
+            predecessors: vec![head],
+            author: workspace.node_principal(),
+            base: Base::Acceptance(tip.acceptance),
+            ..workspace.store.get(head).expect("the revision exists")
+        }
+        .encode()
+    }
+
     /// A write's later layers hold revisions too: here `e` follows `d`, which the
     /// queue rebased as `q` before the write, so publishing `e` would make the
     /// change diverge.
@@ -1767,32 +1876,34 @@ mod tests {
             config.path().to_owned(),
             "ada".parse().expect("the text parses"),
         );
-        let workspace = Workspace::init(root.path(), config, &Actor::new("test"))
+        let mut workspace = Workspace::init(root.path(), config, &Actor::new("test"))
             .expect("the repository initializes");
+        workspace
+            .new_change("Stacked")
+            .expect("the stack is created");
         let draft: Revision = workspace
             .store
             .get(workspace.revision)
             .expect("the record is stored");
-        let revision = |predecessor: RevisionId, author: &str, description: &[u8]| {
+        let revision = |predecessor: RevisionId, description: &[u8]| {
             Revision {
                 predecessors: vec![predecessor],
-                author: author.parse().expect("the text parses"),
                 description: EncodedObject::blob(description).id().into(),
                 ..draft.clone()
             }
             .encode()
         };
-        let d = revision(workspace.revision, "user:ada", b"d");
+        let d = revision(workspace.revision, b"d");
         workspace
             .store
             .write_all(slice::from_ref(&d))
             .expect("the objects are stored");
-        let q = revision(d.id().into(), "node:queue", b"d");
+        let q = rebase(&workspace, d.id().into());
         workspace
             .store
             .write_all(slice::from_ref(&q))
             .expect("the objects are stored");
-        let e = revision(d.id().into(), "user:ada", b"e");
+        let e = revision(d.id().into(), b"e");
         let error = workspace
             .write(&[vec![d], vec![e]])
             .expect_err("the write is refused");
@@ -1811,6 +1922,9 @@ mod tests {
         );
         let mut workspace = Workspace::init(root.path(), config, &Actor::new("test"))
             .expect("the repository initializes");
+        workspace
+            .new_change("Stacked")
+            .expect("the stack is created");
         let working_copy = workspace.snapshot().expect("the files are snapshotted");
         let blob = EncodedObject::blob(b"a\n");
         let entry = origin_shared::TreeEntry {
@@ -1829,23 +1943,22 @@ mod tests {
             .write_all(&[blob, tree.clone()])
             .expect("the objects are stored");
         let draft = working_copy.revision.clone();
-        let revision = |predecessor: RevisionId, author: &str, snapshot: TreeId| Revision {
+        let revision = |predecessor: RevisionId, snapshot: TreeId| Revision {
             predecessors: vec![predecessor],
-            author: author.parse().expect("the text parses"),
             snapshot,
             ..draft.clone()
         };
-        let d = revision(working_copy.id, "user:ada", draft.snapshot).encode();
+        let d = revision(working_copy.id, draft.snapshot).encode();
         workspace
             .store
             .write_all(slice::from_ref(&d))
             .expect("the objects are stored");
-        let q = revision(d.id().into(), "node:queue", draft.snapshot).encode();
+        let q = rebase(&workspace, d.id().into());
         workspace
             .store
             .write_all(slice::from_ref(&q))
             .expect("the objects are stored");
-        let e = revision(d.id().into(), "user:ada", tree.id().into());
+        let e = revision(d.id().into(), tree.id().into());
         let error = workspace
             .switch_to(
                 &working_copy,
