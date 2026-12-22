@@ -340,7 +340,7 @@ impl Workspace {
         };
         let Some(moving) = Moving::parse(&moving) else {
             self.moved()?;
-            println!(
+            eprintln!(
                 "Found a move of the working copy a crash cut short: its files stay as they are"
             );
             return Ok(());
@@ -353,7 +353,7 @@ impl Workspace {
         };
         if let Err(error) = self.restore(from, to) {
             self.moved()?;
-            println!(
+            eprintln!(
                 "Cannot finish a move of the working copy a crash cut short, so its files stay as they are: {:#}",
                 anyhow::Error::from(error)
             );
@@ -361,7 +361,7 @@ impl Workspace {
         }
         if !written {
             self.moved()?;
-            println!(
+            eprintln!(
                 "Took back a move of the working copy a crash cut short, before its revision was written"
             );
             return Ok(());
@@ -373,7 +373,7 @@ impl Workspace {
         }
         self.moved()?;
         let revision = self.store.get(moving.revision)?;
-        println!(
+        eprintln!(
             "Finished moving the working copy to {}, which a crash cut short",
             self.headline(&revision)?
         );
@@ -432,14 +432,15 @@ impl Workspace {
         })
     }
 
-    /// Returns what a plugin run in this working copy learns of it. Records
-    /// nothing.
+    /// Returns what a plugin that the executable `origin` runs in this working
+    /// copy learns of it. Records nothing.
     ///
     /// # Errors
     ///
     /// Fails if the remote's URL cannot be read.
-    pub fn plugin_context(&self) -> Result<Context, WorkspaceError> {
+    pub fn plugin_context(&self, origin: PathBuf) -> Result<Context, WorkspaceError> {
         Ok(Context {
+            origin,
             repository: self.store.root().to_owned(),
             revision: self.revision,
             remote: Self::remote_url(&self.store)?,

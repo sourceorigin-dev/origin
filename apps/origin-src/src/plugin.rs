@@ -4,9 +4,10 @@
 //! signals are the command's.
 //!
 //! Run in a working copy, the plugin gets the repository's [`Context`] in its
-//! environment (`ORIGIN_REPOSITORY`, `ORIGIN_REVISION` and `ORIGIN_REMOTE`).
-//! Outside one, none is set. A plugin that needs the edits made since that
-//! revision runs `origin record` (see [`Recorded`]).
+//! environment (`ORIGIN_BIN`, `ORIGIN_REPOSITORY`, `ORIGIN_REVISION` and
+//! `ORIGIN_REMOTE`). Outside one, none is set. A plugin that needs the edits
+//! made since that revision runs `$ORIGIN_BIN record` (see
+//! [`Context::record`]).
 
 use std::convert::Infallible;
 use std::env;
@@ -25,6 +26,8 @@ use crate::remote::{RemoteError, RemoteUrl};
 /// What a plugin learns about the repository it runs in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Context {
+    /// The `origin` executable that runs the plugin.
+    pub origin: PathBuf,
     /// The directory holding the repository's store.
     pub repository: PathBuf,
     /// The working copy's last recorded revision.
@@ -34,6 +37,8 @@ pub struct Context {
 }
 
 impl Context {
+    /// The environment variable holding [`Context::origin`].
+    pub const ORIGIN: &str = "ORIGIN_BIN";
     /// The environment variable holding [`Context::repository`].
     pub const REPOSITORY: &str = "ORIGIN_REPOSITORY";
     /// The environment variable holding [`Context::revision`].
@@ -54,6 +59,10 @@ impl Context {
         let read = |name: &'static str| {
             env::var(name).map_err(|source| ContextError::Variable { name, source })
         };
+        let origin = env::var_os(Self::ORIGIN).ok_or(ContextError::Variable {
+            name: Self::ORIGIN,
+            source: env::VarError::NotPresent,
+        })?;
         let revision = read(Self::REVISION)?
             .parse()
             .map_err(ContextError::Revision)?;
@@ -62,6 +71,7 @@ impl Context {
             None => None,
         };
         Ok(Some(Self {
+            origin: origin.into(),
             repository: repository.into(),
             revision,
             remote,
@@ -71,12 +81,31 @@ impl Context {
     /// Sets the context in the environment of `command`.
     fn apply(&self, command: &mut Command) {
         command
+            .env(Self::ORIGIN, &self.origin)
             .env(Self::REPOSITORY, &self.repository)
             .env(Self::REVISION, self.revision.to_string());
         match &self.remote {
             Some(remote) => command.env(Self::REMOTE, remote.to_string()),
             None => command.env_remove(Self::REMOTE),
         };
+    }
+
+    /// Runs `origin record` in the current directory, for a plugin that needs
+    /// the working copy's edits. Its errors go to the standard error.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `origin` cannot be run, fails, or prints anything else.
+    pub fn record(&self) -> Result<Recorded, RecordError> {
+        let output = Command::new(&self.origin)
+            .arg("record")
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(RecordError::Run)?;
+        if !output.status.success() {
+            return Err(RecordError::Failed(output.status));
+        }
+        String::from_utf8_lossy(&output.stdout).trim_end().parse()
     }
 }
 
@@ -87,26 +116,6 @@ pub struct Recorded {
     pub revision: RevisionId,
     /// The principal that authors records in the working copy.
     pub principal: Principal,
-}
-
-impl Recorded {
-    /// Runs `origin record` in the current directory, for a plugin that needs
-    /// the working copy's edits. Its errors go to the standard error.
-    ///
-    /// # Errors
-    ///
-    /// Fails if `origin` cannot be run, fails, or prints anything else.
-    pub fn from_origin() -> Result<Self, RecordError> {
-        let output = Command::new("origin")
-            .arg("record")
-            .stderr(Stdio::inherit())
-            .output()
-            .map_err(RecordError::Run)?;
-        if !output.status.success() {
-            return Err(RecordError::Failed(output.status));
-        }
-        String::from_utf8_lossy(&output.stdout).trim_end().parse()
-    }
 }
 
 impl fmt::Display for Recorded {
@@ -146,7 +155,12 @@ impl Plugin {
         program.push(&name);
         let mut command = Command::new(&program);
         command.args(args);
-        for variable in [Context::REPOSITORY, Context::REVISION, Context::REMOTE] {
+        for variable in [
+            Context::ORIGIN,
+            Context::REPOSITORY,
+            Context::REVISION,
+            Context::REMOTE,
+        ] {
             command.env_remove(variable);
         }
         if let Some(context) = context {

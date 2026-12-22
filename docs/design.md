@@ -782,10 +782,11 @@ plugin can do nothing the API can't, which keeps the API complete.
   bot, a semantic differ.
 - **Tools** are executables named `origin-<name>` on `PATH`. `origin <name>`
   replaces itself with them, as cargo and git do with their subcommands. Run
-  in a working copy, it sets `ORIGIN_REPOSITORY`, `ORIGIN_REVISION` and
-  `ORIGIN_REMOTE`. It records nothing and contacts no remote. A tool that
-  needs the edits made since that revision runs `origin record`, which
-  records the draft and prints the revision and who authors records there.
+  in a working copy, it sets `ORIGIN_BIN`, `ORIGIN_REPOSITORY`,
+  `ORIGIN_REVISION` and `ORIGIN_REMOTE`. It records nothing and contacts no
+  remote. A tool that needs the edits made since that revision runs
+  `"$ORIGIN_BIN" record`, which records the draft and prints the revision and
+  who authors records there.
 
 Official plugins live in `apps/origin-<name>`. The first is `origin-ci`:
 - **Tool mode:** `origin ci run [<rev>]` checks a revision as the user.
@@ -836,7 +837,8 @@ external = true          # reads the network: never promoted
 - A change in a toolchain's output only reaches the queue's promotions through
   the inputs. Pin toolchains in an input file, such as `rust-toolchain.toml`.
 
-The environment of a tool run in a working copy: `ORIGIN_REPOSITORY` is the
+The environment of a tool run in a working copy: `ORIGIN_BIN` is the path of
+the `origin` executable that runs the tool; `ORIGIN_REPOSITORY` is the
 directory holding the repository's store (its main working copy's `.origin`),
 which a remote on a local path accepts; `ORIGIN_REVISION` is the full id of the
 working copy's last recorded revision; `ORIGIN_REMOTE` is the repository's

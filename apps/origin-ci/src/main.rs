@@ -13,7 +13,7 @@ use origin_shared::api::At;
 use origin_shared::{AcceptanceId, ChangeId, Principal, RecordId, RepoPath, RevisionId};
 use origin_src::config::UserConfig;
 use origin_src::output;
-use origin_src::plugin::{Context, Recorded};
+use origin_src::plugin::Context;
 use origin_src::remote::{Remote, RemoteUrl};
 use origin_src::store::Store;
 
@@ -156,7 +156,7 @@ impl Cli {
             bail!("run `origin ci {command}` in a working copy");
         };
         let url = RemoteUrl::Path(context.repository.clone());
-        let recorded = Recorded::from_origin()?;
+        let recorded = context.record()?;
         let runner = Self::runner(&url, config, recorded.principal, None)?;
         let subject = Self::subject(&runner, recorded.revision, rev)?;
         Ok((runner, subject))

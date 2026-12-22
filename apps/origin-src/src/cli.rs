@@ -603,7 +603,10 @@ impl Cli {
             Command::Plugin(args) => {
                 let cwd = env::current_dir().context("cannot read the current directory")?;
                 let context = match Workspace::discover(&cwd, config, &actor) {
-                    Ok(workspace) => Some(workspace.plugin_context()?),
+                    Ok(workspace) => {
+                        let origin = env::current_exe().context("cannot find this executable")?;
+                        Some(workspace.plugin_context(origin)?)
+                    }
                     Err(WorkspaceError::NotFound(_)) => None,
                     Err(error) => return Err(error.into()),
                 };

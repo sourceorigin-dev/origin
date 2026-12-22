@@ -142,11 +142,12 @@ configured token for every server. See
 
 `origin <name>` runs `origin-<name>` from `PATH` when `<name>` isn't a
 built-in command, with its arguments; its output and exit code are the
-command's. Run in a working copy, it passes the plugin `ORIGIN_REPOSITORY`,
-the directory holding the repository's store, `ORIGIN_REVISION`, the working
-copy's last recorded revision, and `ORIGIN_REMOTE`, the remote, if there's
-one. A plugin that needs the edits made since runs `origin record`, which
-records them and prints `<revision> <principal>`. Plugins use origin's public API only: a server's
+command's. Run in a working copy, it passes the plugin `ORIGIN_BIN`, its own
+executable, `ORIGIN_REPOSITORY`, the directory holding the repository's store,
+`ORIGIN_REVISION`, the working copy's last recorded revision, and
+`ORIGIN_REMOTE`, the remote, if there's one. A plugin that needs the edits made
+since runs `"$ORIGIN_BIN" record`, which records them and prints
+`<revision> <principal>`. Plugins use origin's public API only: a server's
 over HTTP, or for a local path, the same service in-process.
 
 The first is [`origin-ci`](apps/origin-ci). It reads the checks from

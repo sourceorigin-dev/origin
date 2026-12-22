@@ -974,7 +974,7 @@ fn other_commands_run_plugins_from_the_path() {
     fs::write(
         &plugin,
         "#!/bin/sh\necho \"$@\"\necho \"$ORIGIN_REPOSITORY $ORIGIN_REVISION $ORIGIN_REMOTE\"\n\
-         [ -z \"$ORIGIN_REPOSITORY\" ] || origin record\nexit 7\n",
+         [ -z \"$ORIGIN_REPOSITORY\" ] || \"$ORIGIN_BIN\" record\nexit 7\n",
     )
     .expect("the file is written");
     fs::set_permissions(&plugin, fs::Permissions::from_mode(0o755))
@@ -1961,10 +1961,10 @@ fn a_move_cut_short_is_finished_without_losing_edits() {
     repo.write("notes", "mine\n");
     repo.write("keep", "edited\n");
 
-    let status = repo.ok(&["status"]);
+    let [status, notice] = repo.ok_with_errors(repo.root(), &["status"]);
     assert!(
-        status.starts_with("Finished moving the working copy to "),
-        "{status}"
+        notice.starts_with("Finished moving the working copy to "),
+        "{notice}"
     );
     assert!(
         status.contains("Working copy: ") && status.contains("A notes\n"),
@@ -2001,8 +2001,8 @@ fn a_move_cut_short_before_its_revision_is_written_is_taken_back() {
     assert!(other.join(".origin/moving").exists());
     fs::write(other.join("own"), "edited\n").expect("`fs::write()` succeeds");
 
-    let status = repo.ok_in(&other, &["status"]);
-    assert!(status.starts_with("Took back a move"), "{status}");
+    let [_, notice] = repo.ok_with_errors(&other, &["status"]);
+    assert!(notice.starts_with("Took back a move"), "{notice}");
     assert!(!other.join("ro/b").exists());
     assert!(!other.join("upstream").exists());
     assert_eq!(
@@ -2023,10 +2023,10 @@ fn an_unreadable_move_marker_leaves_the_files() {
     let first = repo.revision();
     fs::write(repo.path(".origin/moving"), b"").expect("`fs::write()` succeeds");
     repo.write("a", "half checked out\n");
-    let status = repo.ok(&["status"]);
+    let [_, notice] = repo.ok_with_errors(repo.root(), &["status"]);
     assert!(
-        status.starts_with("Found a move of the working copy a crash cut short"),
-        "{status}"
+        notice.starts_with("Found a move of the working copy a crash cut short"),
+        "{notice}"
     );
     assert_eq!(repo.read("a"), "half checked out\n");
     assert_eq!(repo.revision(), first, "the draft has it");
@@ -2095,10 +2095,10 @@ fn a_move_that_cannot_be_finished_leaves_the_files() {
     assert!(repo.path(".origin/moving").exists());
     unreadable_object(&repo, b"b\n", true);
 
-    let status = repo.ok(&["status"]);
+    let [status, notice] = repo.ok_with_errors(repo.root(), &["status"]);
     assert!(
-        status.starts_with("Cannot finish a move of the working copy a crash cut short"),
-        "{status}"
+        notice.starts_with("Cannot finish a move of the working copy a crash cut short"),
+        "{notice}"
     );
     assert!(status.contains(" Second\n"), "{status}");
     assert_eq!(repo.read("a"), "a\n");
