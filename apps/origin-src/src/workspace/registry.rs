@@ -3,8 +3,9 @@
 //!
 //! The main working copy's `.origin/workspaces/` holds a file for each other
 //! workspace, named by the hash of its root and containing that root. Creating
-//! one registers it, checks out its files, and only then writes its
-//! `.origin/workspace`, so a crash leaves only a workspace that `origin
+//! one registers it, names the repository in `.origin/repository` and its
+//! revision in `.origin/creating`, checks out its files, and only then writes
+//! its `.origin/workspace`, so a crash leaves only a workspace that `origin
 //! workspace rm` removes, which records its draft first.
 
 use std::ffi::OsStr;
@@ -64,18 +65,21 @@ impl Workspace {
         };
         let root = self.new_root(path, revision.change)?;
         self.write(&records)?;
-        self.write_durably(self.registered(&root), &Self::path_bytes(&root))?;
         let store = self.store.clone();
         let store = store.with_actor(self.store.actor().in_workspace(&root));
         let mut workspace = Self::at(root, store, self.config.clone(), id);
         let empty = Tree::default().encode().id().into();
         let changes = workspace.changes(empty, RecordId::Revision(id))?;
+        let registered = self.registered(&workspace.root);
+        self.write_durably(registered, &Self::path_bytes(&workspace.root))?;
+        let repository = Self::path_bytes(self.store.root());
+        workspace.write_durably(workspace.meta(Self::REPOSITORY), &repository)?;
+        workspace.lock = Some(Self::lock_at(&workspace.root)?);
+        workspace.write_durably(workspace.meta(Self::CREATING), format!("{id}\n").as_bytes())?;
         workspace.checkout(&changes, None)?;
         if Self::saved_remote(&workspace.store)?.is_some() {
             workspace.save_readable()?;
         }
-        let repository = Self::path_bytes(self.store.root());
-        workspace.write_durably(workspace.meta(Self::REPOSITORY), &repository)?;
         workspace.publish_pointer(None, id, Why::Command)?;
         println!("Created workspace {}", workspace.root.display());
         println!("Working copy: {}", workspace.headline(&revision)?);
@@ -94,7 +98,7 @@ impl Workspace {
         for root in self.workspaces()? {
             let marker = if root == self.root { '@' } else { ' ' };
             let state = if root.is_dir() {
-                match Self::read_pointer(&root)? {
+                match Self::read_revision(&root, Self::POINTER)? {
                     Some(id) => self.headline(&self.store.get(id)?)?,
                     None => "(incomplete)".to_owned(),
                 }
@@ -106,7 +110,8 @@ impl Workspace {
         Ok(())
     }
 
-    /// `origin workspace rm <path>`: snapshots a workspace, so its work stays a
+    /// `origin workspace rm <path>`: waits for any command working in a workspace,
+    /// `origin workspace new` included, and snapshots it, so its work stays a
     /// revision of its change, then deletes it.
     ///
     /// # Errors
@@ -125,7 +130,10 @@ impl Workspace {
         if !registered.exists() {
             return Err(WorkspaceError::UnknownWorkspace(root));
         }
-        if Self::read_pointer(&root)?.is_some() {
+        if root.join(Self::META_DIR).is_dir() {
+            drop(Self::lock_at(&root)?);
+        }
+        if Self::read_revision(&root, Self::POINTER)?.is_some() {
             let mut workspace = Self::open(&root, self.config.clone(), self.store.actor())?;
             if workspace.borrows_access()? {
                 workspace.refresh_access()?;
@@ -145,10 +153,15 @@ impl Workspace {
                 "Kept its working copy: {}",
                 workspace.headline(&working_copy.revision)?
             );
-        } else if let Some(file) =
-            Worktree::new(&root, &self.removal_access()?).withheld_for_removal(None)?
-        {
-            return Err(WorkspaceError::WithheldFile(file));
+        } else {
+            let snapshot = Self::read_revision(&root, Self::CREATING)?
+                .map(|id| self.store.get(id).map(|revision| revision.snapshot))
+                .transpose()?;
+            if let Some(file) =
+                Worktree::new(&root, &self.removal_access()?).withheld_for_removal(snapshot)?
+            {
+                return Err(WorkspaceError::WithheldFile(file));
+            }
         }
         match fs::remove_dir_all(&root) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
