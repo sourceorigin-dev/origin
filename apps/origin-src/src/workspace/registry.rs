@@ -3,9 +3,10 @@
 //!
 //! The main working copy's `.origin/workspaces/` holds a file for each other
 //! workspace, named by the hash of its root and containing that root. Creating
-//! one registers it, checks out its files, and only then writes its
-//! `.origin/workspace`, so a crash leaves only a workspace that `origin
-//! workspace rm` removes, which records its draft first.
+//! one registers it, names its revision in `.origin/creating`, checks out its
+//! files, and only then writes its `.origin/workspace`, so a crash leaves only
+//! a workspace that `origin workspace rm` removes, which records its draft
+//! first.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -70,13 +71,13 @@ impl Workspace {
         let mut workspace = Self::at(root, store, self.config.clone(), id);
         let empty = Tree::default().encode().id().into();
         let changes = workspace.changes(empty, RecordId::Revision(id))?;
+        let repository = Self::path_bytes(self.store.root());
+        workspace.write_durably(workspace.meta(Self::REPOSITORY), &repository)?;
         workspace.write_durably(workspace.meta(Self::CREATING), format!("{id}\n").as_bytes())?;
         workspace.checkout(&changes, None)?;
         if Self::saved_remote(&workspace.store)?.is_some() {
             workspace.save_readable()?;
         }
-        let repository = Self::path_bytes(self.store.root());
-        workspace.write_durably(workspace.meta(Self::REPOSITORY), &repository)?;
         workspace.publish_pointer(None, id, Why::Command)?;
         println!("Created workspace {}", workspace.root.display());
         println!("Working copy: {}", workspace.headline(&revision)?);
