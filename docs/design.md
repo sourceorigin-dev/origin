@@ -1382,7 +1382,8 @@ Creating a workspace registers it, names the revision it checks out in
 `.origin/creating`, checks out its files, and only then writes its
 `.origin/workspace`. So a crash never leaves partial files that a command
 would record, only a workspace that `origin workspace rm` removes. Removal
-checks that revision's tracked paths as it checks a working copy's.
+checks that revision's tracked paths as it checks a working copy's. Creation
+holds the workspace's lock, so other commands there, and its removal, wait.
 Removing a workspace records its draft first, so its work stays a revision of
 its change. While any file on disk sits at a path the user may not read,
 under its own name or the name the repository tracks it by, removal stops

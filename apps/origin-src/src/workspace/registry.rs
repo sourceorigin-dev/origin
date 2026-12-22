@@ -73,6 +73,7 @@ impl Workspace {
         let changes = workspace.changes(empty, RecordId::Revision(id))?;
         let repository = Self::path_bytes(self.store.root());
         workspace.write_durably(workspace.meta(Self::REPOSITORY), &repository)?;
+        workspace.lock = Some(Self::lock_at(&workspace.root)?);
         workspace.write_durably(workspace.meta(Self::CREATING), format!("{id}\n").as_bytes())?;
         workspace.checkout(&changes, None)?;
         if Self::saved_remote(&workspace.store)?.is_some() {
@@ -108,7 +109,8 @@ impl Workspace {
         Ok(())
     }
 
-    /// `origin workspace rm <path>`: snapshots a workspace, so its work stays a
+    /// `origin workspace rm <path>`: waits for any command working in a workspace,
+    /// `origin workspace new` included, and snapshots it, so its work stays a
     /// revision of its change, then deletes it.
     ///
     /// # Errors
@@ -126,6 +128,9 @@ impl Workspace {
         let registered = self.registered(&root);
         if !registered.exists() {
             return Err(WorkspaceError::UnknownWorkspace(root));
+        }
+        if root.join(Self::META_DIR).is_dir() {
+            drop(Self::lock_at(&root)?);
         }
         if Self::read_revision(&root, Self::POINTER)?.is_some() {
             let mut workspace = Self::open(&root, self.config.clone(), self.store.actor())?;

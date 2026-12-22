@@ -285,12 +285,7 @@ impl Workspace {
         };
         let store = Store::open_writable(store, Native::default())?;
         // INVARIANT: held until the command is done, so `moving` is only found once its move was cut short.
-        let lock = LockedFile::open(
-            &Native::default(),
-            &meta.join(Self::LOCK),
-            LockMode::Exclusive,
-        )
-        .map_err(StoreError::from)?;
+        let lock = Self::lock_at(root)?;
         let revision = Self::read_revision(root, Self::POINTER)?
             .ok_or_else(|| WorkspaceError::Incomplete(root.to_owned()))?;
         let mut workspace = Self {
@@ -301,6 +296,14 @@ impl Workspace {
         workspace.finish_move()?;
         workspace.store = workspace.store.with_actor(actor.in_workspace(root));
         Ok(workspace)
+    }
+
+    /// Waits for the command working in the working copy at `root`, if any, and
+    /// returns the lock that makes others wait.
+    fn lock_at(root: &Path) -> Result<LockedFile, WorkspaceError> {
+        let path = root.join(Self::META_DIR).join(Self::LOCK);
+        let lock = LockedFile::open(&Native::default(), &path, LockMode::Exclusive);
+        Ok(lock.map_err(StoreError::from)?)
     }
 
     /// Returns the working copy at `root`, of the repository in `store`, on
