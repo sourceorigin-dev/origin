@@ -236,6 +236,15 @@ fn bases_follow_the_stack_across_targets_and_workspaces() {
         changed(&workspace, base(&workspace, "main")),
         ["below", "landed", "top"]
     );
+
+    repo.ok_in(&root, &["target", "new", "nested", "--from", "feature"]);
+    repo.ok_in(&root, &["new", "--on", "nested", "Nested"]);
+    fs::write(root.join("nested"), "1\n").expect("the file is written");
+    let workspace = open(&root);
+    assert_eq!(
+        changed(&workspace, base(&workspace, "main")),
+        ["landed", "nested"]
+    );
     let error = workspace
         .base_on(&"unknown".parse().expect("the name is valid"))
         .expect_err("no such target");

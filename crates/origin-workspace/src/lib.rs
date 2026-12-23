@@ -20,7 +20,7 @@
 //! # }
 //! ```
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -139,7 +139,8 @@ impl Workspace {
 
     /// Returns the last acceptance of `target` that the working copy's stack of
     /// changes builds on, like Git's merge base with a branch. If the stack is on
-    /// another target, returns the last acceptance of `target` landed on that one.
+    /// another target, returns the last acceptance of `target` landed on that one,
+    /// directly or through other targets.
     ///
     /// # Errors
     ///
@@ -147,28 +148,35 @@ impl Workspace {
     /// on the way cannot be read.
     pub fn base_on(&self, target: &TargetName) -> Result<Base, Error> {
         let mut base = Base::Revision(self.revision);
-        let mut acceptance = loop {
+        let start = loop {
             match base {
                 Base::Revision(id) => base = self.store.get(id)?.base,
                 Base::Acceptance(id) => break id,
             }
         };
         let wanted = target.id();
-        loop {
-            let record = self.store.get(acceptance)?;
+        let mut newest = None;
+        let mut seen = HashSet::new();
+        let mut next = vec![start];
+        while let Some(id) = next.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let record = self.store.get(id)?;
             let body = record.body();
             if body.target == wanted {
-                return Ok(Base::Acceptance(acceptance));
+                newest = newest.max(Some((body.seq, id)));
+                continue;
             }
-            for source in &body.landed {
-                if let Source::Target(landed) = *source
-                    && self.store.get(landed)?.body().target == wanted
-                {
-                    return Ok(Base::Acceptance(landed));
-                }
-            }
-            acceptance = body.prev.ok_or_else(|| Error::NoBase(target.clone()))?;
+            next.extend(body.prev);
+            next.extend(body.landed.iter().filter_map(|source| match *source {
+                Source::Target(landed) => Some(landed),
+                Source::Revision(_) => None,
+            }));
         }
+        newest
+            .map(|(_, id)| Base::Acceptance(id))
+            .ok_or_else(|| Error::NoBase(target.clone()))
     }
 
     /// Returns the state of the file at `path`, reading its content. Another
