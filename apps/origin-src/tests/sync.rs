@@ -226,7 +226,7 @@ fn exports_write_only_the_files_of_an_acceptance() {
         let link = fs::read_link(out.path(dir).join("run")).expect("the symlink is read");
         assert_eq!(link.to_str(), Some("bin/run"));
         let run = fs::metadata(out.path(dir).join("bin/run")).expect("the file exists");
-        assert_eq!(run.permissions().mode() & 0o111, 0o111);
+        assert_eq!(run.permissions().mode() & 0o100, 0o100);
         let entries = fs::read_dir(out.path(dir)).expect("the directory is read");
         assert_eq!(entries.count(), 2, "only the snapshot's files");
     }

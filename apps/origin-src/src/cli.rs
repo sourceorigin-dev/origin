@@ -82,11 +82,13 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct ExportArgs {
-    /// The repository, as `origin clone` takes it.
+    /// The repository: a local path, or an HTTP or HTTPS URL in the form
+    /// `origin clone` takes.
     url: String,
     /// The directory to create. It must not exist, but its parent must.
     path: PathBuf,
-    /// The target to export.
+    /// The target to export. An acceptance given with `--acceptance` must be
+    /// one of this target's.
     #[arg(short, long, default_value = "main")]
     target: TargetName,
     /// The full id of the acceptance to export, as an earlier export printed

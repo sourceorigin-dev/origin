@@ -143,13 +143,13 @@ impl State {
         )?)
     }
 
-    /// Checks `snapshot` out into a new directory. Files and directories the
-    /// snapshot lacks because the remote withholds them are left out.
+    /// Checks `snapshot` out into a new directory. Files the snapshot lacks
+    /// because the remote withholds them are left out.
     ///
     /// # Errors
     ///
-    /// Fails if the root tree is missing, an object is malformed, or the files
-    /// cannot be written.
+    /// Fails if the checkout's lock cannot be taken, a tree is missing, an object
+    /// is malformed, or the files cannot be written.
     pub fn checkout(&self, snapshot: &Snapshot) -> Result<Checkout, StateError> {
         let name = format!(
             "{}-{}",
@@ -342,7 +342,7 @@ pub enum StateError {
     /// A file holds something unexpected.
     #[error("{} is malformed", .0.display())]
     Malformed(PathBuf),
-    /// A snapshot's files cannot be written.
+    /// A snapshot lacks a tree, holds a malformed object, or cannot be written.
     #[error(transparent)]
     Snapshot(#[from] SnapshotError),
     /// A lock or durable write failed.

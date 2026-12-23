@@ -160,7 +160,7 @@ impl Remote {
         };
         let record = self.records(&Export::record(id))?.pack;
         let contents = self.whole_snapshot(RecordId::Acceptance(id))?;
-        Ok(Export::new(target, id, &record, contents)?)
+        Ok(Export::new(target, id, &record, contents, self.whoami()?)?)
     }
 
     /// Pins HTTP requests to `id` or checks the open local store against it.

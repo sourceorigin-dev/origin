@@ -1271,7 +1271,11 @@ async fn exports_the_acceptance_selected_whole_or_not_at_all() {
     land_on_strict(
         &server,
         2,
-        &[("README.md", "new"), ("secrets/key", "hunter2")],
+        &[
+            ("README.md", "new"),
+            ("secrets/key", "shared"),
+            ("src/key", "shared"),
+        ],
     )
     .await;
     let again = reader
@@ -1300,7 +1304,7 @@ async fn exports_the_acceptance_selected_whole_or_not_at_all() {
         .write_to(&out.path().join("partial"))
         .expect_err("a file is withheld");
     assert!(
-        matches!(&error, SnapshotError::Withheld { path, count: 1 } if path.as_str() == "secrets"),
+        matches!(&error, SnapshotError::Withheld(path) if path.as_str() == "secrets"),
         "{error}"
     );
     let entries = std::fs::read_dir(out.path()).expect("the directory is read");

@@ -304,17 +304,16 @@ impl Repo {
         }
     }
 
-    /// Fetches the files of `acceptance`, one of `target`'s, or of the target's
-    /// tip, for [`Export::write_to`] to write to a directory. Takes a token that
-    /// only reads. Every object is checked against its id, and so against the
-    /// acceptance's, but the acceptance's signature isn't verified. On a
-    /// [`pinned`](Repo::pinned) handle, another repository at the same name is
-    /// refused.
+    /// Fetches the files of `acceptance`, which must be one of `target`'s, or of
+    /// the target's tip if it is `None`. Needs only read access. Files the caller
+    /// may not read don't fail the fetch: [`Export::write_to`] fails on them. Checks
+    /// every object against its id, but doesn't verify the acceptance's signature.
     ///
     /// # Errors
     ///
     /// Fails if the repository has no such target or acceptance, the acceptance
-    /// is another target's, the server cannot be reached or refuses a request.
+    /// is another target's, or the server cannot be reached, refuses a request or
+    /// sends invalid objects.
     pub async fn export(
         &self,
         target: &TargetName,
@@ -326,7 +325,7 @@ impl Repo {
         };
         let record = self.fetch_records(&Export::record(id)).await?.pack;
         let contents = self.whole_snapshot(RecordId::Acceptance(id)).await?;
-        Export::new(target, id, &record, contents)
+        Export::new(target, id, &record, contents, self.whoami().await?)
     }
 
     /// The repository's name.
