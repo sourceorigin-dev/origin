@@ -5,6 +5,7 @@
 use std::convert::Infallible;
 use std::env;
 use std::ffi::OsString;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -56,9 +57,10 @@ enum Command {
         target: TargetName,
     },
     /// Write the files of an acceptance of a remote's target to a directory,
-    /// such as for a build, and print the acceptance's id. Makes no repository
-    /// or working copy. Fails, writing nothing, if your token may not read
-    /// every file.
+    /// such as for a build. Prints the acceptance's id, then writes the files,
+    /// so check that it succeeded before using the id. Makes no repository or
+    /// working copy. Fails, writing nothing, if your token may not read every
+    /// file.
     Export(ExportArgs),
     /// Serve repositories over HTTP, acting as their authority.
     Serve {
@@ -108,9 +110,8 @@ impl ExportArgs {
             remote = remote.pinned(id)?;
         }
         let export = remote.export(&self.target, self.acceptance)?;
-        export.write_to(&self.path)?;
-        println!("{}", export.id);
-        Ok(())
+        writeln!(io::stdout(), "{}", export.id).context("cannot print the acceptance's id")?;
+        Ok(export.write_to(&self.path)?)
     }
 }
 

@@ -5,6 +5,8 @@
 
 use origin_core::events::EventSink;
 use origin_core::permissions::{Caller, Scope};
+use origin_core::store::Store;
+use origin_platform::Native;
 use origin_server::auth::{AuthError, Authenticator};
 use origin_server::server::{RepoCatalog, RepoState, Repository};
 use origin_server::{HostError, HostFuture};
@@ -42,7 +44,7 @@ use origin_src::service::{Node, OriginService};
 /// The server's node, `hosted`, orders both. `user:ada` and `user:ci` have
 /// static tokens.
 struct Server {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     /// The server's base URL.
     base: String,
     client: Client,
@@ -108,7 +110,7 @@ impl Server {
         let client = anonymous.clone().with_token("ada-token");
         let ci = anonymous.clone().with_token("ci-token");
         Self {
-            _dir: dir,
+            dir,
             base,
             demo: client.repo("demo".parse().expect("the text parses")),
             strict: client.repo("team/demo".parse().expect("the text parses")),
@@ -1267,6 +1269,7 @@ async fn exports_only_the_acceptance_selected_and_only_whole() {
     let reader = named.clone().pinned(identity);
     let main = TargetName::MAIN;
     let fetched = reader.export(&main, None).await.expect("the tip exports");
+    let old_state = fetched.acceptance.body().state;
 
     land_on_strict(
         &server,
@@ -1305,7 +1308,16 @@ async fn exports_only_the_acceptance_selected_and_only_whole() {
     );
 
     let error = reader.export(&TargetName::POLICY, Some(tip.id)).await;
-    assert!(matches!(error, Err(Error::OtherTarget { .. })), "{error:?}");
+    assert!(matches!(error, Err(Error::NotLanded { .. })), "{error:?}");
+    let mut failed = tip.acceptance.body().clone();
+    failed.state = old_state;
+    let failed = failed.sign(&NodeKey::from_bytes(&[7; 32])).encode();
+    let unpublished = AcceptanceId::from(failed.id());
+    Store::new(server.dir.path().join("team/demo"), Native::default())
+        .write_all(&[failed])
+        .expect("the acceptance is stored");
+    let error = reader.export(&main, Some(unpublished)).await;
+    assert!(matches!(error, Err(Error::NotLanded { .. })), "{error:?}");
     let revision = landed.id.to_string().parse().expect("the ID parses");
     let error = reader.export(&main, Some(revision)).await;
     assert!(

@@ -413,6 +413,19 @@ pub struct LogQuery {
     pub limit: Option<u64>,
 }
 
+impl LogQuery {
+    /// Asks for the one acceptance at position `seq` of `target`'s log. The
+    /// answer is empty if the log is shorter.
+    #[must_use]
+    pub fn at(target: TargetName, seq: u64) -> Self {
+        Self {
+            target,
+            since: seq,
+            limit: Some(1),
+        }
+    }
+}
+
 /// One acceptance in a target's log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct LogEntry {

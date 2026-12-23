@@ -2033,14 +2033,9 @@ impl<'a> Sync<'a> {
         let Some(target) = self.store.target_name(body.target)? else {
             return Err(unshared(None));
         };
-        let query = LogQuery {
-            target: target.clone(),
-            since: body.seq,
-            limit: Some(1),
-        };
-        match self.remote.log(&query) {
-            Ok(entries) if entries.first().is_some_and(|entry| entry.id == base) => Ok(()),
-            Ok(_) => Err(unshared(Some(target))),
+        match self.remote.landed(&target, base, body.seq) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(unshared(Some(target))),
             Err(error) if error.code() == Some(ErrorCode::NotFound) => Err(unshared(Some(target))),
             Err(error) => Err(error.into()),
         }

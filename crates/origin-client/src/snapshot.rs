@@ -151,32 +151,20 @@ pub struct Export {
 }
 
 impl Export {
-    /// Returns the acceptance `id` of `target` from `record`, the pack fetched
-    /// for it. Pass it to [`Export::new`] with its snapshot.
+    /// Returns the acceptance `id` from `record`, the pack fetched for it. Check
+    /// that its target's log has it, then pass it to [`Export::new`].
     ///
     /// # Errors
     ///
-    /// Fails if `record` doesn't hold `id`, or it isn't an acceptance or is
-    /// another target's.
-    pub fn acceptance(
-        target: &TargetName,
-        id: AcceptanceId,
-        record: &Pack,
-    ) -> Result<Acceptance, Error> {
-        let acceptance: Acceptance = record
+    /// Fails if `record` doesn't hold `id`, or it isn't an acceptance.
+    pub fn acceptance(id: AcceptanceId, record: &Pack) -> Result<Acceptance, Error> {
+        record
             .objects
             .iter()
             .find(|object| object.id() == id.into())
             .ok_or(Error::UnknownAcceptance(id))?
             .decode_as()
-            .map_err(|source| Error::NotAnAcceptance { id, source })?;
-        if acceptance.body().target != target.id() {
-            return Err(Error::OtherTarget {
-                id,
-                target: target.clone(),
-            });
-        }
-        Ok(acceptance)
+            .map_err(|source| Error::NotAnAcceptance { id, source })
     }
 
     /// Creates the export of `acceptance`, the acceptance `id` of `target`, from

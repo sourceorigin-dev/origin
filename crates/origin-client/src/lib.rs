@@ -311,7 +311,7 @@ impl Repo {
     /// # Errors
     ///
     /// Fails if the repository has no such target or acceptance, the acceptance
-    /// is another target's, the caller may not read every file, or the server
+    /// isn't in the target's log, the caller may not read every file, or the server
     /// cannot be reached, refuses a request or sends invalid objects.
     pub async fn export(
         &self,
@@ -325,7 +325,12 @@ impl Repo {
         };
         let ids = vec![id.into()];
         let record = self.fetch_records(&FetchRecords { ids }).await?.pack;
-        let acceptance = Export::acceptance(target, id, &record)?;
+        let acceptance = Export::acceptance(id, &record)?;
+        let query = LogQuery::at(target.clone(), acceptance.body().seq);
+        if self.log(&query).await?.first().map(|entry| entry.id) != Some(id) {
+            let target = target.clone();
+            return Err(Error::NotLanded { id, target });
+        }
         let contents = self.whole_snapshot(RecordId::Acceptance(id)).await?;
         Export::new(target, id, acceptance, contents, &self.whoami().await?)
     }
@@ -428,9 +433,10 @@ pub enum Error {
         /// Why it doesn't decode.
         source: DecodeError,
     },
-    /// The acceptance is on another target than the one asked for.
+    /// The acceptance isn't in the log of the target asked for: it is another
+    /// target's, or never landed.
     #[error("acceptance {id} is not on `{target}`")]
-    OtherTarget {
+    NotLanded {
         /// The acceptance.
         id: AcceptanceId,
         /// The target asked for.

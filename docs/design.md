@@ -1212,10 +1212,10 @@ still need a divergence notice.
 - **`export`** needs no repository. It resolves the target's tip to an
   acceptance once, unless given one, then fetches that acceptance's record and
   its snapshot by id, so a landing meanwhile changes nothing. Every object is
-  checked against its id. The acceptance must name the target, but its
-  signature isn't verified: that takes the policy chain, which `clone`
-  fetches. The files are written beside the destination, which is renamed
-  into place once complete. Withheld content fails the export, since a build
+  checked against its id. The acceptance must be in the target's log, since a
+  failed landing can leave one that isn't, but its signature isn't verified:
+  that takes the policy chain, which `clone` fetches. The files are written
+  beside the destination, which is renamed into place once complete. Withheld content fails the export, since a build
   of part of an acceptance would say nothing about it.
 
 Blobs and trees only ever leave a server through a snapshot walk. That walk

@@ -278,10 +278,11 @@ origin export https://origin.example.com/team/demo /builds/1/src
 ```
 
 `export` writes the tip of `main`, or of `--target`, to a new directory and
-prints the acceptance's id. Record that id as what was built. Pass it back
-as `--acceptance <id>` to export the same files again, however far the
-target has moved. `--repository <id>`, the ID `origin repo create` prints,
-refuses another repository served under the same name.
+prints the acceptance's id. If it succeeds, record that id as what was
+built. Pass it back as `--acceptance <id>` to export the same files again,
+however far the target has moved. `--repository <id>`, the ID
+`origin repo create` prints, refuses another repository served under the
+same name.
 
 The directory holds the snapshot's files, with no `.origin`, history or
 local repository. It appears once every file is written, and its parent

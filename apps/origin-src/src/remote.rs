@@ -124,6 +124,21 @@ impl Remote {
         })
     }
 
+    /// Reports whether `target`'s log has the acceptance `id` at position `seq`.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Remote::log`], such as if the remote has no such target.
+    pub fn landed(
+        &self,
+        target: &TargetName,
+        id: AcceptanceId,
+        seq: u64,
+    ) -> Result<bool, RemoteError> {
+        let entries = self.log(&LogQuery::at(target.clone(), seq))?;
+        Ok(entries.first().is_some_and(|entry| entry.id == id))
+    }
+
     /// Fetches the trees and blobs of a record's whole snapshot, part after
     /// part, but for the content the remote withholds from the user.
     ///
@@ -161,7 +176,11 @@ impl Remote {
         };
         let ids = vec![id.into()];
         let record = self.records(&FetchRecords { ids })?.pack;
-        let acceptance = Export::acceptance(target, id, &record)?;
+        let acceptance = Export::acceptance(id, &record)?;
+        if !self.landed(target, id, acceptance.body().seq)? {
+            let target = target.clone();
+            return Err(origin_client::Error::NotLanded { id, target }.into());
+        }
         let contents = self.whole_snapshot(RecordId::Acceptance(id))?;
         let rights = self.whoami()?;
         Ok(Export::new(target, id, acceptance, contents, &rights)?)
