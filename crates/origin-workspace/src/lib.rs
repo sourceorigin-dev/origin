@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use origin_core::store::Store;
 use origin_core::tree::Snapshots;
 use origin_platform::Native;
-use origin_shared::{EntryKind, ParseIdError, Source, TreeEntry, TreeId};
+use origin_shared::{AcceptanceId, EntryKind, ObjectId, ParseIdError, Source, TreeEntry, TreeId};
 
 pub use origin_core::config::{ConfigError, Tokens};
 pub use origin_core::store::StoreError;
@@ -147,10 +147,9 @@ impl Workspace {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::NoBase`] if the stack builds on none, or if a record
-    /// on the way cannot be read. Fails with [`Error::Shallow`] if a clone lacks
-    /// some of the history, unless the stack's own acceptance is on `target` or
-    /// landed one of its acceptances.
+    /// Fails with [`Error::NoBase`] if the stack builds on none, and with
+    /// [`Error::Shallow`] if a clone lacks the history to tell. Fails if a record
+    /// on the way cannot be read.
     pub fn base_on(&self, target: &TargetName) -> Result<Base, Error> {
         self.settled(|| {
             let mut base = Base::Revision(self.revision);
@@ -161,40 +160,48 @@ impl Workspace {
                 }
             };
             let wanted = target.id();
-            let (mut newest, mut shallow) = (None, false);
+            let mut missing = None;
+            let mut read = |id: AcceptanceId| match self.store.get(id) {
+                Ok(record) => Ok(Some(record)),
+                Err(StoreError::NotFound(object)) => {
+                    missing.get_or_insert(object);
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            };
+            let mut newest = None;
             let mut seen = HashSet::new();
             let mut next = vec![start];
             while let Some(id) = next.pop() {
                 if !seen.insert(id) {
                     continue;
                 }
-                let record = match self.store.get(id) {
-                    Ok(record) => record,
-                    Err(StoreError::NotFound(_)) => {
-                        shallow = true;
-                        continue;
-                    }
-                    Err(error) => return Err(error.into()),
-                };
+                let Some(record) = read(id)? else { continue };
                 let body = record.body();
                 if body.target == wanted {
                     newest = newest.max(Some((body.seq, id)));
                     continue;
                 }
-                next.extend(body.prev);
-                next.extend(body.landed.iter().filter_map(|source| match *source {
-                    Source::Target(landed) => Some(landed),
-                    Source::Revision(_) => None,
-                }));
+                let mut parents: Vec<_> = body.prev.into_iter().collect();
+                for source in &body.landed {
+                    if let Source::Target(landed) = *source
+                        && let Some(record) = read(landed)?
+                    {
+                        if record.body().target == wanted {
+                            parents.clear();
+                        }
+                        parents.push(landed);
+                    }
+                }
+                next.extend(parents);
             }
-            let landed = |id| {
-                let start = self.store.get(start)?;
-                Ok::<_, Error>(start.body().landed.contains(&Source::Target(id)))
-            };
-            match newest {
-                Some((_, id)) if !shallow || landed(id)? => Ok(Base::Acceptance(id)),
-                _ if shallow => Err(Error::Shallow(target.clone())),
-                _ => Err(Error::NoBase(target.clone())),
+            match (newest, missing) {
+                (_, Some(missing)) => Err(Error::Shallow {
+                    target: target.clone(),
+                    missing,
+                }),
+                (Some((_, id)), None) => Ok(Base::Acceptance(id)),
+                (None, None) => Err(Error::NoBase(target.clone())),
             }
         })
     }
@@ -355,10 +362,15 @@ pub enum Error {
     NoBase(TargetName),
     /// The clone lacks history that may hold a newer base on the target.
     #[error(
-        "this clone lacks the history to find the base on target `{0}`: compare with a revision \
-         or an acceptance instead"
+        "cannot find the base on target `{target}`, as this clone lacks object {missing}: compare \
+         with a revision or an acceptance instead"
     )]
-    Shallow(TargetName),
+    Shallow {
+        /// The target.
+        target: TargetName,
+        /// The first record found missing.
+        missing: ObjectId,
+    },
     /// A file doesn't hold a revision id.
     #[error("{} is not a revision id", path.display())]
     Malformed {

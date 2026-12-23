@@ -273,13 +273,21 @@ fn a_shallow_clone_never_guesses_a_base() {
     let synced = clone();
     synced.write("mine", "1\n");
     let workspace = open(synced.root());
-    assert_eq!(changed(&workspace, base(&workspace, "main")), ["mine"]);
+    let synced_base = base(&workspace, "main");
+    assert_eq!(changed(&workspace, synced_base), ["mine"]);
+
+    repo.ok(&["new", "--on", "feature", "On feature"]);
+    repo.write("landed", "1\n");
+    repo.ok(&["land"]);
+    synced.ok(&["pull"]);
+    let workspace = open(synced.root());
+    assert_eq!(base(&workspace, "main"), synced_base);
 
     repo.ok(&["land", "--from", "sibling", "--onto", "feature"]);
     let error = open(clone().root())
         .base_on(&"main".parse().expect("the name is valid"))
         .expect_err("only the older base is within reach");
-    assert!(matches!(error, Error::Shallow(_)), "{error}");
+    assert!(matches!(error, Error::Shallow { .. }), "{error}");
 }
 
 #[test]
