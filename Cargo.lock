@@ -2652,8 +2652,12 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clap",
  "origin-src",
+ "serde",
+ "serde_json",
  "sourceorigin-standard",
+ "tempfile",
 ]
 
 [[package]]

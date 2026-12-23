@@ -77,6 +77,26 @@ bench *ARGS:
 bench-git *ARGS:
     @cargo xtask bench-git {{ARGS}}
 
+# Leaves a draft GitHub release to review, such as `just release 0.2.0`; see
+# docs/releasing.md. `--dry-run` packages the crates and prints the rest.
+[positional-arguments]
+release *ARGS:
+    @cargo xtask release "$@"
+
+# Publishes the reviewed draft's crates, then the GitHub release.
+[positional-arguments]
+publish *ARGS:
+    @cargo xtask publish "$@"
+
+# Packages the crates and uses them from outside the workspace.
+[positional-arguments]
+package *ARGS:
+    @cargo xtask package "$@"
+
+# Builds the CLI's release archive for TARGET into target/dist.
+dist TARGET:
+    @cargo xtask dist {{TARGET}}
+
 # Clean only a linked worktree's local Cargo output when T3 Code settles it.
 settle-worktree:
     #!/usr/bin/env bash

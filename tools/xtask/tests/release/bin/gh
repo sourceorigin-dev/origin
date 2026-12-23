@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# GitHub, as files in $MOCK: one release's fields in release/ and its files in
+# assets/, a workflow run per commit, and a pull request that merges as it
+# opens.
+set -euo pipefail
+
+remote() { git --git-dir="$MOCK/origin.git" "$@"; }
+
+option() { # <name> <arguments>: the value after the argument <name>
+    local name=$1
+    shift
+    while [[ $1 != "$name" ]]; do shift; done
+    echo "$2"
+}
+
+attach() { # <arguments>: copy the files among them to the release
+    for file; do
+        if [[ $file == *.tar.gz || $file == */SHA256SUMS ]]; then
+            cp "$file" "$MOCK/assets/"
+        fi
+    done
+}
+
+case "$1 $2" in
+"api user") echo maintainer ;;
+"repo view") echo team/origin ;;
+"api --paginate")
+    [[ -d $MOCK/release ]] || exit 0
+    body=$(<"$MOCK/release/body")
+    body=${body//\\/\\\\}
+    body=${body//\"/\\\"}
+    body=${body//$'\r'/\\r}
+    body=${body//$'\n'/\\n}
+    printf '{"id":7,"draft":%s,"target_commitish":"%s","html_url":"https://example.com/7","body":"%s"}\n' \
+        "$(<"$MOCK/release/draft")" "$(<"$MOCK/release/commit")" "$body"
+    ;;
+"api --method")
+    echo "patch release" >>"$MOCK/log"
+    for argument; do
+        case $argument in
+        target_commitish=*) echo "${argument#*=}" >"$MOCK/release/commit" ;;
+        body=@*) cp "${argument#*@}" "$MOCK/release/body" ;;
+        draft=false)
+            echo false >"$MOCK/release/draft"
+            remote tag "$(<"$MOCK/release/tag")" "$(<"$MOCK/release/commit")"
+            ;;
+        esac
+    done
+    ;;
+"workflow run")
+    ref=$(option --ref "$@")
+    commit=$(remote rev-parse "$ref")
+    echo "${ref#release/v} $commit" >"$MOCK/run"
+    echo '[{"databaseId":1,"status":"completed","conclusion":"success"}]' >"$MOCK/runs-$commit"
+    ;;
+"run list") cat "$MOCK/runs-$(option --commit "$@")" 2>/dev/null || echo '[]' ;;
+"run watch") ;;
+"run download")
+    read -r version commit <"$MOCK/run"
+    dir=$(option --dir "$@")
+    mkdir -p "$dir"
+    cd "$dir"
+    for target in aarch64-apple-darwin x86_64-unknown-linux-musl; do
+        echo "$commit" >"origin-$version-$target.tar.gz"
+    done
+    sha256sum -- *.tar.gz >SHA256SUMS
+    ;;
+"release create")
+    mkdir "$MOCK/release"
+    echo "$3" >"$MOCK/release/tag"
+    echo true >"$MOCK/release/draft"
+    option --target "$@" >"$MOCK/release/commit"
+    cp "$(option --notes-file "$@")" "$MOCK/release/body"
+    attach "$@"
+    ;;
+"release upload") attach "$@" ;;
+"release download") cp "$MOCK"/assets/* "$(option --dir "$@")" ;;
+"attestation verify")
+    [[ $3 == */SHA256SUMS ]] || grep -qx "$(option --source-digest "$@")" "$3"
+    ;;
+"pr list") cat "$MOCK/pulls" 2>/dev/null || echo '[]' ;;
+"pr create")
+    commit=$(remote rev-parse "$(option --head "$@")")
+    remote update-ref refs/heads/main "$commit"
+    echo "[{\"state\":\"MERGED\",\"url\":\"https://example.com/1\",\"mergeCommit\":{\"oid\":\"$commit\"}}]" >"$MOCK/pulls"
+    ;;
+*)
+    echo "unexpected: gh $*" >&2
+    exit 1
+    ;;
+esac

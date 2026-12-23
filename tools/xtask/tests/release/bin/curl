@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Serves the index and the crates that the mock `cargo publish` wrote.
+set -euo pipefail
+url=${!#}
+while [[ $1 != --output ]]; do shift; done
+file=$MOCK/registry/$(basename "$url")
+if [[ -f $file ]]; then
+    cp "$file" "$2"
+    printf 200
+else
+    printf 404
+fi

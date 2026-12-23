@@ -9,8 +9,12 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+clap.workspace = true
 origin-src = { workspace = true, features = ["fixture"] }
+serde.workspace = true
+serde_json.workspace = true
 sourceorigin-standard.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

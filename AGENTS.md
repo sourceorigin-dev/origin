@@ -35,7 +35,8 @@ review bots read and write at the same time, written in Rust.
   uses only the public API: `Remote`, which is the SDK over HTTP or the
   service in-process, never origin-src's internals.
 - `tools/xtask`: development tasks, run with `cargo xtask`, such as timing
-  origin against git (`just bench-git`).
+  origin against git (`just bench-git`) and releasing (`src/release/`,
+  `docs/releasing.md`).
 
 ## API changes
 
