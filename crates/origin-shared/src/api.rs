@@ -60,12 +60,14 @@ impl RepoName {
     }
 
     /// Splits a repository URL into its server's base URL, with any path
-    /// prefix, and the repository's name. Doesn't check the base URL.
+    /// prefix, and the repository's name. The name is the last two segments, or
+    /// the last one if it's the only one or follows `//` after a prefix, as in
+    /// `https://host/proxy//repo`. Doesn't check the base URL.
     ///
     /// # Errors
     ///
-    /// Fails if the URL has no repository name or an invalid one, or an empty
-    /// segment before it.
+    /// Fails if the URL has no repository name or an invalid one, or if the
+    /// prefix ends with an empty segment.
     pub fn split_url(url: &str) -> Result<(&str, Self), InvalidRepoUrl> {
         let url = url.trim_end_matches('/');
         let (parent, repo) = url
@@ -148,7 +150,8 @@ pub enum InvalidRepoUrl {
     /// Nothing follows the server.
     #[error("missing repository name")]
     MissingName,
-    /// Two slashes in a row come before the repository.
+    /// The server's path prefix ends with an empty segment, as in
+    /// `https://host//team/repo`.
     #[error("empty path segment in server prefix")]
     EmptySegment,
     /// The repository's name is invalid.

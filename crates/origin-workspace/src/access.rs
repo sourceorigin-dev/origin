@@ -15,11 +15,11 @@ use crate::Error;
 /// The rights on the remote at a URL that `store` saved, in its `access`
 /// directory.
 ///
-/// Each user has a directory named by the hash of the remote's URL and their
-/// holder name, which holds [`SavedAccess::RIGHTS`]. `tokens/<hash>` holds the
-/// holder name of a token, by the hash of the server base, remote URL and
-/// token. `clone/rights` holds the rights of whoever cloned the repository, for
-/// the users who haven't synced yet.
+/// Each user has a directory, which holds [`SavedAccess::RIGHTS`], named after
+/// the remote and their holder name: who the remote says they are, and their
+/// token's scope if it has one. `tokens/` holds the holder name of each token.
+/// `clone/rights` holds the rights of whoever cloned the repository, for the
+/// users who haven't synced yet.
 #[derive(Debug)]
 pub struct SavedAccess<'a> {
     store: &'a Store,

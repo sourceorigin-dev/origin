@@ -38,8 +38,7 @@ pub struct UserConfig {
 pub struct Tokens(BTreeMap<String, String>);
 
 impl Tokens {
-    /// Loads the tokens of `config.toml`. Unlike [`UserConfig::load`], creates
-    /// no file.
+    /// Loads the tokens of `config.toml`, none if it's missing.
     ///
     /// # Errors
     ///

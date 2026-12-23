@@ -77,7 +77,7 @@ impl Layout {
     ///
     /// # Errors
     ///
-    /// Fails if the repository cannot be read or is gone.
+    /// Fails if that file cannot be read, or the directory it names is gone.
     pub fn store(&self) -> Result<PathBuf, Error> {
         match Self::read_path(&self.file(Self::REPOSITORY)) {
             Ok(store) if store.is_dir() => Ok(store),
@@ -130,8 +130,8 @@ impl Layout {
     }
 
     /// Returns what both the working copy's path rules and the saved rights of
-    /// the user with `tokens` let them read. Without a remote, that's
-    /// everything.
+    /// the user with `tokens` let them read. Only the rules apply if they never
+    /// synced. Without a remote, that's everything.
     ///
     /// # Errors
     ///

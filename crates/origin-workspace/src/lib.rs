@@ -46,7 +46,8 @@ use scan::{ScanError, Scanner, StatCache};
 /// A working copy, as of the revision it was on when opened.
 ///
 /// Calls fail with [`Error::Moving`] or [`Error::Moved`] once another command
-/// moves the working copy or records its edits. Open it again then.
+/// moves the working copy to another revision or records its edits. Open it
+/// again then.
 #[derive(Debug)]
 pub struct Workspace {
     layout: Layout,
@@ -57,8 +58,10 @@ pub struct Workspace {
 
 impl Workspace {
     /// Opens the working copy that contains `start`, including one that shares
-    /// another's repository. Paths that the remote withholds from the user with
-    /// `tokens`, as of the last sync, are left out of every result.
+    /// another's repository. [`Self::files`] and [`Self::changed_paths`] leave
+    /// out the paths that the checkout, or the rights of the user with `tokens`
+    /// as of their last sync, withhold. [`Self::status`] returns
+    /// [`PathStatus::Withheld`] for them.
     ///
     /// # Errors
     ///
@@ -136,7 +139,7 @@ impl Workspace {
 
     /// Returns the last acceptance of `target` that the working copy's stack of
     /// changes builds on, like Git's merge base with a branch. If the stack is on
-    /// another target, that's the last one its history landed.
+    /// another target, returns the last acceptance of `target` landed on that one.
     ///
     /// # Errors
     ///
@@ -216,8 +219,9 @@ impl Workspace {
             .is_none_or(|access| access.reads(path))
     }
 
-    /// Returns what `read` returns, unless a command moved the working copy
-    /// before or while it ran.
+    /// Returns what `read` returns. Fails with [`Error::Moving`] or
+    /// [`Error::Moved`] if a command moved the working copy before or while it
+    /// ran.
     fn settled<T>(&self, read: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         self.check_settled()?;
         let result = read();
@@ -255,14 +259,16 @@ pub enum PathStatus {
     Deleted,
     /// It is on disk but wasn't recorded, whether or not it is ignored.
     Untracked,
-    /// It is neither recorded nor on disk.
+    /// It wasn't recorded, and no file is there now. The path may be a
+    /// directory, or lead through a symlink.
     Absent,
     /// The user may not read the path, so origin doesn't track what is there.
     Withheld,
 }
 
 impl PathStatus {
-    /// Whether the recorded revision has the file.
+    /// Whether the recorded revision has the file. Always false for
+    /// [`Self::Withheld`].
     #[must_use]
     pub fn is_tracked(self) -> bool {
         matches!(
@@ -343,6 +349,7 @@ impl Error {
     }
 
     /// Returns what reading `path` gave, or `None` if there's no such file.
+    /// Fails with [`Error::Io`] on any other error.
     fn if_found<T>(path: &Path, read: io::Result<T>) -> Result<Option<T>, Self> {
         match read {
             Ok(content) => Ok(Some(content)),

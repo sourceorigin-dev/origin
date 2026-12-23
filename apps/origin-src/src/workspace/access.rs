@@ -40,8 +40,10 @@ impl Workspace {
         name
     }
 
-    /// Returns the file named `name` that the repository saved for the user of
-    /// `config`, if it has a remote and the user synced with it.
+    /// Returns the path of the file `name` in the directory the repository keeps
+    /// for the user of `config`, if it has a remote and the user synced with it.
+    /// The file may not exist. Fails if the remote or the user's holder name
+    /// cannot be read.
     pub(super) fn user_file(
         store: &Store,
         config: &UserConfig,

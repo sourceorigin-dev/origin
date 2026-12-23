@@ -43,7 +43,8 @@ fn working_copy() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
-/// Reading 100 unrecorded edits through the library, as other tools do.
+/// Listing the changed paths of a working copy with 100 unrecorded edits,
+/// through the `origin-workspace` library.
 #[divan::bench(sample_count = 20, sample_size = 1)]
 fn library_changed_paths(bencher: Bencher<'_, '_>) {
     let config = tempfile::tempdir().expect("a temporary directory is created");

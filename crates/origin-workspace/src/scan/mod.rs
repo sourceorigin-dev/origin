@@ -1,6 +1,5 @@
 //! Reads the files of a working copy: which ones Origin tracks, and what they
-//! hold. The CLI's snapshots and [`Workspace`](crate::Workspace) both go
-//! through it, so they agree on ignore rules and withheld paths.
+//! hold.
 
 mod cache;
 mod list;
@@ -157,9 +156,6 @@ impl<'a, P: Platform> Scanner<'a, P> {
 
     /// Returns the snapshot of the same files as [`Self::paths`], reading those
     /// `cache` can't vouch for. Writes nothing.
-    ///
-    /// It lists directories, examines files and builds trees, each in
-    /// parallel.
     ///
     /// # Errors
     ///
