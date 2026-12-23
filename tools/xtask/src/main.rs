@@ -64,8 +64,6 @@ enum Task {
     /// Publish the reviewed draft: its crates, then the GitHub release. Run
     /// it again to continue one that stopped.
     Publish {
-        /// The version, which must be the one in Cargo.toml, the default.
-        version: Option<Version>,
         /// Check the draft, and only print the steps that publish.
         #[arg(long)]
         dry_run: bool,
@@ -101,8 +99,8 @@ fn main() -> Result<ExitCode> {
             notes,
             dry_run,
         } => Release::new(workspace, version, dry_run)?.draft(notes.as_deref())?,
-        Task::Publish { version, dry_run } => {
-            let version = version.map_or_else(|| Crates::read(workspace)?.version(), Ok)?;
+        Task::Publish { dry_run } => {
+            let version = Crates::read(workspace)?.version()?;
             Release::new(workspace, Some(version), dry_run)?.publish()?;
         }
         Task::Package { args } => Crates::read(workspace)?.package(&args)?,

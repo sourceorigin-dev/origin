@@ -73,11 +73,11 @@ Open the link the command prints and edit the notes on GitHub. They hold:
   `just publish` refuses the draft while one is left.
 - the full changelog, one line per pull request.
 
-To start from a summary, write it to a Markdown file and pass it when you
-create the draft:
+To start from a summary, write it to a Markdown file outside the repository
+and pass it when you create the draft:
 
 ```console
-just release --notes notes.md
+just release --notes /tmp/notes.md
 ```
 
 It goes above the changelog. If a change is breaking, the file needs a

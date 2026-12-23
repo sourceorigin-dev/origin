@@ -202,24 +202,18 @@ impl<'a> Release<'a> {
         let draft = GitHubRelease::find(self.workspace, self.version)?
             .context("GitHub doesn't list the draft: run this again")?;
         println!(
-            "review and edit the draft, then run `just publish {}`: {}",
-            self.version, draft.html_url
+            "review and edit the draft, then run `just publish`: {}",
+            draft.html_url
         );
         Ok(())
     }
 
-    /// Publishes the crates of the reviewed draft, then the draft, and deletes
-    /// the release branch. A run that stopped can run again: it skips the
-    /// crates it finds published. Fails when the crates have another version,
-    /// GitHub has no release of it, or its tag is on another commit.
+    /// Publishes the crates of the reviewed draft, then the draft, and
+    /// deletes the release branch. A run that stopped can run again: it skips
+    /// the crates it finds published. Fails when GitHub has no release of the
+    /// version, or its tag is on another commit.
     pub fn publish(&self) -> Result<()> {
         let crates = Crates::read(self.workspace)?;
-        let current = crates.version()?;
-        ensure!(
-            current == self.version,
-            "{current} is checked out, not {}",
-            self.version
-        );
         let release = GitHubRelease::find(self.workspace, self.version)?
             .with_context(|| format!("no draft of {0}: run `just release {0}`", self.version))?;
         if release.draft {

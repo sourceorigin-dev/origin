@@ -142,20 +142,15 @@ impl<'a> Crates<'a> {
     /// signed in to. Fails with every problem.
     pub fn check(&self) -> Result<()> {
         let mut problems: Vec<_> = self.packages.iter().flat_map(Package::problems).collect();
-        let mut login = None;
+        let login = self
+            .workspace
+            .command("gh")
+            .args(["api", "user", "--jq", ".login"])
+            .read()?;
         for package in &self.packages {
             if self.index(package)?.is_empty() {
                 continue;
             }
-            let login = match &login {
-                Some(login) => login,
-                None => login.insert(
-                    self.workspace
-                        .command("gh")
-                        .args(["api", "user", "--jq", ".login"])
-                        .read()?,
-                ),
-            };
             let owners = self
                 .workspace
                 .command("cargo")
@@ -163,7 +158,7 @@ impl<'a> Crates<'a> {
                 .read()?;
             if !owners
                 .lines()
-                .any(|owner| owner.split_whitespace().next() == Some(login))
+                .any(|owner| owner.split_whitespace().next() == Some(&login))
             {
                 problems.push(format!(
                     "{} on crates.io isn't {login}'s: its owners are {}",

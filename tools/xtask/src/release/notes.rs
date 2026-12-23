@@ -81,7 +81,7 @@ impl Notes {
 
     /// `body`, a draft's notes as the maintainer left them, moved from the
     /// commits of `old` to these: the changelog is replaced unless it was
-    /// edited, and new breaking changes are listed on top.
+    /// edited, and new breaking changes go first in the section on upgrading.
     pub fn update(&self, old: &Self, body: &str) -> String {
         let added: Vec<_> = self
             .breaking
@@ -89,12 +89,14 @@ impl Notes {
             .filter(|subject| !old.breaking.contains(subject))
             .cloned()
             .collect();
-        let body = body.replace("\r\n", "\n");
-        format!(
-            "{}{}",
-            Self::upgrading(&added),
-            body.replace(&old.changelog(), &self.changelog())
-        )
+        let body = body
+            .replace("\r\n", "\n")
+            .replace(&old.changelog(), &self.changelog());
+        let section = Self::upgrading(&added);
+        if added.is_empty() || !body.contains(UPGRADING) {
+            return section + &body;
+        }
+        body.replacen(UPGRADING, section.trim_end(), 1)
     }
 
     /// Whether `body` holds the changelog of these commits.

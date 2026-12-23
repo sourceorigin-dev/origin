@@ -233,10 +233,12 @@ fn a_crate_without_the_homepage_or_with_a_taken_name_stops_the_release() {
 }
 
 #[test]
-fn a_new_version_goes_through_a_pull_request_and_lists_what_breaks() {
+fn a_new_version_goes_through_a_pull_request_and_keeps_what_breaks() {
     let fixture = Fixture::new();
     fixture.run("git", &["tag", "v0.1.0"]);
     fixture.commit("feat(cli)!: rename a flag (#12)");
+    let error = fixture.xtask_error(&["release", "0.1.1", "--dry-run"]);
+    assert!(error.contains("is a patch release"), "{error}");
     fixture.xtask(&["release"]);
     let manifest = fixture.read("work/Cargo.toml");
     assert_eq!(manifest.matches("\"0.2.0\"").count(), 2, "{manifest}");
@@ -250,13 +252,20 @@ fn a_new_version_goes_through_a_pull_request_and_lists_what_breaks() {
     );
     assert!(!body.contains("feat: start"), "{body}");
     assert!(fixture.xtask_error(&["publish"]).contains("TODO"));
-}
 
-#[test]
-fn a_patch_release_with_a_breaking_change_stops() {
-    let fixture = Fixture::new();
-    fixture.run("git", &["tag", "v0.1.0"]);
-    fixture.commit("feat(cli)!: rename a flag (#12)");
-    let error = fixture.xtask_error(&["release", "0.1.1", "--dry-run"]);
-    assert!(error.contains("rename a flag"), "{error}");
+    fixture.write(
+        "release/body",
+        &body.replace("TODO: how to upgrade", "Use `--new`."),
+    );
+    fixture.commit("fix(cli)!: drop an alias (#13)");
+    fixture.xtask(&["release"]);
+    let body = fixture.release("body");
+    assert!(
+        body.starts_with(
+            "## Breaking changes and upgrading\n\n\
+             - fix(cli)!: drop an alias (#13). TODO: how to upgrade\n\n\
+             - feat(cli)!: rename a flag (#12). Use `--new`.\n"
+        ),
+        "{body}"
+    );
 }
