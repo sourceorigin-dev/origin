@@ -251,6 +251,23 @@ fn bases_follow_the_stack_across_targets_and_workspaces() {
 }
 
 #[test]
+fn a_shallow_clone_finds_the_base_it_holds() {
+    let repo = Repo::new();
+    repo.write("shared", "1\n");
+    repo.ok(&["land"]);
+    repo.ok(&["target", "new", "feature", "--from", "main"]);
+    repo.write("later", "1\n");
+    repo.ok(&["land"]);
+    repo.ok(&["land", "--from", "main", "--onto", "feature"]);
+
+    let url = repo.root().to_str().expect("the path is UTF-8");
+    let clone = Repo::clone(&User::new("bob"), url, &["--target", "feature"]);
+    clone.write("mine", "1\n");
+    let workspace = open(clone.root());
+    assert_eq!(changed(&workspace, base(&workspace, "main")), ["mine"]);
+}
+
+#[test]
 fn withheld_paths_are_left_out() {
     let server = Server::start();
     server.add_policy(

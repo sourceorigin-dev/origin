@@ -148,7 +148,8 @@ impl Workspace {
     /// # Errors
     ///
     /// Fails with [`Error::NoBase`] if the stack builds on none, or if a record
-    /// on the way cannot be read.
+    /// on the way cannot be read. A shallow clone fails only if the history it
+    /// holds has no such acceptance.
     pub fn base_on(&self, target: &TargetName) -> Result<Base, Error> {
         self.settled(|| {
             let mut base = Base::Revision(self.revision);
@@ -159,14 +160,21 @@ impl Workspace {
                 }
             };
             let wanted = target.id();
-            let mut newest = None;
+            let (mut newest, mut missing) = (None, None);
             let mut seen = HashSet::new();
             let mut next = vec![start];
             while let Some(id) = next.pop() {
                 if !seen.insert(id) {
                     continue;
                 }
-                let record = self.store.get(id)?;
+                let record = match self.store.get(id) {
+                    Ok(record) => record,
+                    Err(error @ StoreError::NotFound(_)) => {
+                        missing.get_or_insert(error);
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 let body = record.body();
                 if body.target == wanted {
                     newest = newest.max(Some((body.seq, id)));
@@ -178,9 +186,11 @@ impl Workspace {
                     Source::Revision(_) => None,
                 }));
             }
-            newest
-                .map(|(_, id)| Base::Acceptance(id))
-                .ok_or_else(|| Error::NoBase(target.clone()))
+            match (newest, missing) {
+                (Some((_, id)), _) => Ok(Base::Acceptance(id)),
+                (None, Some(error)) => Err(error.into()),
+                (None, None) => Err(Error::NoBase(target.clone())),
+            }
         })
     }
 
@@ -196,6 +206,9 @@ impl Workspace {
         self.settled(|| {
             if !self.reads(path) {
                 return Ok(PathStatus::Withheld);
+            }
+            if path.is_root() {
+                return Ok(PathStatus::Directory);
             }
             let recorded = Snapshots::new(&self.store)
                 .entry_at(self.snapshot, path)?

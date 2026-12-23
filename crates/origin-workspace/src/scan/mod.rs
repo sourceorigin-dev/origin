@@ -126,17 +126,20 @@ impl<'a, P: Platform> Scanner<'a, P> {
     pub fn lists(&self, path: &RepoPath) -> Result<bool, ScanError> {
         let mut dir = self.root.to_path_buf();
         for component in path.components() {
-            let names = fs::read_dir(&dir)
-                .and_then(|entries| {
+            let listed = fs::read_dir(&dir)
+                .and_then(|mut entries| {
                     entries
-                        .map(|entry| Ok(entry?.file_name()))
-                        .collect::<io::Result<Vec<_>>>()
+                        .find_map(|entry| match entry {
+                            Ok(entry) => (entry.file_name() == component).then_some(Ok(())),
+                            Err(error) => Some(Err(error)),
+                        })
+                        .transpose()
                 })
                 .map_err(|source| ScanError::Io {
                     path: dir.clone(),
                     source,
                 })?;
-            if !names.iter().any(|name| name == component) {
+            if listed.is_none() {
                 return Ok(false);
             }
             dir.push(component);
