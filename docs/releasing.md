@@ -94,9 +94,11 @@ updated. If you edited the changelog itself, add the new lines yourself.
 > [!WARNING]
 > A version published to crates.io can't be replaced or deleted.
 
-1. Check the draft without publishing anything:
+1. Check the draft without publishing anything. `just publish` takes the version
+   from the checkout, so update `main` first:
 
    ```console
+   git switch main && git pull
    just publish --dry-run
    ```
 
@@ -140,8 +142,8 @@ gh attestation verify origin-<version>-<target>.tar.gz --repo sourceorigin-dev/o
 - **The draft changed while it was being published.** Someone edited, moved
   or deleted it. Look at it on GitHub, then run `just publish` again. If that
   refuses because crates are published from the earlier commit, save the notes
-  you wrote to a file and delete the draft. Then check out the earlier commit,
-  and draft it again with `just release --notes <file>`.
+  you wrote above the changelog to a file and delete the draft. Then check out
+  the earlier commit, and draft it again with `just release --notes <file>`.
 - **The release checks failed for a passing reason.** Run `just release`
   again, which starts them again.
 - **A published version is broken.** Yank each crate with
