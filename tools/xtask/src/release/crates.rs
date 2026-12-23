@@ -51,6 +51,17 @@ struct IndexEntry {
     yanked: bool,
 }
 
+/// Who can publish a crate, as the crates.io API gives it.
+#[derive(Deserialize)]
+struct Owners {
+    users: Vec<Owner>,
+}
+
+#[derive(Deserialize)]
+struct Owner {
+    login: String,
+}
+
 /// The `.cargo_vcs_info.json` Cargo packages with a crate.
 #[derive(Deserialize)]
 struct VcsInfo {
@@ -149,22 +160,16 @@ impl<'a> Crates<'a> {
             .args(["api", "user", "--jq", ".login"])
             .read()?;
         for package in &self.packages {
-            if self.index(package)?.is_empty() {
-                continue;
-            }
-            let owners = self
-                .workspace
-                .command("cargo")
-                .args(["owner", "--list", &package.name])
-                .read()?;
-            if !owners
-                .lines()
-                .any(|owner| owner.split_whitespace().next() == Some(&login))
+            let owners = self.owners(package)?;
+            if !owners.is_empty()
+                && !owners
+                    .iter()
+                    .any(|owner| owner.eq_ignore_ascii_case(&login))
             {
                 problems.push(format!(
                     "{} on crates.io isn't {login}'s: its owners are {}",
                     package.name,
-                    owners.replace('\n', ", ")
+                    owners.join(", ")
                 ));
             }
         }
@@ -205,6 +210,18 @@ impl<'a> Crates<'a> {
         Ok(unpublished)
     }
 
+    /// The logins of the owners of `package`'s name on crates.io, none when it is
+    /// free. A name that differs only by `-` and `_` is the same.
+    fn owners(&self, package: &Package) -> Result<Vec<String>> {
+        let url = format!("https://crates.io/api/v1/crates/{}/owners", package.name);
+        let Some(json) = self.text(&url)? else {
+            return Ok(Vec::new());
+        };
+        let Owners { users } = serde_json::from_str(&json)
+            .with_context(|| format!("parse the owners of {}", package.name))?;
+        Ok(users.into_iter().map(|owner| owner.login).collect())
+    }
+
     /// The versions of `package` on crates.io, none when nobody has the name.
     fn index(&self, package: &Package) -> Result<Vec<IndexEntry>> {
         let name = package.name.to_ascii_lowercase();
@@ -213,12 +230,10 @@ impl<'a> Crates<'a> {
             3 => format!("3/{}/{name}", &name[..1]),
             _ => format!("{}/{}/{name}", &name[..2], &name[2..4]),
         };
-        let scratch = tempfile::tempdir()?;
-        let file = scratch.path().join("index");
-        if !self.download(&format!("https://index.crates.io/{path}"), &file)? {
+        let Some(index) = self.text(&format!("https://index.crates.io/{path}"))? else {
             return Ok(Vec::new());
-        }
-        fs::read_to_string(&file)?
+        };
+        index
             .lines()
             .map(|line| {
                 serde_json::from_str(line)
@@ -259,12 +274,23 @@ impl<'a> Crates<'a> {
         Ok(git.sha1)
     }
 
+    /// The text at `url`, or `None` when there is nothing.
+    fn text(&self, url: &str) -> Result<Option<String>> {
+        let file = tempfile::NamedTempFile::new()?;
+        Ok(if self.download(url, file.path())? {
+            Some(fs::read_to_string(file.path())?)
+        } else {
+            None
+        })
+    }
+
     /// Downloads `url` to `file`. Returns whether it exists.
     fn download(&self, url: &str, file: &Path) -> Result<bool> {
         let status = self
             .workspace
             .command("curl")
             .args(["--silent", "--show-error", "--location", "--retry", "3"])
+            .args(["--user-agent", "cargo-xtask"])
             .args(["--write-out", "%{http_code}", "--output"])
             .arg(file)
             .arg(url)

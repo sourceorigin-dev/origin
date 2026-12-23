@@ -3,7 +3,6 @@
 # $MOCK/on-publish. Runs everything else with the real Cargo.
 set -euo pipefail
 case $1 in
-owner) echo "$(cat "$MOCK/owner") (Someone)" ;;
 publish)
     shift 2
     while (($#)); do

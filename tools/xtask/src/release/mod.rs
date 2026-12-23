@@ -249,6 +249,7 @@ impl<'a> Release<'a> {
     /// the version is released, when the draft is of a commit this one lacks, or
     /// when `summary` is given for an existing draft.
     fn plan(&self, crates: &Crates, summary: Option<&str>) -> Result<Plan> {
+        self.check_tag(&self.commit)?;
         crates.check()?;
         crates.unpublished(self.version, &self.commit)?;
         let notes = self.notes(&self.commit)?;
@@ -333,12 +334,7 @@ impl<'a> Release<'a> {
             self.version
         );
         Notes::check_complete(&draft.body)?;
-        let tagged = self.remote(&format!("refs/tags/{}", self.version.tag()))?;
-        ensure!(
-            tagged.as_ref().is_none_or(|tagged| tagged == commit),
-            "{} is on {tagged:?} already",
-            self.version.tag()
-        );
+        self.check_tag(commit)?;
         crates.check()?;
         let unpublished = crates.unpublished(self.version, commit)?;
         let scratch = tempfile::tempdir()?;
@@ -368,6 +364,18 @@ impl<'a> Release<'a> {
                 .args(["api", "--method", "PATCH", "--silent", &draft.endpoint()])
                 .args(["--field", "draft=false"]),
         )?)
+    }
+
+    /// Fails when `origin` has the version's tag on another commit than `commit`.
+    fn check_tag(&self, commit: &str) -> Result<()> {
+        let tag = self.version.tag();
+        if let Some(tagged) = self.remote(&format!("refs/tags/{tag}"))? {
+            ensure!(
+                tagged == commit,
+                "{tag} is already on {tagged}, not {commit}"
+            );
+        }
+        Ok(())
     }
 
     /// Fails when `draft` was published, deleted or moved to another commit

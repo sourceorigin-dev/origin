@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Serves the index and the crates that the mock `cargo publish` wrote.
+# Serves the index and the crates that the mock `cargo publish` wrote, all owned
+# by the account $MOCK/owner names.
 set -euo pipefail
 url=${!#}
 while [[ $1 != --output ]]; do shift; done
-file=$MOCK/registry/$(basename "$url")
-if [[ -f $file ]]; then
+file=$MOCK/registry/$(basename "${url%/owners}")
+if [[ -f $file && $url == */owners ]]; then
+    printf '{"users":[{"login":"%s"}]}' "$(<"$MOCK/owner")" >"$2"
+    printf 200
+elif [[ -f $file ]]; then
     cp "$file" "$2"
     printf 200
 else
