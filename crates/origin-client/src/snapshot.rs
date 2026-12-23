@@ -151,23 +151,18 @@ pub struct Export {
 }
 
 impl Export {
-    /// Creates the export of the acceptance `id` of `target` from what any
-    /// transport fetched: `record`, which holds the acceptance, `contents`, its
-    /// whole snapshot, and the caller's `rights`. [`Repo::export`](crate::Repo::export)
-    /// does it over HTTP.
+    /// Returns the acceptance `id` of `target` from `record`, the pack fetched
+    /// for it. Pass it to [`Export::new`] with its snapshot.
     ///
     /// # Errors
     ///
-    /// Fails if `record` doesn't hold the acceptance, it is malformed or of
-    /// another target, or `contents` lacks a file or directory or has one the
-    /// caller may not read. Whoever sees a repository reads all of `policy`.
-    pub fn new(
+    /// Fails if `record` doesn't hold `id`, or it isn't an acceptance or is
+    /// another target's.
+    pub fn acceptance(
         target: &TargetName,
         id: AcceptanceId,
         record: &Pack,
-        contents: Pack,
-        rights: &Rights,
-    ) -> Result<Self, Error> {
+    ) -> Result<Acceptance, Error> {
         let acceptance: Acceptance = record
             .objects
             .iter()
@@ -181,6 +176,24 @@ impl Export {
                 target: target.clone(),
             });
         }
+        Ok(acceptance)
+    }
+
+    /// Creates the export of `acceptance`, the acceptance `id` of `target`, from
+    /// what any transport fetched: `contents`, its whole snapshot, and the
+    /// caller's `rights`. [`Repo::export`](crate::Repo::export) does it over HTTP.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `contents` lacks a file or directory, or has one the caller may
+    /// not read. Whoever sees a repository reads all of `policy`.
+    pub fn new(
+        target: &TargetName,
+        id: AcceptanceId,
+        acceptance: Acceptance,
+        contents: Pack,
+        rights: &Rights,
+    ) -> Result<Self, Error> {
         let snapshot = Snapshot::new(acceptance.body().state, contents);
         let withheld = snapshot.entries()?.into_iter().find(|(path, entry)| {
             let reads = *target == TargetName::POLICY || rights.paths.reads_entry(path, entry);

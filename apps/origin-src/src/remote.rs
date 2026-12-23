@@ -161,9 +161,10 @@ impl Remote {
         };
         let ids = vec![id.into()];
         let record = self.records(&FetchRecords { ids })?.pack;
+        let acceptance = Export::acceptance(target, id, &record)?;
         let contents = self.whole_snapshot(RecordId::Acceptance(id))?;
         let rights = self.whoami()?;
-        Ok(Export::new(target, id, &record, contents, &rights)?)
+        Ok(Export::new(target, id, acceptance, contents, &rights)?)
     }
 
     /// Pins HTTP requests to `id` or checks the open local store against it.

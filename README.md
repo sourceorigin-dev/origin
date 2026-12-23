@@ -287,7 +287,9 @@ The directory holds the snapshot's files, with no `.origin`, history or
 local repository. It appears once every file is written, and its parent
 must exist. If the token may not read every file, or anything else fails,
 nothing appears there. A killed export can leave a `.origin-export-*`
-directory beside it, which is safe to delete.
+directory beside it, which is safe to delete. Like every `origin` command, it
+keeps your configuration in `~/.config/origin`: set `ORIGIN_CONFIG_DIR` to a
+writable directory where a build has no home.
 
 In Rust, `origin-client` does the same without the `origin` binary:
 

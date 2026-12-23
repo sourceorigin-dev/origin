@@ -1250,7 +1250,7 @@ async fn land_on_strict(server: &Server, seed: u8, files: &[(&str, &str)]) -> Ma
 async fn exports_only_the_acceptance_selected_and_only_whole() {
     let server = Server::start().await;
     let old = [("README.md", "old"), ("src/lib.rs", "fn lib() {}")];
-    land_on_strict(&server, 1, &old).await;
+    let landed = land_on_strict(&server, 1, &old).await;
     let token = server
         .strict
         .issue_token(&TokenRequest {
@@ -1306,6 +1306,12 @@ async fn exports_only_the_acceptance_selected_and_only_whole() {
 
     let error = reader.export(&TargetName::POLICY, Some(tip.id)).await;
     assert!(matches!(error, Err(Error::OtherTarget { .. })), "{error:?}");
+    let revision = landed.id.to_string().parse().expect("the ID parses");
+    let error = reader.export(&main, Some(revision)).await;
+    assert!(
+        matches!(error, Err(Error::NotAnAcceptance { .. })),
+        "{error:?}"
+    );
     let error = named.pinned(tip.id).export(&main, None).await;
     let error = error.expect_err("another repository is refused");
     assert_eq!(code(error), ErrorCode::Conflict);

@@ -325,8 +325,9 @@ impl Repo {
         };
         let ids = vec![id.into()];
         let record = self.fetch_records(&FetchRecords { ids }).await?.pack;
+        let acceptance = Export::acceptance(target, id, &record)?;
         let contents = self.whole_snapshot(RecordId::Acceptance(id)).await?;
-        Export::new(target, id, &record, contents, &self.whoami().await?)
+        Export::new(target, id, acceptance, contents, &self.whoami().await?)
     }
 
     /// The repository's name.
