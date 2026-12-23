@@ -32,6 +32,7 @@ pub fn wait_for<T>(mut look: impl FnMut() -> Result<Option<T>>) -> Result<T> {
 pub struct GitHubRelease {
     id: u64,
     pub draft: bool,
+    prerelease: bool,
     /// The commit a draft's tag will point to.
     #[serde(rename = "target_commitish")]
     pub commit: String,
@@ -44,6 +45,7 @@ pub struct GitHubRelease {
 #[derive(Deserialize, Eq, PartialEq)]
 struct Asset {
     id: u64,
+    name: String,
 }
 
 impl GitHubRelease {

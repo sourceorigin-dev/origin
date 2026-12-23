@@ -31,8 +31,8 @@ case "$1 $2" in
     body=${body//\"/\\\"}
     body=${body//$'\r'/\\r}
     body=${body//$'\n'/\\n}
-    assets=$(cd "$MOCK/assets" && cksum -- * | sed 's/ .*/}/; s/^/{"id":/' | paste -sd,)
-    printf '{"id":7,"draft":%s,"target_commitish":"%s","html_url":"https://example.com/7","body":"%s","assets":[%s]}\n' \
+    assets=$(cd "$MOCK/assets" && cksum -- * | sed 's/ .* /,"name":"/; s/^/{"id":/; s/$/"}/' | paste -sd,)
+    printf '{"id":7,"draft":%s,"prerelease":false,"target_commitish":"%s","html_url":"https://example.com/7","body":"%s","assets":[%s]}\n' \
         "$(<"$MOCK/release/draft")" "$(<"$MOCK/release/commit")" "$body" "$assets"
     ;;
 "api --method")
