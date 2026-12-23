@@ -169,7 +169,7 @@ pub struct RepoSummary {
 
 /// The response header set when a fetch stopped short of what it asked for,
 /// to stay within [`Pack::LIMIT`](crate::pack::Pack::LIMIT). See
-/// [`Part`](crate::pack::Part).
+/// [`Part`].
 pub const MORE: &str = "origin-more";
 
 /// A request for records by id: revisions, statements and acceptances. Each
