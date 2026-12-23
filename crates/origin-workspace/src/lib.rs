@@ -28,11 +28,11 @@ use std::path::{Path, PathBuf};
 use origin_core::store::Store;
 use origin_core::tree::Snapshots;
 use origin_platform::Native;
-use origin_shared::{AcceptanceId, EntryKind, ObjectId, ParseIdError, Source, TreeEntry, TreeId};
+use origin_shared::{EntryKind, ParseIdError, Source, TreeEntry, TreeId};
 
 pub use origin_core::config::{ConfigError, Tokens};
 pub use origin_core::store::StoreError;
-pub use origin_shared::{Base, RepoPath, RevisionId, TargetName};
+pub use origin_shared::{AcceptanceId, Base, RepoPath, RevisionId, TargetName};
 
 pub use scan::ScanError;
 
@@ -163,8 +163,8 @@ impl Workspace {
             let mut missing = None;
             let mut read = |id: AcceptanceId| match self.store.get(id) {
                 Ok(record) => Ok(Some(record)),
-                Err(StoreError::NotFound(object)) => {
-                    missing.get_or_insert(object);
+                Err(StoreError::NotFound(_)) => {
+                    missing.get_or_insert(id);
                     Ok(None)
                 }
                 Err(error) => Err(error),
@@ -360,16 +360,16 @@ pub enum Error {
     /// The working copy builds on no acceptance of the target.
     #[error("the working copy builds on no acceptance of target `{0}`")]
     NoBase(TargetName),
-    /// The clone lacks history that may hold a newer base on the target.
+    /// The clone lacks history needed to find the base on the target.
     #[error(
-        "cannot find the base on target `{target}`, as this clone lacks object {missing}: compare \
+        "cannot find the base on target `{target}`, as this clone lacks acceptance {missing}: compare \
          with a revision or an acceptance instead"
     )]
     Shallow {
         /// The target.
         target: TargetName,
-        /// The first record found missing.
-        missing: ObjectId,
+        /// The first acceptance found missing.
+        missing: AcceptanceId,
     },
     /// A file doesn't hold a revision id.
     #[error("{} is not a revision id", path.display())]
