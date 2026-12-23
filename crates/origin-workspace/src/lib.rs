@@ -225,7 +225,7 @@ impl Workspace {
             let recorded = Snapshots::new(&self.store)
                 .entry_at(self.snapshot, path)?
                 .and_then(TreeEntry::file);
-            let found = self.scanner().spelled(path)?;
+            let found = self.scanner().locate(path)?;
             Ok(match (recorded, found) {
                 (None, None) => PathStatus::Absent,
                 (None, Some((_, metadata))) if metadata.is_dir() => PathStatus::Directory,
@@ -287,12 +287,12 @@ impl Workspace {
 /// The state of a file, compared with the recorded revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathStatus {
-    /// It is a file as recorded, and the repository holds its content. Only this
-    /// one is safe to overwrite.
+    /// It is a file as recorded, and the repository holds its content. It is
+    /// safe to delete or overwrite.
     Recoverable,
     /// It is a symlink as recorded, and the repository holds its target path. It
     /// is safe to delete or replace, but writing through it changes the file it
-    /// points to, which has its own status.
+    /// points to, which may not be recoverable.
     RecoverableLink,
     /// It is as recorded, but the repository lacks its content.
     Unstored,
@@ -304,8 +304,8 @@ pub enum PathStatus {
     Deleted,
     /// It is on disk but wasn't recorded, whether or not it is ignored.
     Untracked,
-    /// It is a directory, which origin doesn't track itself. It may hold files
-    /// of any status.
+    /// It is a directory, and no file was recorded there. It may hold files of
+    /// any status.
     Directory,
     /// It wasn't recorded, and nothing is there now. The path may lead through a
     /// symlink.

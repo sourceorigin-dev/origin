@@ -391,7 +391,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
             .filter(|path| !access.everywhere_under(path, Level::Read))
             .collect();
         for path in spellings {
-            match self.scanner().spelled(&path)? {
+            match self.scanner().locate(&path)? {
                 Some((_, metadata)) if metadata.is_dir() => pending.push(path),
                 Some((file, _)) if !access.reads(&path) => return Ok(Some(file)),
                 _ => {}

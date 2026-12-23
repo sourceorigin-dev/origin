@@ -122,8 +122,9 @@ impl ConfigFile {
             .ok_or(ConfigError::NoDir)
     }
 
-    /// Reads `config.toml` in `dir`, empty if missing, and `$ORIGIN_TOKEN`. Fails
-    /// if the file cannot be read or is invalid.
+    /// Reads `config.toml` in `dir`, empty if missing, with `$ORIGIN_TOKEN` as
+    /// the token for every server if set. Fails if the file cannot be read or is
+    /// invalid.
     fn read(dir: &Path) -> Result<Self, ConfigError> {
         let path = dir.join(Self::NAME);
         let mut file: Self = match fs::read_to_string(&path) {

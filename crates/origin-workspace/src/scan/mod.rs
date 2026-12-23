@@ -101,7 +101,7 @@ impl<'a, P: Platform> Scanner<'a, P> {
     /// # Errors
     ///
     /// Fails if a component cannot be inspected.
-    pub fn spelled(&self, path: &RepoPath) -> Result<Option<(PathBuf, fs::Metadata)>, ScanError> {
+    pub fn locate(&self, path: &RepoPath) -> Result<Option<(PathBuf, fs::Metadata)>, ScanError> {
         let mut file = self.root.to_path_buf();
         let mut found: Option<fs::Metadata> = None;
         for component in path.components() {
