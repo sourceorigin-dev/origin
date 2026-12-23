@@ -28,7 +28,7 @@ pub fn wait_for<T>(mut look: impl FnMut() -> Result<Option<T>>) -> Result<T> {
 }
 
 /// A GitHub release, a draft until it is published.
-#[derive(Deserialize)]
+#[derive(Deserialize, Eq, PartialEq)]
 pub struct GitHubRelease {
     id: u64,
     pub draft: bool,
@@ -37,6 +37,13 @@ pub struct GitHubRelease {
     pub commit: String,
     pub body: String,
     pub html_url: String,
+    assets: Vec<Asset>,
+}
+
+/// A file of a release. Uploading it again gives it another ID.
+#[derive(Deserialize, Eq, PartialEq)]
+struct Asset {
+    id: u64,
 }
 
 impl GitHubRelease {

@@ -155,8 +155,8 @@ impl<'a> Release<'a> {
     /// Leaves a draft GitHub release of the version to review. `summary`, a
     /// Markdown file, starts a new draft's notes. An existing draft moves to
     /// this commit and keeps its edits, with its changelog updated. Fails when
-    /// the version is released, or when `summary` is given for an existing
-    /// draft.
+    /// the version is released, when `summary` is given for an existing draft,
+    /// or when the crates have another version and `origin/main` is ahead.
     pub fn draft(mut self, summary: Option<&Path>) -> Result<()> {
         let summary = summary
             .map(|path| {
@@ -165,6 +165,10 @@ impl<'a> Release<'a> {
             .transpose()?;
         let mut crates = Crates::read(self.workspace)?;
         if crates.version()? != self.version {
+            ensure!(
+                self.commit == self.git(&["rev-parse", "origin/main"])?,
+                "a new version goes on top of origin/main: run `git pull` on main first"
+            );
             self.plan(&crates, summary.as_deref())?;
             self.set_version()?;
             crates = Crates::read(self.workspace)?;
@@ -341,7 +345,7 @@ impl<'a> Release<'a> {
         GitHubRelease::check_files(self.workspace, self.version, commit, scratch.path())?;
 
         if !unpublished.is_empty() {
-            self.check_unmoved(draft)?;
+            self.check_unchanged(draft)?;
             self.steps.step(
                 checkout
                     .workspace()
@@ -357,7 +361,7 @@ impl<'a> Release<'a> {
                 "crates.io doesn't list every crate yet: run this again in a minute"
             );
         }
-        self.check_unmoved(draft)?;
+        self.check_unchanged(draft)?;
         Ok(self.steps.step(
             self.workspace
                 .command("gh")
@@ -378,12 +382,10 @@ impl<'a> Release<'a> {
         Ok(())
     }
 
-    /// Fails when `draft` was published, deleted or moved to another commit
-    /// since it was read.
-    fn check_unmoved(&self, draft: &GitHubRelease) -> Result<()> {
+    /// Fails when anything in `draft` changed on GitHub since it was read.
+    fn check_unchanged(&self, draft: &GitHubRelease) -> Result<()> {
         ensure!(
-            GitHubRelease::find(self.workspace, self.version)?
-                .is_some_and(|now| now.draft && now.commit == draft.commit),
+            GitHubRelease::find(self.workspace, self.version)?.as_ref() == Some(draft),
             "the draft changed while it was being published: review it at {}, then run this again",
             draft.html_url
         );

@@ -190,10 +190,10 @@ fn publishing_resumes_from_the_commit_of_the_draft() {
 }
 
 #[test]
-fn a_draft_that_moves_while_its_crates_are_published_stays_private() {
+fn a_draft_that_changes_while_its_crates_are_published_stays_private() {
     let fixture = Fixture::new();
     fixture.xtask(&["release"]);
-    fixture.write("on-publish", "echo another >$MOCK/release/commit");
+    fixture.write("on-publish", "echo built again >>$MOCK/assets/SHA256SUMS");
     let error = fixture.xtask_error(&["publish"]);
     assert!(error.contains("the draft changed"), "{error}");
     assert_eq!(fixture.release("draft"), "true\n");

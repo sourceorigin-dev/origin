@@ -110,8 +110,8 @@ The command works on the commit of the draft, in a temporary checkout, even
 when `main` has moved on. It first checks that the commit is on `main` and has
 the version of the draft, and that `release.yml` built the draft's files from
 it. It then publishes the crates in dependency order. Last, it checks that
-the draft still is of that commit and publishes it, from which GitHub creates the tag `v<version>`, and
-deletes the branch `release/v<version>`.
+nobody changed the draft meanwhile and publishes it, from which GitHub creates
+the tag `v<version>`, and deletes the branch `release/v<version>`.
 
 ## Check that it works
 
@@ -137,7 +137,7 @@ gh attestation verify origin-<version>-<target>.tar.gz --repo sourceorigin-dev/o
 - **`main` moved since the draft.** `just publish` still publishes the draft's
   commit. To release the newer commit, run `just release` again, unless a crate
   is already published: then finish that release with `just publish` first.
-- **The draft changed while it was being published.** Someone moved, published
+- **The draft changed while it was being published.** Someone edited, moved
   or deleted it. Look at it on GitHub, then run `just publish` again. If that
   refuses because crates are published from the earlier commit, save the notes
   you wrote to a file and delete the draft. Then check out the earlier commit,
