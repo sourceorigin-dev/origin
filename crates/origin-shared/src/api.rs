@@ -9,6 +9,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::access::Capability;
 use crate::landing::{Landing, Proposal};
+use crate::pack::Part;
 use crate::policy::{KindPattern, Requirement};
 use crate::text::Period;
 use crate::{
@@ -211,6 +212,27 @@ pub struct FetchSnapshot {
     pub skip: u64,
 }
 
+impl FetchSnapshot {
+    /// Requests the whole snapshot of `record`.
+    #[must_use]
+    pub fn whole(record: RecordId) -> Self {
+        Self {
+            of: record,
+            have: Vec::new(),
+            paths: Vec::new(),
+            skip: 0,
+        }
+    }
+
+    /// Moves the request past `part`, its response. Returns whether to send it
+    /// again for the rest.
+    #[must_use]
+    pub fn advance(&mut self, part: &Part) -> bool {
+        self.skip += part.pack.objects.len() as u64;
+        part.more && !part.pack.objects.is_empty()
+    }
+}
+
 fn is_zero(value: &u64) -> bool {
     *value == 0
 }
@@ -365,6 +387,15 @@ pub struct TargetInfo {
     pub authority: Option<PrincipalName>,
     /// The statements that landing on the target requires.
     pub requirements: Vec<Requirement>,
+}
+
+impl TargetInfo {
+    /// Returns the latest acceptance of `name`, if `targets` lists it.
+    #[must_use]
+    pub fn tip(targets: &[Self], name: &TargetName) -> Option<AcceptanceId> {
+        let target = targets.iter().find(|target| target.name == *name)?;
+        Some(target.head.acceptance)
+    }
 }
 
 /// A request for the acceptances of a target.

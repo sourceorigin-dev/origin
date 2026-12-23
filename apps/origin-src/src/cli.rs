@@ -14,12 +14,13 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use origin_shared::access::Capability;
 use origin_shared::policy::KindPattern;
 use origin_shared::{
-    ChangeId, Digest, Inputs, Kind, Period, Principal, RepoPath, TargetName, Verdict,
+    AcceptanceId, ChangeId, Digest, Inputs, Kind, Period, Principal, RepoPath, TargetName, Verdict,
 };
 
 use crate::config::UserConfig;
 use crate::oplog::Actor;
 use crate::plugin::Plugin;
+use crate::remote::{Remote, RemoteUrl};
 use crate::server::ServerConfig;
 use crate::workspace::{Annotated, Payload, Workspace, WorkspaceError};
 
@@ -54,6 +55,11 @@ enum Command {
         #[arg(short, long, default_value = "main")]
         target: TargetName,
     },
+    /// Write the files of an acceptance of a remote's target to a directory,
+    /// such as for a build, and print the acceptance's id. Makes no repository
+    /// or working copy. Fails, writing nothing, if your token may not read
+    /// every file.
+    Export(ExportArgs),
     /// Serve repositories over HTTP, acting as their authority.
     Serve {
         /// The server configuration file.
@@ -72,6 +78,38 @@ enum Command {
     /// as `origin-ci` for `origin ci`.
     #[command(external_subcommand)]
     Plugin(Vec<OsString>),
+}
+
+#[derive(Debug, Args)]
+struct ExportArgs {
+    /// The repository, as `origin clone` takes it.
+    url: String,
+    /// The directory to create. It must not exist, but its parent must.
+    path: PathBuf,
+    /// The target to export.
+    #[arg(short, long, default_value = "main")]
+    target: TargetName,
+    /// The full id of the acceptance to export, as an earlier export printed
+    /// it. Defaults to the target's tip.
+    #[arg(short, long)]
+    acceptance: Option<AcceptanceId>,
+    /// The repository ID, as `origin repo create` prints it. Fails if the URL
+    /// serves another repository.
+    #[arg(long)]
+    repository: Option<AcceptanceId>,
+}
+
+impl ExportArgs {
+    fn run(self, config: &UserConfig) -> Result<()> {
+        let mut remote = Remote::open_for(&RemoteUrl::parse(&self.url)?, config)?;
+        if let Some(id) = self.repository {
+            remote = remote.pinned(id)?;
+        }
+        let export = remote.export(&self.target, self.acceptance)?;
+        export.write_to(&self.path)?;
+        println!("{}", export.id);
+        Ok(())
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -581,6 +619,7 @@ impl Cli {
             }
             Command::Init { .. }
             | Command::Clone { .. }
+            | Command::Export(_)
             | Command::Token(_)
             | Command::Workspace(_)
             | Command::Plugin(_) => {}
@@ -599,6 +638,7 @@ impl Cli {
             Command::Clone { url, path, target } => {
                 Workspace::clone(&url, path.as_deref(), &target, config, &actor)?;
             }
+            Command::Export(args) => args.run(&config)?,
             Command::Workspace(command) => command.run(config, &actor)?,
             Command::Plugin(args) => {
                 let cwd = env::current_dir().context("cannot read the current directory")?;

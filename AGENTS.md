@@ -16,7 +16,8 @@ review bots read and write at the same time, written in Rust.
   has, may be used anywhere.
 - `crates/origin-client`: the SDK, a typed client for origin servers. Each
   endpoint is one line of its `endpoints!` macro, over the `origin-shared`
-  types; no reqwest type is exposed.
+  types; no reqwest type is exposed. `snapshot.rs` writes a fetched snapshot
+  to a directory, for `Repo::export` and the checkouts of `origin-ci`.
 - `crates/origin-core`: storage, the record index, permissions, policy,
   annotations and the landing queue. `OriginService` (`service.rs`) is
   the one API over a repository. Each call takes a `Caller`.

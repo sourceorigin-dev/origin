@@ -17,11 +17,9 @@
 //! `<n>.held`. One that escapes keeps the next command in the checkout
 //! waiting [`Checkout::GRACE`], then failing (see `docs/design.md`).
 
-use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command};
@@ -29,10 +27,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use origin_client::{Snapshot, SnapshotError};
 use origin_platform::{LockMode, LockedFile, Native, Processes};
-use origin_shared::object::DecodeError;
-use origin_shared::pack::Pack;
-use origin_shared::{Digest, EncodedObject, EntryKind, Object, ObjectId, Tree, TreeId};
+use origin_shared::Digest;
 use origin_src::remote::RemoteUrl;
 
 /// The state kept for one repository.
@@ -40,91 +37,6 @@ use origin_src::remote::RemoteUrl;
 pub struct State {
     dir: PathBuf,
     platform: Native,
-}
-
-/// A snapshot the remote sent: its trees, and the blobs of the files the
-/// caller reads. [`State::checkout`] writes it out as many times as checks
-/// need.
-#[derive(Debug)]
-pub struct Snapshot {
-    root: TreeId,
-    objects: HashMap<ObjectId, EncodedObject>,
-}
-
-impl Snapshot {
-    /// Creates the snapshot whose root tree is `root`, from `pack`, which
-    /// holds its trees and blobs.
-    #[must_use]
-    pub fn new(root: TreeId, pack: Pack) -> Self {
-        let objects = pack
-            .objects
-            .into_iter()
-            .map(|object| (object.id(), object))
-            .collect();
-        Self { root, objects }
-    }
-
-    /// The snapshot's root tree.
-    #[must_use]
-    pub fn root(&self) -> TreeId {
-        self.root
-    }
-
-    /// Returns the content of the file `name` at the snapshot's root, or
-    /// `None` if there is no such file or the remote withholds it.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the root tree is missing or malformed.
-    pub fn file(&self, name: &str) -> Result<Option<Vec<u8>>, StateError> {
-        let file = self
-            .tree(self.root.into())?
-            .iter()
-            .find_map(|(entry, &at)| (entry.as_str() == name).then_some(at)?.file());
-        Ok(
-            file.and_then(|file| match self.objects.get(&file.id)?.decode() {
-                Ok(Object::Blob(content)) => Some(content),
-                _ => None,
-            }),
-        )
-    }
-
-    /// Writes the tree `id` into `dir`, creating `dir`.
-    fn write_tree(&self, dir: &Path, id: ObjectId) -> Result<(), StateError> {
-        let tree = self.tree(id)?;
-        fs::create_dir(dir).map_err(|source| StateError::io(dir, source))?;
-        for (name, entry) in &tree {
-            let path = dir.join(name.as_str());
-            if entry.kind == EntryKind::Tree {
-                self.write_tree(&path, entry.id)?;
-                continue;
-            }
-            let Some(Ok(Object::Blob(content))) =
-                self.objects.get(&entry.id).map(EncodedObject::decode)
-            else {
-                continue;
-            };
-            let written = match entry.kind {
-                EntryKind::Symlink => {
-                    let target = String::from_utf8_lossy(&content).into_owned();
-                    std::os::unix::fs::symlink(target, &path)
-                }
-                EntryKind::Executable => fs::write(&path, &content)
-                    .and_then(|()| fs::set_permissions(&path, fs::Permissions::from_mode(0o755))),
-                EntryKind::File | EntryKind::Tree => fs::write(&path, &content),
-            };
-            written.map_err(|source| StateError::io(&path, source))?;
-        }
-        Ok(())
-    }
-
-    /// Returns the tree `id`.
-    fn tree(&self, id: ObjectId) -> Result<Tree, StateError> {
-        let object = self.objects.get(&id).ok_or(StateError::MissingTree(id))?;
-        object
-            .decode_as()
-            .map_err(|source| StateError::Decode { id, source })
-    }
 }
 
 /// A directory holding a snapshot's files, for checks to run in. Removed
@@ -231,13 +143,13 @@ impl State {
         )?)
     }
 
-    /// Checks `snapshot` out into a new directory. Files the snapshot lacks
-    /// because the remote withholds them are left out.
+    /// Checks `snapshot` out into a new directory. Files and directories the
+    /// snapshot lacks because the remote withholds them are left out.
     ///
     /// # Errors
     ///
-    /// Fails if a tree is missing or malformed, or the files cannot be
-    /// written.
+    /// Fails if the root tree is missing, an object is malformed, or the files
+    /// cannot be written.
     pub fn checkout(&self, snapshot: &Snapshot) -> Result<Checkout, StateError> {
         let name = format!(
             "{}-{}",
@@ -254,7 +166,7 @@ impl State {
             platform: self.platform,
             _held: held,
         };
-        snapshot.write_tree(&checkout.dir, snapshot.root.into())?;
+        snapshot.write_to(&checkout.dir)?;
         Ok(checkout)
     }
 }
@@ -386,7 +298,8 @@ impl Checkout {
     /// Returns a checkout of an empty snapshot, in a new state kept in
     /// `base`.
     pub(crate) fn empty(base: &Path) -> Self {
-        use origin_shared::Record;
+        use origin_shared::pack::Pack;
+        use origin_shared::{Record, Tree};
 
         let url = RemoteUrl::parse(base.join("repo").to_str().expect("the path is UTF-8"))
             .expect("the url parses");
@@ -429,17 +342,9 @@ pub enum StateError {
     /// A file holds something unexpected.
     #[error("{} is malformed", .0.display())]
     Malformed(PathBuf),
-    /// A snapshot's tree is missing from what the remote sent.
-    #[error("the remote sent no tree {0}")]
-    MissingTree(ObjectId),
-    /// A tree the remote sent is malformed.
-    #[error("tree {id} is malformed")]
-    Decode {
-        /// The tree.
-        id: ObjectId,
-        /// What is wrong.
-        source: DecodeError,
-    },
+    /// A snapshot's files cannot be written.
+    #[error(transparent)]
+    Snapshot(#[from] SnapshotError),
     /// A lock or durable write failed.
     #[error(transparent)]
     Platform(#[from] origin_platform::Error),

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
-use origin_client::{Client, Error, Repo};
+use origin_client::{Client, Error, Repo, SnapshotError};
 use origin_shared::api::{
     ApiError, BrowseQuery, ErrorCode, EventsQuery, Expected, FetchRecords, FetchSnapshot,
     InventoryRequest, LandRequest, List, LogQuery, NewTarget, PromoteRequest, PutQuery, RepoName,
@@ -1244,6 +1244,73 @@ async fn land_on_strict(server: &Server, seed: u8, files: &[(&str, &str)]) -> Ma
         "{landed:?}"
     );
     made
+}
+
+#[tokio::test]
+async fn exports_the_acceptance_selected_whole_or_not_at_all() {
+    let server = Server::start().await;
+    let old = [("README.md", "old"), ("src/lib.rs", "fn lib() {}")];
+    land_on_strict(&server, 1, &old).await;
+    let token = server
+        .strict
+        .issue_token(&TokenRequest {
+            scope: vec!["read /".parse().expect("the capability parses")],
+            ttl: "1h".parse::<Period>().expect("the period parses"),
+        })
+        .await
+        .expect("the token is issued");
+    let identity = server.strict.identity().await.expect("the server answers");
+    let named = Client::new(&server.base)
+        .expect("the client initializes")
+        .with_token(token.token)
+        .repo("team/demo".parse().expect("the text parses"));
+    let reader = named.clone().pinned(identity);
+    let main = TargetName::MAIN;
+    let fetched = reader.export(&main, None).await.expect("the tip exports");
+
+    land_on_strict(
+        &server,
+        2,
+        &[("README.md", "new"), ("secrets/key", "hunter2")],
+    )
+    .await;
+    let again = reader
+        .export(&main, Some(fetched.id))
+        .await
+        .expect("the older acceptance exports");
+    let tip = reader.export(&main, None).await.expect("the tip exports");
+    let out = tempfile::tempdir().expect("a temporary directory is created");
+    let read = |path: &str| std::fs::read_to_string(out.path().join(path)).ok();
+    for (name, export) in [("fetched", fetched), ("again", again)] {
+        export
+            .write_to(&out.path().join(name))
+            .expect("the files are written");
+        for (path, content) in old {
+            assert_eq!(read(&format!("{name}/{path}")).as_deref(), Some(content));
+        }
+    }
+    tip.write_to(&out.path().join("tip"))
+        .expect("the files are written");
+    assert_eq!(read("tip/README.md").as_deref(), Some("new"));
+    assert_eq!(read("tip/src/lib.rs"), None);
+
+    let partial = server.anonymous.export(&main, None).await;
+    let error = partial
+        .expect("the readable files are fetched")
+        .write_to(&out.path().join("partial"))
+        .expect_err("a file is withheld");
+    assert!(
+        matches!(&error, SnapshotError::Withheld { path, count: 1 } if path.as_str() == "secrets"),
+        "{error}"
+    );
+    let entries = std::fs::read_dir(out.path()).expect("the directory is read");
+    assert_eq!(entries.count(), 3, "a failed export leaves nothing");
+
+    let error = reader.export(&TargetName::POLICY, Some(tip.id)).await;
+    assert!(matches!(error, Err(Error::OtherTarget { .. })), "{error:?}");
+    let error = named.pinned(tip.id).export(&main, None).await;
+    let error = error.expect_err("another repository is refused");
+    assert_eq!(code(error), ErrorCode::Conflict);
 }
 
 #[tokio::test]

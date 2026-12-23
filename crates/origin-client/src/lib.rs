@@ -14,9 +14,30 @@
 //! # }
 //! ```
 //!
+//! A build system exports the files a target accepted into a directory,
+//! without a working copy or history. The acceptance's id, which it records,
+//! exports the same files again however far the target moved:
+//!
+//! ```no_run
+//! # use std::path::Path;
+//! # use origin_client::Repo;
+//! # use origin_shared::{AcceptanceId, TargetName};
+//! # async fn example(repo: Repo, repository: AcceptanceId) -> Result<(), Box<dyn std::error::Error>> {
+//! let repo = repo.pinned(repository);
+//! let export = repo.export(&TargetName::MAIN, None).await?;
+//! let built = export.id;
+//! tokio::task::spawn_blocking(move || export.write_to(Path::new("/builds/1/src"))).await??;
+//!
+//! let again = repo.export(&TargetName::MAIN, Some(built)).await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! Requests and responses use the same `origin-shared` types as the server.
 //! The server also describes its API in `docs/openapi.json`, for other
 //! languages.
+
+mod snapshot;
 
 use origin_shared::access::Rights;
 use origin_shared::api::{
@@ -27,10 +48,13 @@ use origin_shared::api::{
 };
 use origin_shared::event::Page;
 use origin_shared::landing::Pending;
+use origin_shared::object::DecodeError;
 use origin_shared::pack::{Pack, PackError, Part};
-use origin_shared::{AcceptanceId, ChangeId, Head};
+use origin_shared::{AcceptanceId, ChangeId, Head, RecordId, TargetName};
 use reqwest::{Method, RequestBuilder};
 use serde::de::DeserializeOwned;
+
+pub use snapshot::{Export, Snapshot, SnapshotError};
 
 /// Defines endpoints as methods. Each method sends one request and reads the
 /// response with a [`Response`] method. The request is built from an HTTP
@@ -261,6 +285,50 @@ impl Repo {
         self
     }
 
+    /// Fetches the trees and blobs of a record's whole snapshot, part after
+    /// part, but for the content the server withholds from the caller.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Repo::fetch_snapshot`].
+    pub async fn whole_snapshot(&self, record: RecordId) -> Result<Pack, Error> {
+        let mut request = FetchSnapshot::whole(record);
+        let mut pack = Pack::default();
+        loop {
+            let part = self.fetch_snapshot(&request).await?;
+            let more = request.advance(&part);
+            pack.objects.extend(part.pack.objects);
+            if !more {
+                return Ok(pack);
+            }
+        }
+    }
+
+    /// Fetches the files of `acceptance`, one of `target`'s, or of the target's
+    /// tip, for [`Export::write_to`] to write to a directory. Takes a token that
+    /// only reads. Every object is checked against its id, and so against the
+    /// acceptance's, but the acceptance's signature isn't verified. On a
+    /// [`pinned`](Repo::pinned) handle, another repository at the same name is
+    /// refused.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the repository has no such target or acceptance, the acceptance
+    /// is another target's, the server cannot be reached or refuses a request.
+    pub async fn export(
+        &self,
+        target: &TargetName,
+        acceptance: Option<AcceptanceId>,
+    ) -> Result<Export, Error> {
+        let id = match acceptance {
+            Some(id) => id,
+            None => Export::tip(&self.targets().await?, target)?,
+        };
+        let record = self.fetch_records(&Export::record(id)).await?.pack;
+        let contents = self.whole_snapshot(RecordId::Acceptance(id)).await?;
+        Export::new(target, id, &record, contents)
+    }
+
     /// The repository's name.
     #[must_use]
     pub fn name(&self) -> &RepoName {
@@ -342,6 +410,28 @@ pub enum Error {
     /// The server sent invalid objects.
     #[error("the server sent invalid objects")]
     Pack(#[from] PackError),
+    /// The repository has no such target.
+    #[error("the remote has no target `{0}`")]
+    UnknownTarget(TargetName),
+    /// The server didn't send the acceptance asked for.
+    #[error("the remote sent no acceptance {0}")]
+    UnknownAcceptance(AcceptanceId),
+    /// The id names a record that isn't an acceptance, or a malformed one.
+    #[error("{id} is not an acceptance")]
+    NotAnAcceptance {
+        /// The record's id.
+        id: AcceptanceId,
+        /// Why it doesn't decode.
+        source: DecodeError,
+    },
+    /// The acceptance is on another target than the one asked for.
+    #[error("acceptance {id} is not on `{target}`")]
+    OtherTarget {
+        /// The acceptance.
+        id: AcceptanceId,
+        /// The target asked for.
+        target: TargetName,
+    },
 }
 
 impl From<reqwest::Error> for Error {

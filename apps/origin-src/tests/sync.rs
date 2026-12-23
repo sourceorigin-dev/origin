@@ -7,6 +7,7 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::time::{Duration, Instant};
 
 use common::{Repo, Server, User};
@@ -193,6 +194,49 @@ fn local_paths_are_remotes_served_in_process() {
     bobs.write("bob.txt", "bob\n");
     let error = bobs.fails(&["land"]);
     assert!(error.contains("authority"), "{error}");
+}
+
+#[test]
+fn exports_write_only_the_files_of_an_acceptance() {
+    let server = Server::start();
+    let ada = Repo::clone(&User::new("ada"), &server.url(), &[]);
+    ada.write("bin/run", "#!/bin/sh\n");
+    fs::set_permissions(ada.path("bin/run"), fs::Permissions::from_mode(0o755))
+        .expect("the file is made executable");
+    symlink("bin/run", ada.path("run")).expect("the symlink is created");
+    ada.ok(&["land"]);
+
+    let token = server.issue_token("user:builder", &["read /"]);
+    let out = Repo::init(&User::anonymous("builder").with_token(&token));
+    let export = |url: &str, dir: &str, args: &[&str]| {
+        let id = out.ok(&[&["export", url, dir], args].concat());
+        id.trim_end().to_owned()
+    };
+    let built = export(&server.url(), "built", &[]);
+    ada.write("bin/run", "#!/bin/bash\n");
+    ada.ok(&["land"]);
+
+    let store = server.dir().join("repos/demo");
+    let store = store.to_str().expect("the path is UTF-8");
+    let again = ["--acceptance", &built];
+    assert_eq!(export(&server.url(), "again", &again), built);
+    assert_eq!(export(store, "local", &again), built);
+    for dir in ["built", "again", "local"] {
+        assert_eq!(out.read(&format!("{dir}/run")), "#!/bin/sh\n");
+        let link = fs::read_link(out.path(dir).join("run")).expect("the symlink is read");
+        assert_eq!(link.to_str(), Some("bin/run"));
+        let run = fs::metadata(out.path(dir).join("bin/run")).expect("the file exists");
+        assert_eq!(run.permissions().mode() & 0o111, 0o111);
+        let entries = fs::read_dir(out.path(dir)).expect("the directory is read");
+        assert_eq!(entries.count(), 2, "only the snapshot's files");
+    }
+
+    let error = out.fails(&["export", &server.url(), "built"]);
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(out.read("built/run"), "#!/bin/sh\n");
+    let error = out.fails(&["export", &server.url(), "other", "--repository", &built]);
+    assert!(error.contains("repository"), "{error}");
+    assert!(!out.path("other").exists());
 }
 
 #[test]

@@ -1415,12 +1415,11 @@ impl<'a> Sync<'a> {
             .map(|snapshot| self.store.fetching(snapshot, &batch))
             .transpose()?;
         loop {
-            let Part { pack, more } = self.remote.snapshot(&request)?;
-            batch.stage_all(&pack.objects)?;
-            if !more || pack.objects.is_empty() {
+            let part = self.remote.snapshot(&request)?;
+            batch.stage_all(&part.pack.objects)?;
+            if !request.advance(&part) {
                 break;
             }
-            request.skip += pack.objects.len() as u64;
         }
         batch.commit()?;
         if let Some(fetching) = fetching {

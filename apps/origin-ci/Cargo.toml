@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+origin-client.workspace = true
 origin-platform.workspace = true
 origin-shared.workspace = true
 origin-src.workspace = true
