@@ -415,7 +415,8 @@ pub struct LogQuery {
 
 impl LogQuery {
     /// Asks for the one acceptance at position `seq` of `target`'s log. The
-    /// answer is empty if the log is shorter.
+    /// answer is empty if the log ends before it, or the first acceptance the
+    /// node has if its log starts after it.
     #[must_use]
     pub fn at(target: TargetName, seq: u64) -> Self {
         Self {
