@@ -19,6 +19,8 @@ use origin_shared::{
     Base, ChangeId, EncodedObject, Record, RecordId, Revision, RevisionId, TargetName, Tree,
 };
 
+use origin_workspace::access::SavedAccess;
+
 use super::{Workspace, WorkspaceError};
 use crate::config::UserConfig;
 use crate::index::Index;
@@ -28,9 +30,6 @@ use crate::store::Store;
 use crate::sync::{Advanced, Cursor, Fetch, Pushed, Sync, SyncError};
 
 impl Workspace {
-    /// The file in the repository's `.origin` that names its remote.
-    const REMOTE: &str = "remote";
-
     /// `origin clone <url> [<path>] [--target <target>]`: creates a repository in
     /// `path`, which defaults to the last component of `url`. The clone follows
     /// `policy` and `target` and starts a change on the target's tip. Only that
@@ -149,7 +148,7 @@ impl Workspace {
         let actual = workspace.store.repository_id().map_err(RemoteError::from)?;
         crate::policy::Unverified::check_identity(identity, actual).map_err(RemoteError::from)?;
         workspace.write_durably(
-            workspace.store.root().join(Self::REMOTE),
+            workspace.store.root().join(SavedAccess::REMOTE),
             format!("{url}\n").as_bytes(),
         )?;
         workspace.save_cursor(&cursor)?;
@@ -209,20 +208,9 @@ impl Workspace {
 
     /// Returns the URL of the remote of the repository in `store`, if it has one.
     pub(super) fn remote_url(store: &Store) -> Result<Option<RemoteUrl>, WorkspaceError> {
-        Self::saved_remote(store)?
+        SavedAccess::remote(store)?
             .map(|url| RemoteUrl::parse(&url).map_err(WorkspaceError::from))
             .transpose()
-    }
-
-    /// Returns the stored remote address without parsing it, or `None` if
-    /// absent. Fails if the file cannot be read.
-    pub(super) fn saved_remote(store: &Store) -> Result<Option<String>, WorkspaceError> {
-        let path = store.root().join(Self::REMOTE);
-        match fs::read_to_string(&path) {
-            Ok(url) => Ok(Some(url.trim_end().to_owned())),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(WorkspaceError::io(&path, source)),
-        }
     }
 
     /// Returns the repository's remote, if it has one, opening it the first time
@@ -248,7 +236,7 @@ impl Workspace {
     fn open_remote(url: &RemoteUrl, config: &UserConfig) -> Result<Remote, WorkspaceError> {
         let remote = Remote::open_for(url, config)?;
         if let Remote::Local(service) = &remote
-            && Self::saved_remote(service.store())?.is_some()
+            && SavedAccess::remote(service.store())?.is_some()
         {
             return Err(WorkspaceError::RemoteWithRemote(url.clone()));
         }
@@ -285,7 +273,7 @@ impl Workspace {
     /// written.
     pub fn set_remote(&self, url: Option<&str>) -> Result<(), WorkspaceError> {
         let Some(url) = url else {
-            match Self::saved_remote(&self.store)? {
+            match SavedAccess::remote(&self.store)? {
                 Some(url) => println!("{url}"),
                 None => println!("No remote: set one with `origin remote <url>`."),
             }
@@ -294,7 +282,7 @@ impl Workspace {
         let url = RemoteUrl::parse(url)?;
         self.forget_cursor()?;
         self.write_durably(
-            self.store.root().join(Self::REMOTE),
+            self.store.root().join(SavedAccess::REMOTE),
             format!("{url}\n").as_bytes(),
         )?;
         println!("Remote: {url}");

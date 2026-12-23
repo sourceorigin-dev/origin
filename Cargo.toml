@@ -8,6 +8,7 @@ members = [
   "crates/origin-server",
   "crates/origin-platform",
   "crates/origin-shared",
+  "crates/origin-workspace",
   "tools/xtask",
 ]
 
@@ -27,6 +28,7 @@ origin-core = { version = "0.1.0", path = "crates/origin-core" }
 origin-server = { version = "0.1.0", path = "crates/origin-server" }
 origin-platform = { version = "0.1.0", path = "crates/origin-platform" }
 origin-shared = { version = "0.1.0", path = "crates/origin-shared" }
+origin-workspace = { version = "0.1.0", path = "crates/origin-workspace" }
 origin-src    = { version = "0.1.0", path = "apps/origin-src"       }
 
 # External

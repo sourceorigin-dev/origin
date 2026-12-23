@@ -117,9 +117,20 @@ impl<P: Platform> Store<P> {
     ///
     /// # Errors
     ///
-    /// Fails if the layout marker is missing or unsupported, or the file
-    /// system is remote or cannot be inspected.
+    /// Fails like [`Store::open`], or if the file system is remote or cannot be
+    /// inspected.
     pub fn open_writable(root: impl Into<PathBuf>, platform: P) -> Result<Self, StoreError> {
+        let store = Self::open(root, platform)?;
+        store.platform.check_writable(&store.root)?;
+        Ok(store)
+    }
+
+    /// Opens the storage in `root` for reading, checking its layout.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the layout marker is missing, unsupported or cannot be read.
+    pub fn open(root: impl Into<PathBuf>, platform: P) -> Result<Self, StoreError> {
         let store = Self::new(root, platform);
         let path = store.root.join("layout");
         match fs::read(&path) {
@@ -134,7 +145,6 @@ impl<P: Platform> Store<P> {
             }
             Err(source) => return Err(StoreError::io(&path, source)),
         }
-        store.platform.check_writable(&store.root)?;
         Ok(store)
     }
 

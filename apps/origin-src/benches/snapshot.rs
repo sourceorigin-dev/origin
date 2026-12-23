@@ -10,8 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use divan::Bencher;
 use divan::counter::ItemsCount;
 use origin_platform::Native;
+use origin_shared::Base;
+use origin_src::config::{Tokens, UserConfig};
 use origin_src::fixture::FixtureTree;
+use origin_src::oplog::Actor;
 use origin_src::store::Store;
+use origin_src::workspace::Workspace;
 use origin_src::worktree::{StatCache, Worktree};
 
 fn main() {
@@ -37,6 +41,31 @@ fn working_copy() -> (tempfile::TempDir, Store) {
         .expect("`write(dir.path())` succeeds");
     let store = store(&dir);
     (dir, store)
+}
+
+/// Reading 100 unrecorded edits through the library, as other tools do.
+#[divan::bench(sample_count = 20, sample_size = 1)]
+fn library_changed_paths(bencher: Bencher<'_, '_>) {
+    let config = tempfile::tempdir().expect("a temporary directory is created");
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
+    TREE.write(dir.path()).expect("the files are written");
+    let user = "bench".parse().expect("the name is valid");
+    let config = UserConfig::new(config.path().to_owned(), user);
+    Workspace::init(dir.path(), config, &Actor::new("init"))
+        .expect("the repository is created")
+        .record_draft()
+        .expect("the files are recorded");
+    TREE.edit(dir.path(), 100, 1).expect("the files are edited");
+    let workspace = origin_workspace::Workspace::discover(dir.path(), &Tokens::default())
+        .expect("the working copy opens");
+    let recorded = Base::Revision(workspace.revision());
+    bencher
+        .counter(ItemsCount::new(TREE.files))
+        .bench_local(|| {
+            workspace
+                .changed_paths(recorded)
+                .expect("the paths are compared")
+        });
 }
 
 /// The first snapshot: every file is read, hashed, compressed, and written.

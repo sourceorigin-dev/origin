@@ -41,10 +41,12 @@ use std::sync::OnceLock;
 use origin_platform::{LockMode, LockedFile, Native};
 use origin_shared::api::{LogQuery, RevisionEntry, Revisions};
 use origin_shared::{
-    AcceptanceId, AttachmentId, Base, ChangeId, EncodedObject, Kind, ObjectKind, ParseIdError,
-    Principal, Record, RecordId, RepoPath, Revision, RevisionId, Source, Statement, StatementId,
-    TargetId, TargetName, Tree, TreeId,
+    AcceptanceId, AttachmentId, Base, ChangeId, EncodedObject, Kind, ObjectKind, Principal, Record,
+    RecordId, RepoPath, Revision, RevisionId, Source, Statement, StatementId, TargetId, TargetName,
+    Tree, TreeId,
 };
+use origin_workspace::access::SavedAccess;
+use origin_workspace::layout::Layout;
 
 use crate::ancestry::Ancestry;
 use crate::annotations::{AnnotateError, Annotations};
@@ -179,20 +181,20 @@ impl WorkingCopy {
 
 impl Workspace {
     /// The metadata directory at the root of every working copy.
-    pub const META_DIR: &str = ".origin";
+    pub const META_DIR: &str = Layout::DIR;
 
     /// The file in [`Workspace::META_DIR`] that names the working copy's revision.
-    const POINTER: &str = "workspace";
+    const POINTER: &str = Layout::POINTER;
 
     /// The file in [`Workspace::META_DIR`] that holds the stat cache.
-    const STATE: &str = "state";
+    const STATE: &str = Layout::STATE;
 
     /// The file in a workspace's [`Workspace::META_DIR`] that names the main
     /// working copy's, which holds the store.
-    const REPOSITORY: &str = "repository";
+    const REPOSITORY: &str = Layout::REPOSITORY;
 
     /// The [`Moving`] file in [`Workspace::META_DIR`] for a pending checkout or save.
-    const MOVING: &str = "moving";
+    const MOVING: &str = Layout::MOVING;
 
     /// The file in a workspace's [`Workspace::META_DIR`] that names the
     /// revision `origin workspace new` checks out into it.
@@ -260,11 +262,7 @@ impl Workspace {
         config: UserConfig,
         actor: &Actor,
     ) -> Result<Self, WorkspaceError> {
-        let root = start
-            .ancestors()
-            .find(|dir| dir.join(Self::META_DIR).is_dir())
-            .ok_or_else(|| WorkspaceError::NotFound(start.to_owned()))?;
-        Self::open(root, config, actor)
+        Self::open(Layout::find(start)?.root(), config, actor)
     }
 
     /// Opens the working copy at `root`: either the main one, whose `.origin` holds
@@ -273,21 +271,11 @@ impl Workspace {
     /// that a crash cut short.
     fn open(root: &Path, config: UserConfig, actor: &Actor) -> Result<Self, WorkspaceError> {
         let root = &Self::canonical(root)?;
-        let meta = root.join(Self::META_DIR);
-        let repository = meta.join(Self::REPOSITORY);
-        let store = match Self::read_path(&repository) {
-            Ok(store) if store.is_dir() => store,
-            Ok(store) => return Err(WorkspaceError::MissingRepository(store)),
-            Err(WorkspaceError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-                meta.clone()
-            }
-            Err(error) => return Err(error),
-        };
-        let store = Store::open_writable(store, Native::default())?;
+        let layout = Layout::at(root.clone());
+        let store = Store::open_writable(layout.store()?, Native::default())?;
         // INVARIANT: held until the command is done, so `moving` is only found once its move was cut short.
         let lock = Self::lock_at(root)?;
-        let revision = Self::read_revision(root, Self::POINTER)?
-            .ok_or_else(|| WorkspaceError::Incomplete(root.to_owned()))?;
+        let revision = layout.recorded()?;
         let mut workspace = Self {
             lock: Some(lock),
             ..Self::at(root.to_owned(), store, config, revision)
@@ -385,23 +373,6 @@ impl Workspace {
             self.headline(&revision)?
         );
         Ok(())
-    }
-
-    /// Returns the revision that the file `name` in the [`Workspace::META_DIR`]
-    /// of the working copy at `root` names, such as [`Workspace::POINTER`],
-    /// or none if the file is absent. Fails if it cannot be read or parsed.
-    fn read_revision(root: &Path, name: &str) -> Result<Option<RevisionId>, WorkspaceError> {
-        let path = root.join(Self::META_DIR).join(name);
-        let contents = match fs::read_to_string(&path) {
-            Ok(contents) => contents,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => return Err(WorkspaceError::io(&path, source)),
-        };
-        let revision = contents
-            .trim_end()
-            .parse()
-            .map_err(|source| WorkspaceError::Malformed { path, source })?;
-        Ok(Some(revision))
     }
 
     fn meta(&self, name: &str) -> PathBuf {
@@ -834,15 +805,14 @@ impl Workspace {
         } else {
             self.store.diff(working_copy.files, revision.snapshot)?
         };
-        if let Some(file) = Worktree::new(&self.root, &self.store)
-            .withheld_file(working_copy.files, revision.snapshot)?
-        {
+        let worktree = Worktree::new(&self.root, &self.store);
+        if let Some(file) = worktree.withheld_file(working_copy.files, revision.snapshot)? {
             return Err(WorkspaceError::WithheldFile(file));
         }
         if changes.is_empty() && unwritten.is_empty() {
             return self.point_at(to, why);
         }
-        working_copy.cache.check_additions(&self.root, &changes)?;
+        worktree.check_additions(&working_copy.cache, &changes)?;
         let moving = Moving {
             from: working_copy.files,
             to: revision.snapshot,
@@ -907,7 +877,7 @@ impl Workspace {
             .store
             .snapshot_of(to)?
             .ok_or(SyncError::NoSnapshot(to))?;
-        let remote = Self::saved_remote(&self.store)?.is_some();
+        let remote = SavedAccess::remote(&self.store)?.is_some();
         let scan = || -> Result<_, StoreError> {
             let changes = self.store.diff(from, tree)?;
             let mut missing = Vec::new();
@@ -1640,9 +1610,6 @@ pub enum WorkspaceError {
     /// The remote did not identify this caller.
     #[error("login needs an authenticated remote token")]
     Anonymous,
-    /// No repository was found.
-    #[error("not in an origin repository: {} or its parents have no `.origin` directory", .0.display())]
-    NotFound(PathBuf),
     /// `init` found an existing repository.
     #[error("{} already has a repository", .0.display())]
     AlreadyInitialized(PathBuf),
@@ -1691,22 +1658,9 @@ pub enum WorkspaceError {
     /// A change id prefix doesn't name one change.
     #[error(transparent)]
     FindChange(#[from] FindChangeError),
-    /// The `workspace` file doesn't hold a revision id.
-    #[error("{} is not a revision id", path.display())]
-    Malformed {
-        /// The file.
-        path: PathBuf,
-        /// Why it doesn't parse.
-        source: ParseIdError,
-    },
-    /// Cached rights or checkout path rules could not be decoded.
-    #[error("cannot decode access rules in {}", path.display())]
-    MalformedAccess {
-        /// The file.
-        path: PathBuf,
-        /// Why it doesn't parse.
-        source: serde_json::Error,
-    },
+    /// The working copy cannot be found or its metadata read.
+    #[error(transparent)]
+    Read(#[from] origin_workspace::Error),
     /// Newly readable files could not be restored.
     #[error("cannot restore {paths:?} for revision {revision}")]
     RestoreReadable {
@@ -1717,16 +1671,6 @@ pub enum WorkspaceError {
         /// Why restoring the files failed.
         source: Box<SnapshotError>,
     },
-    /// A workspace's creation never finished.
-    #[error(
-        "the workspace at {} was never finished: remove it with `origin workspace rm <path>` in \
-         another working copy",
-        .0.display()
-    )]
-    Incomplete(PathBuf),
-    /// A workspace's repository is gone.
-    #[error("this workspace's repository, {}, is gone", .0.display())]
-    MissingRepository(PathBuf),
     /// `workspace new` was given a path inside a working copy.
     #[error("{} is inside a working copy", .0.display())]
     Nested(PathBuf),

@@ -1,6 +1,10 @@
 use origin_platform::{Durability, Error, FileLock, FileSystem, FsKind, Native, ReadAt};
 
+use std::fs::File;
 use std::slice;
+use std::sync::atomic::AtomicUsize;
+
+use origin_shared::{EncodedObject, Record};
 
 use super::*;
 
@@ -180,7 +184,7 @@ fn unchanged_files_reuse_the_cached_root() {
 #[test]
 fn hashes_many_files_in_parallel() {
     let fixture = Fixture::new();
-    let count = Worktree::<Native>::PARALLEL_THRESHOLD * 2;
+    let count = Scanner::<Native>::PARALLEL_THRESHOLD * 2;
     for i in 0..count {
         fixture.write(&format!("dir{}/file{i}", i % 7), &i.to_string());
     }
@@ -189,21 +193,6 @@ fn hashes_many_files_in_parallel() {
     assert_eq!(
         fixture.entry(root, "dir3/file10").id,
         EncodedObject::blob(b"10").id()
-    );
-}
-
-#[test]
-fn cache_round_trips() {
-    let fixture = Fixture::new();
-    fixture.write("a", "1");
-    fixture.write("b/c", "2");
-    let (_, cache) = fixture.snapshot(&StatCache::default());
-    let path = fixture.dir.path().join(".origin/state");
-    cache.save(&path).expect("`save(&path)` succeeds");
-    assert_eq!(StatCache::load(&path), cache);
-    assert_eq!(
-        StatCache::decode(b"garbage"),
-        Err(DecodeError::NonCanonical("stat cache header"))
     );
 }
 

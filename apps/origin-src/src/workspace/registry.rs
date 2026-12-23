@@ -8,7 +8,6 @@
 //! its `.origin/workspace`, so a crash leaves only a workspace that `origin
 //! workspace rm` removes, which records its draft first.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -16,6 +15,8 @@ use std::path::{self, Path, PathBuf};
 
 use origin_platform::DurableWrite;
 use origin_shared::{ChangeId, Digest, EncodedObject, Record, RecordId, Revision, Tree};
+use origin_workspace::access::SavedAccess;
+use origin_workspace::layout::Layout;
 
 use super::{Workspace, WorkspaceError};
 use crate::oplog::Why;
@@ -77,7 +78,7 @@ impl Workspace {
         workspace.lock = Some(Self::lock_at(&workspace.root)?);
         workspace.write_durably(workspace.meta(Self::CREATING), format!("{id}\n").as_bytes())?;
         workspace.checkout(&changes, None)?;
-        if Self::saved_remote(&workspace.store)?.is_some() {
+        if SavedAccess::remote(&workspace.store)?.is_some() {
             workspace.save_readable()?;
         }
         workspace.publish_pointer(None, id, Why::Command)?;
@@ -98,7 +99,7 @@ impl Workspace {
         for root in self.workspaces()? {
             let marker = if root == self.root { '@' } else { ' ' };
             let state = if root.is_dir() {
-                match Self::read_revision(&root, Self::POINTER)? {
+                match Layout::at(root.clone()).revision(Self::POINTER)? {
                     Some(id) => self.headline(&self.store.get(id)?)?,
                     None => "(incomplete)".to_owned(),
                 }
@@ -133,7 +134,8 @@ impl Workspace {
         if root.join(Self::META_DIR).is_dir() {
             drop(Self::lock_at(&root)?);
         }
-        if Self::read_revision(&root, Self::POINTER)?.is_some() {
+        let layout = Layout::at(root.clone());
+        if layout.revision(Self::POINTER)?.is_some() {
             let mut workspace = Self::open(&root, self.config.clone(), self.store.actor())?;
             if workspace.borrows_access()? {
                 workspace.refresh_access()?;
@@ -154,7 +156,8 @@ impl Workspace {
                 workspace.headline(&working_copy.revision)?
             );
         } else {
-            let snapshot = Self::read_revision(&root, Self::CREATING)?
+            let snapshot = layout
+                .revision(Self::CREATING)?
                 .map(|id| self.store.get(id).map(|revision| revision.snapshot))
                 .transpose()?;
             if let Some(file) =
@@ -220,7 +223,7 @@ impl Workspace {
             if DurableWrite::<()>::is_temporary(&entry.file_name()) {
                 continue;
             }
-            roots.push(Self::read_path(&entry.path())?);
+            roots.push(Layout::read_path(&entry.path())?);
         }
         roots.sort();
         roots.insert(0, self.main_root().to_owned());
@@ -238,18 +241,11 @@ impl Workspace {
         self.store.root().join(Self::REGISTRY).join(name)
     }
 
-    /// Encodes a path as a line of a file, which [`Workspace::read_path`] reads.
+    /// Encodes a path as a line of a file, which [`Layout::read_path`] reads.
     fn path_bytes(path: &Path) -> Vec<u8> {
         let mut bytes = path.as_os_str().as_bytes().to_vec();
         bytes.push(b'\n');
         bytes
-    }
-
-    /// Returns the path in a file written with [`Workspace::path_bytes`].
-    pub(super) fn read_path(file: &Path) -> Result<PathBuf, WorkspaceError> {
-        let bytes = fs::read(file).map_err(|source| WorkspaceError::io(file, source))?;
-        let path = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
-        Ok(PathBuf::from(OsStr::from_bytes(path)))
     }
 
     /// Returns `path` made absolute: its nearest existing ancestor resolved,

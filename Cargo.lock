@@ -1247,14 +1247,13 @@ dependencies = [
  "clap",
  "divan",
  "getrandom 0.4.3",
- "gix-ignore",
  "origin-client",
  "origin-core",
  "origin-platform",
  "origin-server",
  "origin-shared",
  "origin-src",
- "parking_lot",
+ "origin-workspace",
  "reqwest",
  "serde",
  "serde_json",
@@ -1265,6 +1264,21 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "origin-workspace"
+version = "0.1.0"
+dependencies = [
+ "gix-ignore",
+ "origin-core",
+ "origin-platform",
+ "origin-shared",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
