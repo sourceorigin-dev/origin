@@ -81,7 +81,8 @@ just release --notes /tmp/notes.md
 ```
 
 It goes above the changelog. If a change is breaking, the file needs a
-`## Breaking changes and upgrading` section with the steps.
+`## Breaking changes and upgrading` section with the steps. The command refuses
+the file while that section is missing or empty.
 
 To add a fix to the release, merge it, pull `main`, and run `just release`
 again. The draft moves to that commit and keeps your edits. Its files are
@@ -105,10 +106,11 @@ updated. If you edited the changelog itself, add the new lines yourself.
    just publish
    ```
 
-The command first checks that the draft is of the commit you have checked
-out, that its version is the crates', and that `release.yml` built its files
-from that commit. It then publishes the crates in dependency order. Last, it
-publishes the draft, from which GitHub creates the tag `v<version>`, and
+The command works on the commit of the draft, in a temporary checkout, even
+when `main` has moved on. It first checks that the commit is on `main` and has
+the version of the draft, and that `release.yml` built the draft's files from
+it. It then publishes the crates in dependency order. Last, it checks that
+the draft still is of that commit and publishes it, from which GitHub creates the tag `v<version>`, and
 deletes the branch `release/v<version>`.
 
 ## Check that it works
@@ -132,10 +134,14 @@ gh attestation verify origin-<version>-<target>.tar.gz --repo sourceorigin-dev/o
 - **crates.io answers `429 Too Many Requests`.** It limits how many new
   crates an account publishes at once, which the first release can reach. Run
   `just publish` again at the time the error names.
-- **The draft is of another commit.** `main` moved since the draft. To publish
-  the draft, check out its commit with the command the error prints. To
-  release the newer commit, run `just release` again, unless a crate is
-  already published: then finish that release first.
+- **`main` moved since the draft.** `just publish` still publishes the draft's
+  commit. To release the newer commit, run `just release` again, unless a crate
+  is already published: then finish that release with `just publish` first.
+- **The draft changed while it was being published.** Someone moved, published
+  or deleted it. Look at it on GitHub, then run `just publish` again. If that
+  refuses because crates are published from the earlier commit, save the notes
+  you wrote to a file and delete the draft. Then check out the earlier commit,
+  and draft it again with `just release --notes <file>`.
 - **The release checks failed for a passing reason.** Run `just release`
   again, which starts them again.
 - **A published version is broken.** Yank each crate with

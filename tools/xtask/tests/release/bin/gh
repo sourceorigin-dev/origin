@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # GitHub, as files in $MOCK: one release's fields in release/ and its files in
-# assets/, a workflow run per commit, and a pull request that merges as it
-# opens.
+# assets/, a workflow run per commit, which runs $MOCK/on-checks, and a pull
+# request that merges as it opens.
 set -euo pipefail
 
 remote() { git --git-dir="$MOCK/origin.git" "$@"; }
@@ -54,7 +54,7 @@ case "$1 $2" in
     echo '[{"databaseId":1,"status":"completed","conclusion":"success"}]' >"$MOCK/runs-$commit"
     ;;
 "run list") cat "$MOCK/runs-$(option --commit "$@")" 2>/dev/null || echo '[]' ;;
-"run watch") ;;
+"run watch") [[ ! -f $MOCK/on-checks ]] || bash "$MOCK/on-checks" ;;
 "run download")
     read -r version commit <"$MOCK/run"
     dir=$(option --dir "$@")

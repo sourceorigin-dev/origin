@@ -63,13 +63,19 @@ impl Notes {
 
     /// The body of the draft: `summary`, or without one a list of the
     /// breaking changes to complete, then the changelog. Fails when
-    /// `summary` lacks the section on upgrading and a change is breaking.
+    /// `summary` has nothing in a section on upgrading and a change is breaking.
     pub fn body(&self, summary: Option<&str>) -> Result<String> {
         let summary = match summary {
             Some(summary) => {
+                let upgrading = summary
+                    .lines()
+                    .skip_while(|line| *line != UPGRADING)
+                    .skip(1)
+                    .take_while(|line| !line.starts_with("## "))
+                    .any(|line| !line.trim().is_empty());
                 ensure!(
-                    self.breaking.is_empty() || summary.lines().any(|line| line == UPGRADING),
-                    "the notes have no `{UPGRADING}` section, but these changes are breaking:\n- {}",
+                    self.breaking.is_empty() || upgrading,
+                    "the notes have nothing under `{UPGRADING}`, but these changes are breaking:\n- {}",
                     self.breaking.join("\n- ")
                 );
                 format!("{}\n\n", summary.trim())

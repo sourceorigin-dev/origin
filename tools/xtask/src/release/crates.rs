@@ -48,6 +48,7 @@ struct Target {
 #[derive(Deserialize)]
 struct IndexEntry {
     vers: String,
+    yanked: bool,
 }
 
 /// The `.cargo_vcs_info.json` Cargo packages with a crate.
@@ -176,15 +177,23 @@ impl<'a> Crates<'a> {
     }
 
     /// The crates whose `version` isn't on crates.io yet. Fails when one was
-    /// published from another commit than `commit`.
+    /// published from another commit than `commit`, or yanked.
     pub fn unpublished(&self, version: Version, commit: &str) -> Result<Vec<&Package>> {
         let mut unpublished = Vec::new();
         for package in &self.packages {
             let versions = self.index(package)?;
-            if !versions.contains(&version.to_string()) {
+            let Some(entry) = versions
+                .iter()
+                .find(|entry| entry.vers == version.to_string())
+            else {
                 unpublished.push(package);
                 continue;
-            }
+            };
+            ensure!(
+                !entry.yanked,
+                "{} was yanked from crates.io: release another version",
+                package.id(version)
+            );
             let published = self.published_commit(package, version)?;
             ensure!(
                 published == commit,
@@ -197,7 +206,7 @@ impl<'a> Crates<'a> {
     }
 
     /// The versions of `package` on crates.io, none when nobody has the name.
-    fn index(&self, package: &Package) -> Result<Vec<String>> {
+    fn index(&self, package: &Package) -> Result<Vec<IndexEntry>> {
         let name = package.name.to_ascii_lowercase();
         let path = match name.len() {
             length @ 1..=2 => format!("{length}/{name}"),
@@ -212,9 +221,8 @@ impl<'a> Crates<'a> {
         fs::read_to_string(&file)?
             .lines()
             .map(|line| {
-                let entry: IndexEntry = serde_json::from_str(line)
-                    .with_context(|| format!("parse the crates.io index of {name}"))?;
-                Ok(entry.vers)
+                serde_json::from_str(line)
+                    .with_context(|| format!("parse the crates.io index of {name}"))
             })
             .collect()
     }

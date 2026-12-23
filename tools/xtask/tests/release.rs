@@ -148,6 +148,7 @@ fn a_rerun_moves_the_draft_and_keeps_its_edited_notes() {
     assert_eq!(fixture.release("body"), edited);
 
     let fixed = fixture.commit("fix: use `<name>` for @someone's <file>");
+    fixture.write("on-checks", "echo 'Edited meanwhile.' >>$MOCK/release/body");
     fixture.xtask(&["release"]);
     assert_eq!(fixture.release("commit").trim(), fixed);
     assert_eq!(fixture.release("draft"), "true\n");
@@ -157,11 +158,12 @@ fn a_rerun_moves_the_draft_and_keeps_its_edited_notes() {
         body.contains("- fix: use `<name>` for &#64;someone's &lt;file>\n- feat: start\n"),
         "{body}"
     );
+    assert!(body.contains("Edited meanwhile."), "{body}");
     assert!(!fixture.read("log").contains("publish"));
 }
 
 #[test]
-fn publishing_resumes_after_the_crates_that_made_it() {
+fn publishing_resumes_from_the_commit_of_the_draft() {
     let fixture = Fixture::new();
     fixture.xtask(&["release"]);
     fixture.xtask(&["publish", "--dry-run"]);
@@ -175,17 +177,26 @@ fn publishing_resumes_after_the_crates_that_made_it() {
     fixture.commit("fix: too late");
     let error = fixture.xtask_error(&["release"]);
     assert!(error.contains("is on crates.io already"), "{error}");
-    let error = fixture.xtask_error(&["publish"]);
-    assert!(error.contains("git switch --detach"), "{error}");
 
-    fixture.run("git", &["switch", "--quiet", "--detach", &released]);
     fs::remove_file(fixture.path("fail")).expect("remove the failure");
     fixture.write("log", "");
     fixture.xtask(&["publish"]);
     assert_eq!(fixture.read("log"), "publish beta\npatch release\n");
     assert_eq!(fixture.release("draft"), "false\n");
+    let tag = fixture.run("git", &["ls-remote", "--tags", "origin"]);
+    assert!(tag.starts_with(&released), "{tag}");
     fixture.xtask(&["publish"]);
     assert_eq!(fixture.read("log"), "publish beta\npatch release\n");
+}
+
+#[test]
+fn a_draft_that_moves_while_its_crates_are_published_stays_private() {
+    let fixture = Fixture::new();
+    fixture.xtask(&["release"]);
+    fixture.write("on-publish", "echo another >$MOCK/release/commit");
+    let error = fixture.xtask_error(&["publish"]);
+    assert!(error.contains("the draft changed"), "{error}");
+    assert_eq!(fixture.release("draft"), "true\n");
 }
 
 #[test]
@@ -214,7 +225,7 @@ fn files_the_release_workflow_did_not_build_from_the_commit_stop_publishing() {
 #[test]
 fn a_crate_without_the_homepage_or_with_a_taken_name_stops_the_release() {
     let fixture = Fixture::new();
-    fixture.write("registry/alpha", "{\"vers\":\"1.2.1\"}\n");
+    fixture.write("registry/alpha", "{\"vers\":\"1.2.1\",\"yanked\":false}\n");
     fixture.write("owner", "somebody-else");
     let manifest = fixture.read("work/beta/Cargo.toml");
     fixture.write(
@@ -236,9 +247,11 @@ fn a_crate_without_the_homepage_or_with_a_taken_name_stops_the_release() {
 fn a_new_version_goes_through_a_pull_request_and_keeps_what_breaks() {
     let fixture = Fixture::new();
     fixture.run("git", &["tag", "v0.1.0"]);
+    fixture.run("git", &["push", "--quiet", "origin", "v0.1.0"]);
     fixture.commit("feat(cli)!: rename a flag (#12)");
-    let error = fixture.xtask_error(&["release", "0.1.1", "--dry-run"]);
+    let error = fixture.xtask_error(&["release", "0.1.1"]);
     assert!(error.contains("is a patch release"), "{error}");
+    assert!(!fixture.path("pulls").exists());
     fixture.xtask(&["release"]);
     let manifest = fixture.read("work/Cargo.toml");
     assert_eq!(manifest.matches("\"0.2.0\"").count(), 2, "{manifest}");

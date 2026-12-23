@@ -8,7 +8,7 @@ mod github;
 mod notes;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -26,8 +26,27 @@ pub struct Release<'a> {
     steps: Steps<'a>,
     version: Version,
     commit: String,
+    /// The versions `origin` has a tag for.
+    released: Vec<Version>,
     /// Only prints the steps that change anything outside the checkout.
     dry_run: bool,
+}
+
+/// A commit checked out in a temporary directory, which goes when this is
+/// dropped.
+struct Checkout<'a> {
+    workspace: Workspace<'a>,
+    /// Holds `root`.
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+/// What `just release` does to the draft.
+struct Plan {
+    /// The draft to update, or `None` to create one.
+    draft: Option<GitHubRelease>,
+    /// The notes to write, or `None` to leave the draft's.
+    body: Option<String>,
 }
 
 /// The pull request that sets a version.
@@ -52,11 +71,48 @@ struct Commit {
     oid: String,
 }
 
+impl<'a> Checkout<'a> {
+    fn new(workspace: Workspace<'a>, commit: &str) -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("origin");
+        workspace
+            .command("git")
+            .args(["worktree", "add", "--quiet", "--detach"])
+            .arg(&root)
+            .arg(commit)
+            .run()?;
+        Ok(Self {
+            workspace,
+            _dir: dir,
+            root,
+        })
+    }
+
+    fn workspace(&self) -> Workspace<'_> {
+        Workspace::new(&self.root)
+    }
+}
+
+impl Drop for Checkout<'_> {
+    fn drop(&mut self) {
+        let removed = self
+            .workspace
+            .command("git")
+            .args(["worktree", "remove", "--force"])
+            .arg(&self.root)
+            .run();
+        if let Err(error) = removed {
+            eprintln!("run `git worktree prune`: {error}");
+        }
+    }
+}
+
 impl<'a> Release<'a> {
-    /// The release of `requested`, else of the version checked out if it has no
-    /// tag, else of the next minor version. Fails with uncommitted changes,
-    /// when the commit checked out isn't on `origin/main`, or when `requested`
-    /// is older than the version checked out.
+    /// The release of `requested`, else of the version checked out if `origin`
+    /// has no tag for it, else of the next minor version. Fails with
+    /// uncommitted changes, when the commit checked out isn't on
+    /// `origin/main`, or when `requested` is older than the version checked
+    /// out.
     pub fn new(
         workspace: Workspace<'a>,
         requested: Option<Version>,
@@ -71,10 +127,14 @@ impl<'a> Release<'a> {
         let commit = git(&["rev-parse", "HEAD"])?;
         git(&["merge-base", "--is-ancestor", &commit, "origin/main"])
             .with_context(|| format!("release a commit of origin/main, not {commit}"))?;
+        let released: Vec<Version> = git(&["ls-remote", "--refs", "--tags", "origin", "v*"])?
+            .lines()
+            .filter_map(|line| line.split_once("refs/tags/v")?.1.parse().ok())
+            .collect();
         let current = Crates::read(workspace)?.version()?;
         let version = match requested {
             Some(version) => version,
-            None if git(&["tag", "--list", &current.tag()])?.is_empty() => current,
+            None if !released.contains(&current) => current,
             None => Version {
                 minor: current.minor + 1,
                 patch: 0,
@@ -87,6 +147,7 @@ impl<'a> Release<'a> {
             steps,
             version,
             commit,
+            released,
             dry_run,
         })
     }
@@ -102,40 +163,14 @@ impl<'a> Release<'a> {
                 fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
             })
             .transpose()?;
-        if Crates::read(self.workspace)?.version()? != self.version {
+        let mut crates = Crates::read(self.workspace)?;
+        if crates.version()? != self.version {
+            self.plan(&crates, summary.as_deref())?;
             self.set_version()?;
+            crates = Crates::read(self.workspace)?;
         }
         println!("releasing {} from {}", self.version, self.commit);
-        let crates = Crates::read(self.workspace)?;
-        crates.check()?;
-        crates.unpublished(self.version, &self.commit)?;
-        let notes = self.notes(&self.commit)?;
-        let draft = GitHubRelease::find(self.workspace, self.version)?;
-        if let Some(draft) = &draft {
-            ensure!(
-                draft.draft,
-                "{} is released: {}",
-                self.version,
-                draft.html_url
-            );
-            ensure!(
-                summary.is_none(),
-                "the draft keeps its notes: edit them at {}",
-                draft.html_url
-            );
-            self.git(&["merge-base", "--is-ancestor", &draft.commit, &self.commit])
-                .with_context(|| {
-                    format!(
-                        "the draft is of {}, which {} lacks",
-                        draft.commit, self.commit
-                    )
-                })?;
-        }
-        let body = match &draft {
-            Some(draft) if draft.commit == self.commit => None,
-            Some(draft) => Some(notes.update(&self.notes(&draft.commit)?, &draft.body)),
-            None => Some(notes.body(summary.as_deref())?),
-        };
+        let plan = self.plan(&crates, summary.as_deref())?;
 
         let branch = self.branch();
         self.steps.step(self.workspace.command("git").args([
@@ -146,7 +181,7 @@ impl<'a> Release<'a> {
         ]))?;
         if self.dry_run {
             println!("would run the release checks on {branch}, and draft the release");
-            if let Some(body) = body {
+            if let Some(body) = plan.body {
                 println!("its notes would be:\n\n{body}\n");
             }
             return crates.package(&[]);
@@ -160,6 +195,7 @@ impl<'a> Release<'a> {
         let paths = Archive::release_files(self.version)
             .into_iter()
             .map(|file| files.join(file));
+        let Plan { draft, body } = self.plan(&crates, summary.as_deref())?;
         let body_file = scratch.path().join("notes.md");
         fs::write(&body_file, body.as_deref().unwrap_or_default())?;
 
@@ -176,12 +212,6 @@ impl<'a> Release<'a> {
                     .args(paths),
             )?,
             Some(draft) => {
-                self.steps.step(
-                    self.workspace
-                        .command("gh")
-                        .args(["release", "upload", &tag, "--clobber"])
-                        .args(paths),
-                )?;
                 if let Some(body) = &body {
                     self.steps.step(
                         self.workspace
@@ -190,13 +220,19 @@ impl<'a> Release<'a> {
                             .args(["--raw-field", &format!("target_commitish={}", self.commit)])
                             .args(["--field", &format!("body=@{}", body_file.display())]),
                     )?;
-                    if !notes.listed_in(body) {
+                    if !self.notes(&self.commit)?.listed_in(body) {
                         println!(
                             "the changelog was edited, so add the changes since {} to it",
                             draft.commit
                         );
                     }
                 }
+                self.steps.step(
+                    self.workspace
+                        .command("gh")
+                        .args(["release", "upload", &tag, "--clobber"])
+                        .args(paths),
+                )?;
             }
         }
         let draft = GitHubRelease::find(self.workspace, self.version)?
@@ -208,26 +244,66 @@ impl<'a> Release<'a> {
         Ok(())
     }
 
-    /// Publishes the crates of the reviewed draft, then the draft, and
-    /// deletes the release branch. A run that stopped can run again: it skips
-    /// the crates it finds published. Fails when GitHub has no release of the
-    /// version, or its tag is on another commit.
+    /// Checks that `crates` can be published as the version from this commit,
+    /// and returns what to do to the draft, as it is on GitHub now. Fails when
+    /// the version is released, when the draft is of a commit this one lacks, or
+    /// when `summary` is given for an existing draft.
+    fn plan(&self, crates: &Crates, summary: Option<&str>) -> Result<Plan> {
+        crates.check()?;
+        crates.unpublished(self.version, &self.commit)?;
+        let notes = self.notes(&self.commit)?;
+        let Some(draft) = GitHubRelease::find(self.workspace, self.version)? else {
+            return Ok(Plan {
+                draft: None,
+                body: Some(notes.body(summary)?),
+            });
+        };
+        ensure!(
+            draft.draft,
+            "{} is released: {}",
+            self.version,
+            draft.html_url
+        );
+        ensure!(
+            summary.is_none(),
+            "the draft keeps its notes: edit them at {}",
+            draft.html_url
+        );
+        self.git(&["merge-base", "--is-ancestor", &draft.commit, &self.commit])
+            .with_context(|| {
+                format!(
+                    "the draft is of {}, which {} lacks",
+                    draft.commit, self.commit
+                )
+            })?;
+        let body = (draft.commit != self.commit)
+            .then(|| anyhow::Ok(notes.update(&self.notes(&draft.commit)?, &draft.body)))
+            .transpose()?;
+        Ok(Plan {
+            draft: Some(draft),
+            body,
+        })
+    }
+
+    /// Publishes the crates of the reviewed draft from its commit, then the
+    /// draft, and deletes the release branch. A run that stopped can run again:
+    /// it skips the crates it finds published. Fails when GitHub has no release
+    /// of the version, or its tag is on another commit.
     pub fn publish(&self) -> Result<()> {
-        let crates = Crates::read(self.workspace)?;
         let release = GitHubRelease::find(self.workspace, self.version)?
             .with_context(|| format!("no draft of {0}: run `just release {0}`", self.version))?;
         if release.draft {
-            self.publish_draft(&crates, &release)?;
+            self.publish_draft(&release)?;
         }
         if self.dry_run {
             return Ok(());
         }
         let tagged = self.remote(&format!("refs/tags/{}", self.version.tag()))?;
         ensure!(
-            tagged.as_deref() == Some(&self.commit),
+            tagged.as_ref() == Some(&release.commit),
             "{} is on {tagged:?}, not {}",
             self.version.tag(),
-            self.commit
+            release.commit
         );
         let branch = self.branch();
         if self.remote(&format!("refs/heads/{branch}"))?.is_some() {
@@ -241,48 +317,69 @@ impl<'a> Release<'a> {
         Ok(())
     }
 
-    /// Checks that `draft` is of the commit checked out, complete and built
-    /// from it, then publishes `crates` and the draft.
-    fn publish_draft(&self, crates: &Crates, draft: &GitHubRelease) -> Result<()> {
+    /// Checks that `draft` is complete and built from its commit, then publishes
+    /// the crates of that commit, and the draft.
+    fn publish_draft(&self, draft: &GitHubRelease) -> Result<()> {
+        let commit = &draft.commit;
+        println!("publishing {} from {commit}", self.version);
+        self.git(&["merge-base", "--is-ancestor", commit, "origin/main"])
+            .with_context(|| format!("the draft is of {commit}, which origin/main lacks"))?;
+        let checkout = Checkout::new(self.workspace, commit)?;
+        let crates = Crates::read(checkout.workspace())?;
+        let version = crates.version()?;
         ensure!(
-            draft.commit == self.commit,
-            "the draft is of {0}, not {1}: run `git switch --detach {0}` to publish it, or `just release {2}` to move it",
-            draft.commit,
-            self.commit,
+            version == self.version,
+            "the draft of {} is of {commit}, whose version is {version}",
             self.version
         );
         Notes::check_complete(&draft.body)?;
         let tagged = self.remote(&format!("refs/tags/{}", self.version.tag()))?;
         ensure!(
-            tagged.as_ref().is_none_or(|tagged| *tagged == self.commit),
+            tagged.as_ref().is_none_or(|tagged| tagged == commit),
             "{} is on {tagged:?} already",
             self.version.tag()
         );
         crates.check()?;
-        let unpublished = crates.unpublished(self.version, &self.commit)?;
+        let unpublished = crates.unpublished(self.version, commit)?;
         let scratch = tempfile::tempdir()?;
-        GitHubRelease::check_files(self.workspace, self.version, &self.commit, scratch.path())?;
+        GitHubRelease::check_files(self.workspace, self.version, commit, scratch.path())?;
 
         if !unpublished.is_empty() {
+            self.check_unmoved(draft)?;
             self.steps.step(
-                self.workspace
+                checkout
+                    .workspace()
                     .command("cargo")
+                    .env("CARGO_TARGET_DIR", self.workspace.target_dir()?)
                     .args(["publish", "--locked"])
                     .args(Crates::selection(unpublished)),
             )?;
         }
         if !self.dry_run {
             ensure!(
-                crates.unpublished(self.version, &self.commit)?.is_empty(),
+                crates.unpublished(self.version, commit)?.is_empty(),
                 "crates.io doesn't list every crate yet: run this again in a minute"
             );
         }
+        self.check_unmoved(draft)?;
         Ok(self.steps.step(
             self.workspace
                 .command("gh")
                 .args(["api", "--method", "PATCH", "--silent", &draft.endpoint()])
                 .args(["--field", "draft=false"]),
         )?)
+    }
+
+    /// Fails when `draft` was published, deleted or moved to another commit
+    /// since it was read.
+    fn check_unmoved(&self, draft: &GitHubRelease) -> Result<()> {
+        ensure!(
+            GitHubRelease::find(self.workspace, self.version)?
+                .is_some_and(|now| now.draft && now.commit == draft.commit),
+            "the draft changed while it was being published: review it at {}, then run this again",
+            draft.html_url
+        );
+        Ok(())
     }
 
     /// The branch that holds the commit to release while it is checked.
@@ -312,7 +409,7 @@ impl<'a> Release<'a> {
             .git(&["tag", "--merged", commit, "--list", "v*"])?
             .lines()
             .filter_map(|tag| tag.strip_prefix('v')?.parse().ok())
-            .filter(|version: &Version| *version < self.version)
+            .filter(|version| *version < self.version && self.released.contains(version))
             .max();
         let notes = Notes::read(self.workspace, previous, commit)?;
         ensure!(
@@ -382,14 +479,9 @@ impl<'a> Release<'a> {
     /// Commits the version in a worktree of its own, then pushes `branch`
     /// and opens its pull request.
     fn open_version_pull_request(&self, branch: &str) -> Result<()> {
-        let scratch = tempfile::tempdir()?;
-        let root = scratch.path().join("origin");
-        let checkout = root.to_string_lossy();
-        self.git(&["worktree", "add", "--detach", &checkout, &self.commit])?;
+        let checkout = Checkout::new(self.workspace, &self.commit)?;
         let title = format!("chore: release Origin {}", self.version);
-        let pushed = Self::commit_version(Workspace::new(&root), self.version, &title, branch);
-        self.git(&["worktree", "remove", "--force", &checkout])?;
-        pushed?;
+        Self::commit_version(checkout.workspace(), self.version, &title, branch)?;
         let body = format!(
             "## What and why\n\nSets the version to {}. `just release` waits for this to merge, then drafts the release from the merge commit.\n\n## Testing\n\n`just release` checks the merge commit before it drafts the release.\n",
             self.version
