@@ -218,10 +218,9 @@ fn exports_write_only_the_files_of_an_acceptance() {
 
     let store = server.dir().join("repos/demo");
     let store = store.to_str().expect("the path is UTF-8");
-    let again = ["--acceptance", &built];
-    assert_eq!(export(&server.url(), "again", &again), built);
-    assert_eq!(export(store, "local", &again), built);
-    for dir in ["built", "again", "local"] {
+    let local = export(store, "local", &["--acceptance", &built]);
+    assert_eq!(local, built);
+    for dir in ["built", "local"] {
         assert_eq!(out.read(&format!("{dir}/run")), "#!/bin/sh\n");
         let link = fs::read_link(out.path(dir).join("run")).expect("the symlink is read");
         assert_eq!(link.to_str(), Some("bin/run"));

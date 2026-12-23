@@ -287,11 +287,7 @@ impl Repo {
 
     /// Fetches the trees and blobs of a record's whole snapshot, part after
     /// part, but for the content the server withholds from the caller.
-    ///
-    /// # Errors
-    ///
-    /// Fails like [`Repo::fetch_snapshot`].
-    pub async fn whole_snapshot(&self, record: RecordId) -> Result<Pack, Error> {
+    async fn whole_snapshot(&self, record: RecordId) -> Result<Pack, Error> {
         let mut request = FetchSnapshot::whole(record);
         let mut pack = Pack::default();
         loop {
