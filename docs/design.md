@@ -1215,8 +1215,9 @@ still need a divergence notice.
   checked against its id. The acceptance must be in the target's log, since a
   failed landing can leave one that isn't, but its signature isn't verified:
   that takes the policy chain, which `clone` fetches. The files are written
-  beside the destination, which is renamed into place once complete. Withheld content fails the export, since a build
-  of part of an acceptance would say nothing about it.
+  beside the destination, which is renamed into place once complete. Withheld
+  content fails the export, since a build of part of an acceptance would say
+  nothing about it.
 
 Blobs and trees only ever leave a server through a snapshot walk. That walk
 filters by read access, and is marked durably on the receiving side so an

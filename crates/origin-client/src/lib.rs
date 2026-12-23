@@ -307,8 +307,8 @@ impl Repo {
     /// # Errors
     ///
     /// Fails if the repository has no such target or acceptance, the acceptance
-    /// isn't in the target's log, the caller may not read every file, or the server
-    /// cannot be reached, refuses a request or sends invalid objects.
+    /// isn't in the target's log, the caller may not read every file, or the
+    /// server cannot be reached, refuses a request or sends invalid objects.
     pub async fn export(
         &self,
         target: &TargetName,
