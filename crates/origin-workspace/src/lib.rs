@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use origin_core::store::{Store, StoreError};
 use origin_core::tree::Snapshots;
 use origin_platform::Native;
-use origin_shared::{ParseIdError, Source, TreeEntry, TreeId};
+use origin_shared::{EntryKind, ParseIdError, Source, TreeEntry, TreeId};
 
 pub use origin_core::config::{ConfigError, Tokens};
 pub use origin_shared::{Base, RepoPath, RevisionId, TargetName};
@@ -198,10 +198,12 @@ impl Workspace {
                 (Some(entry), Some((file, _))) => {
                     if !Scanner::<Native>::holds(path, &file, entry)? {
                         PathStatus::Modified
-                    } else if self.store.try_read(entry.id)?.is_some() {
-                        PathStatus::Recoverable
-                    } else {
+                    } else if self.store.try_read(entry.id)?.is_none() {
                         PathStatus::Unstored
+                    } else if entry.kind == EntryKind::Symlink {
+                        PathStatus::RecoverableLink
+                    } else {
+                        PathStatus::Recoverable
                     }
                 }
             })
@@ -247,9 +249,13 @@ impl Workspace {
 /// The state of a file, compared with the recorded revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathStatus {
-    /// It is as recorded, and the repository holds its content. Only this one
-    /// is safe to delete or overwrite.
+    /// It is a file as recorded, and the repository holds its content. Only this
+    /// one is safe to overwrite.
     Recoverable,
+    /// It is a symlink as recorded, and the repository holds its target path. It
+    /// is safe to delete or replace, but writing through it changes the file it
+    /// points to, which has its own status.
+    RecoverableLink,
     /// It is as recorded, but the repository lacks its content.
     Unstored,
     /// Its content or kind differs from the recorded one.
@@ -273,7 +279,11 @@ impl PathStatus {
     pub fn is_tracked(self) -> bool {
         matches!(
             self,
-            Self::Recoverable | Self::Unstored | Self::Modified | Self::Deleted
+            Self::Recoverable
+                | Self::RecoverableLink
+                | Self::Unstored
+                | Self::Modified
+                | Self::Deleted
         )
     }
 }

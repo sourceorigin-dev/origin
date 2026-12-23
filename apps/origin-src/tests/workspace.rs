@@ -176,6 +176,7 @@ fn only_files_the_repository_can_restore_are_recoverable() {
     repo.write("kept", "kept\n");
     repo.write("lost", "lost\n");
     repo.write("dir/file", "file\n");
+    symlink("kept", repo.path("link")).expect("the link is made");
     repo.ok(&["describe", "First"]);
     let elsewhere = tempfile::tempdir().expect("a temporary directory is created");
     fs::rename(repo.path("dir"), elsewhere.path().join("dir")).expect("the directory moves");
@@ -184,6 +185,7 @@ fn only_files_the_repository_can_restore_are_recoverable() {
 
     let workspace = open(repo.root());
     assert_eq!(status(&workspace, "kept"), PathStatus::Recoverable);
+    assert_eq!(status(&workspace, "link"), PathStatus::RecoverableLink);
     assert_eq!(status(&workspace, "lost"), PathStatus::Unstored);
     assert_eq!(status(&workspace, "dir/file"), PathStatus::Deleted);
     assert_eq!(status(&workspace, "dir"), PathStatus::Untracked);
