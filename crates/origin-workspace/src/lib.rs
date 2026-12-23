@@ -25,13 +25,16 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use origin_core::store::{Store, StoreError};
+use origin_core::store::Store;
 use origin_core::tree::Snapshots;
 use origin_platform::Native;
 use origin_shared::{EntryKind, ParseIdError, Source, TreeEntry, TreeId};
 
 pub use origin_core::config::{ConfigError, Tokens};
+pub use origin_core::store::StoreError;
 pub use origin_shared::{Base, RepoPath, RevisionId, TargetName};
+
+pub use scan::ScanError;
 
 #[doc(hidden)]
 pub mod access;
@@ -41,7 +44,7 @@ pub mod layout;
 pub mod scan;
 
 use layout::Layout;
-use scan::{ScanError, Scanner, StatCache};
+use scan::{Scanner, StatCache};
 
 /// A working copy, as of the revision it was on when opened.
 ///
@@ -195,16 +198,16 @@ impl Workspace {
             let recorded = Snapshots::new(&self.store)
                 .entry_at(self.snapshot, path)?
                 .and_then(TreeEntry::file);
-            let found = self
-                .scanner()
-                .spelled(path)?
-                .filter(|(_, metadata)| !metadata.is_dir());
+            let found = self.scanner().spelled(path)?;
             Ok(match (recorded, found) {
                 (None, None) => PathStatus::Absent,
+                (None, Some((_, metadata))) if metadata.is_dir() => PathStatus::Directory,
                 (None, Some(_)) => PathStatus::Untracked,
                 (Some(_), None) => PathStatus::Deleted,
-                (Some(entry), Some((file, _))) => {
-                    if !Scanner::<Native>::holds(path, &file, entry)? {
+                (Some(entry), Some((file, metadata))) => {
+                    if metadata.is_dir() || !self.scanner().lists(path)? {
+                        PathStatus::Deleted
+                    } else if !Scanner::<Native>::holds(path, &file, entry)? {
                         PathStatus::Modified
                     } else if self.store.try_read(entry.id)?.is_none() {
                         PathStatus::Unstored
@@ -268,13 +271,17 @@ pub enum PathStatus {
     Unstored,
     /// Its content or kind differs from the recorded one.
     Modified,
-    /// It was recorded, but no file is there now. The path may be a directory,
-    /// or lead through a symlink.
+    /// It was recorded, but no file with that exact name is there now. The path
+    /// may be a directory, lead through a symlink, or, on a case-insensitive
+    /// volume, find a file whose name differs in case.
     Deleted,
     /// It is on disk but wasn't recorded, whether or not it is ignored.
     Untracked,
-    /// It wasn't recorded, and no file is there now. The path may be a
-    /// directory, or lead through a symlink.
+    /// It is a directory, which origin doesn't track itself. It may hold files
+    /// of any status.
+    Directory,
+    /// It wasn't recorded, and nothing is there now. The path may lead through a
+    /// symlink.
     Absent,
     /// The user may not read the path, so origin doesn't track what is there.
     Withheld,
@@ -342,7 +349,7 @@ pub enum Error {
         /// Why it doesn't parse.
         source: serde_json::Error,
     },
-    /// A metadata file cannot be accessed.
+    /// A file or directory cannot be accessed.
     #[error("cannot access {}", path.display())]
     Io {
         /// The file.

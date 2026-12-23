@@ -94,9 +94,9 @@ impl<'a, P: Platform> Scanner<'a, P> {
         Self { root, store }
     }
 
-    /// Returns where `path` is on disk and its metadata, looked up by its own
-    /// spelling, or none if it is the root, missing, or reached through a
-    /// symlink or a file.
+    /// Returns where `path` is on disk and its metadata, or none if it is the
+    /// root, missing, or reached through a symlink or a file. A
+    /// case-insensitive volume also finds names that differ in case.
     ///
     /// # Errors
     ///
@@ -115,6 +115,33 @@ impl<'a, P: Platform> Scanner<'a, P> {
             }
         }
         Ok(found.map(|metadata| (file, metadata)))
+    }
+
+    /// Whether the directories on the way to `path` list its exact name, even on
+    /// a case-insensitive volume.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a directory cannot be read.
+    pub fn lists(&self, path: &RepoPath) -> Result<bool, ScanError> {
+        let mut dir = self.root.to_path_buf();
+        for component in path.components() {
+            let names = fs::read_dir(&dir)
+                .and_then(|entries| {
+                    entries
+                        .map(|entry| Ok(entry?.file_name()))
+                        .collect::<io::Result<Vec<_>>>()
+                })
+                .map_err(|source| ScanError::Io {
+                    path: dir.clone(),
+                    source,
+                })?;
+            if !names.iter().any(|name| name == component) {
+                return Ok(false);
+            }
+            dir.push(component);
+        }
+        Ok(true)
     }
 
     /// Lists the files tracked in `base` that are still on disk, and new files

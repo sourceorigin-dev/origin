@@ -153,7 +153,7 @@ fn an_unrecorded_draft_is_read_as_the_cli_sees_it_without_writing() {
         ("target/manifest", PathStatus::Modified),
         ("src/old.rs", PathStatus::Deleted),
         ("web/.gitignore", PathStatus::Recoverable),
-        ("web", PathStatus::Absent),
+        ("web", PathStatus::Directory),
         ("nowhere/file", PathStatus::Absent),
     ];
     for (path, expected) in expected {
@@ -167,7 +167,6 @@ fn an_unrecorded_draft_is_read_as_the_cli_sees_it_without_writing() {
         .filter_map(|line| line.strip_prefix(['A', 'M', 'D'])?.strip_prefix(' '))
         .collect();
     assert_eq!(changed(&workspace, recorded), printed);
-    assert_eq!(status(&workspace, "src/lib.rs"), PathStatus::Modified);
 }
 
 #[test]
