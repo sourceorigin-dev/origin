@@ -158,6 +158,37 @@ impl Repo {
         repo
     }
 
+    /// Returns a copy of `tests/fixtures/layout-1`, a repository in store layout 1,
+    /// owned by a new user, `ada`, with its working copy's files. It holds landed
+    /// changes in a pack, an op log, a statement, and the working copy's change,
+    /// which waits to land on `main`.
+    pub fn layout_1() -> Self {
+        let repo = Self::empty(&User::new("ada"));
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layout-1");
+        Self::copy_dir(&fixture, &repo.path(".origin"));
+        for shard in 0..=u8::MAX {
+            fs::create_dir_all(repo.path(&format!(".origin/objects/loose/{shard:02x}")))
+                .expect("the shard is created");
+        }
+        repo.write("file", "three\n");
+        repo.write("src/main.rs", "fn main() {}\n");
+        repo
+    }
+
+    /// Copies the files under `from` to `to`, creating the directories.
+    fn copy_dir(from: &Path, to: &Path) {
+        fs::create_dir_all(to).expect("the directory is created");
+        for entry in fs::read_dir(from).expect("the directory is listed") {
+            let entry = entry.expect("the entry is read");
+            let to = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                Self::copy_dir(&entry.path(), &to);
+            } else {
+                fs::copy(entry.path(), to).expect("the file is copied");
+            }
+        }
+    }
+
     fn empty(user: &User) -> Self {
         Self {
             dir: tempfile::tempdir().expect("a temporary directory is created"),

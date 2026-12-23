@@ -14,7 +14,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use common::Repo;
+use common::{Repo, User};
 use origin_platform::Native;
 use origin_shared::{
     ChangeId, EncodedObject, Kind, Record, Revision, RevisionId, Statement, StatementId, Verdict,
@@ -582,17 +582,64 @@ fn a_statement_takes_its_details_as_text_or_from_stdin() {
 }
 
 #[test]
-fn unknown_layouts_are_never_reinitialized() {
-    let repo = Repo::new();
-    let marker = ".origin/layout";
-    assert_eq!(repo.read(marker), "1\n");
-    for version in ["2\n", "0\n", "1", "broken"] {
-        repo.write(marker, version);
+fn layout_1_repositories_stay_readable() {
+    let repo = Repo::layout_1();
+    let revision = repo.revision();
+    let history = "◆ main #2 3c5fdcc5aad5\n    84db314896d9 Second change\n\
+                   ◆ main #1 8d9db7f3bba6\n    2c31053f647e First change\n\
+                   ◆ main #0 e851c2a5fda1\n";
+    let read = |repo: &Repo| {
+        assert!(repo.ok(&["log", "main"]).ends_with(history));
         assert!(
-            repo.fails(&["status"])
-                .contains("unsupported repository layout")
+            repo.ok(&["log", "policy"])
+                .contains("◆ policy #1 945b57e4e00c\n    878dbd98c369 Require tests\n")
         );
-        assert_eq!(repo.read(marker), version);
+    };
+    read(&repo);
+    assert_eq!(
+        repo.ok(&["status"]),
+        "Working copy: 859d3168eb5e Waits for a test\nOn top of: main #2\nM file\n"
+    );
+    assert_eq!(repo.revision(), revision);
+    assert!(
+        repo.ok(&["land", "--status"])
+            .contains("change 859d3168eb5e on `main` waits for ci.test pass")
+    );
+    assert!(
+        repo.ok(&["statements", "692e6ec628a3"])
+            .contains("Looks good")
+    );
+    assert!(repo.ok(&["op", "log"]).contains("origin land\n"));
+
+    repo.ok(&["new", "Continue"]);
+    repo.ok(&["gc"]);
+    repo.ok(&["index", "rebuild"]);
+    read(&repo);
+    let url = repo.root().to_str().expect("the path is UTF-8");
+    let clone = Repo::clone(&User::new("bob"), url, &[]);
+    assert!(
+        clone
+            .ok(&["log", "main"])
+            .contains("◆ main #2 3c5fdcc5aad5\n")
+    );
+    assert_eq!(clone.read("file"), "one\ntwo\n");
+}
+
+#[test]
+fn unsupported_layouts_are_refused_and_never_reinitialized() {
+    let repo = Repo::layout_1();
+    let marker = ".origin/layout";
+    for (layout, expected) in [
+        ("2\n", "please update your Origin client"),
+        ("10\nupgrading\n", "please update your Origin client"),
+        ("2", "malformed repository layout"),
+        ("1\n\n", "malformed repository layout"),
+        ("broken", "malformed repository layout"),
+    ] {
+        repo.write(marker, layout);
+        let error = repo.fails(&["status"]);
+        assert!(error.contains(expected), "{layout:?}: {error}");
+        assert_eq!(repo.read(marker), layout);
     }
     fs::remove_file(repo.path(marker)).expect("the marker is removed");
     assert!(repo.fails(&["status"]).contains("unversioned"));

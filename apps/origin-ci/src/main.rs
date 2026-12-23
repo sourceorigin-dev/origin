@@ -130,7 +130,7 @@ impl Cli {
                         }),
                     ) => (
                         url,
-                        Some(Store::new(repository, Native::default()).repository_id()?),
+                        Some(Store::open_writable(repository, Native::default())?.repository_id()?),
                     ),
                     _ => bail!("give the worker a --remote"),
                 };
