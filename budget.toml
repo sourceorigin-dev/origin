@@ -6,7 +6,6 @@ origin-core = 5
 origin-platform = 0
 origin-shared = 5
 origin-src = 3
-origin-workspace = 1
 
 [wall-clock]
 origin-ci = 6

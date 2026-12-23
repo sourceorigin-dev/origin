@@ -140,8 +140,8 @@ impl StatCache {
 
     /// Encodes the cache as `magic scanned_at:i64 has_root:u8
     /// [root:[u8; 32]]`, then, for each file, `path_len:u32 path kind:u8
-    /// size:u64 mtime:i64 ctime:i64 inode:u64 id:[u8; 32]`.
-    #[expect(clippy::expect_used, reason = "Paths are shorter than 4 GiB.")]
+    /// size:u64 mtime:i64 ctime:i64 inode:u64 id:[u8; 32]`. Leaves out a file
+    /// whose path is too long for its length, which the next scan rehashes.
     fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(48 + self.files.len() * 96);
         out.extend_from_slice(Self::MAGIC);
@@ -154,7 +154,9 @@ impl StatCache {
             None => out.push(0),
         }
         for (path, (stat, id)) in &self.files {
-            let path_len = u32::try_from(path.len()).expect("paths are shorter than 4 GiB");
+            let Ok(path_len) = u32::try_from(path.len()) else {
+                continue;
+            };
             out.extend_from_slice(&path_len.to_le_bytes());
             out.extend_from_slice(path.as_bytes());
             out.push(stat.kind as u8);
