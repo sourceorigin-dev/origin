@@ -150,36 +150,38 @@ impl Workspace {
     /// Fails with [`Error::NoBase`] if the stack builds on none, or if a record
     /// on the way cannot be read.
     pub fn base_on(&self, target: &TargetName) -> Result<Base, Error> {
-        let mut base = Base::Revision(self.revision);
-        let start = loop {
-            match base {
-                Base::Revision(id) => base = self.store.get(id)?.base,
-                Base::Acceptance(id) => break id,
+        self.settled(|| {
+            let mut base = Base::Revision(self.revision);
+            let start = loop {
+                match base {
+                    Base::Revision(id) => base = self.store.get(id)?.base,
+                    Base::Acceptance(id) => break id,
+                }
+            };
+            let wanted = target.id();
+            let mut newest = None;
+            let mut seen = HashSet::new();
+            let mut next = vec![start];
+            while let Some(id) = next.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                let record = self.store.get(id)?;
+                let body = record.body();
+                if body.target == wanted {
+                    newest = newest.max(Some((body.seq, id)));
+                    continue;
+                }
+                next.extend(body.prev);
+                next.extend(body.landed.iter().filter_map(|source| match *source {
+                    Source::Target(landed) => Some(landed),
+                    Source::Revision(_) => None,
+                }));
             }
-        };
-        let wanted = target.id();
-        let mut newest = None;
-        let mut seen = HashSet::new();
-        let mut next = vec![start];
-        while let Some(id) = next.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let record = self.store.get(id)?;
-            let body = record.body();
-            if body.target == wanted {
-                newest = newest.max(Some((body.seq, id)));
-                continue;
-            }
-            next.extend(body.prev);
-            next.extend(body.landed.iter().filter_map(|source| match *source {
-                Source::Target(landed) => Some(landed),
-                Source::Revision(_) => None,
-            }));
-        }
-        newest
-            .map(|(_, id)| Base::Acceptance(id))
-            .ok_or_else(|| Error::NoBase(target.clone()))
+            newest
+                .map(|(_, id)| Base::Acceptance(id))
+                .ok_or_else(|| Error::NoBase(target.clone()))
+        })
     }
 
     /// Returns the state of the file at `path`, reading its content. Another

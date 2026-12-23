@@ -35,7 +35,21 @@ pub struct UserConfig {
 
 /// The tokens to send servers, by URL. Debug output never shows them.
 #[derive(Clone, Default, Deserialize)]
+#[serde(from = "BTreeMap<String, String>")]
 pub struct Tokens(BTreeMap<String, String>);
+
+impl From<BTreeMap<String, String>> for Tokens {
+    /// Takes the token of each server by its URL, with or without a slash at the
+    /// end.
+    fn from(tokens: BTreeMap<String, String>) -> Self {
+        Self(
+            tokens
+                .into_iter()
+                .map(|(server, token)| (server.trim_end_matches('/').to_owned(), token))
+                .collect(),
+        )
+    }
+}
 
 impl Tokens {
     /// Loads the tokens of `config.toml`, none if it's missing.
@@ -100,24 +114,17 @@ impl ConfigFile {
             .ok_or(ConfigError::NoDir)
     }
 
-    /// Reads `config.toml` in `dir`, empty if missing, without the slashes that
-    /// end its server URLs. Fails if it cannot be read or is invalid.
+    /// Reads `config.toml` in `dir`, empty if missing. Fails if it cannot be read
+    /// or is invalid.
     fn read(dir: &Path) -> Result<Self, ConfigError> {
         let path = dir.join(Self::NAME);
-        let mut file: Self = match fs::read_to_string(&path) {
+        match fs::read_to_string(&path) {
             Ok(content) => {
-                toml::from_str(&content).map_err(|source| ConfigError::Toml { path, source })?
+                toml::from_str(&content).map_err(|source| ConfigError::Toml { path, source })
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Self::default(),
-            Err(source) => return Err(ConfigError::Io { path, source }),
-        };
-        file.tokens.0 = file
-            .tokens
-            .0
-            .into_iter()
-            .map(|(server, token)| (server.trim_end_matches('/').to_owned(), token))
-            .collect();
-        Ok(file)
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(source) => Err(ConfigError::Io { path, source }),
+        }
     }
 }
 

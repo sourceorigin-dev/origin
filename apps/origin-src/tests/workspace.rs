@@ -300,8 +300,7 @@ grants = { all = "none", "user:alice" = "write" }
         ("alice", PathStatus::Recoverable),
         ("bob", PathStatus::Withheld),
     ] {
-        let tokens = format!("{:?} = {:?}", server.base, Server::token(user));
-        let tokens = toml::from_str(&tokens).expect("the tokens parse");
+        let tokens = Tokens::from(BTreeMap::from([(server.base.clone(), Server::token(user))]));
         let workspace = Workspace::discover(alice.root(), &tokens).expect("the working copy opens");
         assert_eq!(status(&workspace, "secrets/key"), expected, "{user}");
     }
