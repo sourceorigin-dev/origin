@@ -148,8 +148,9 @@ impl Workspace {
     /// # Errors
     ///
     /// Fails with [`Error::NoBase`] if the stack builds on none, or if a record
-    /// on the way cannot be read. A shallow clone fails only if the history it
-    /// holds has no such acceptance.
+    /// on the way cannot be read. Fails with [`Error::Shallow`] if a clone lacks
+    /// some of the history, unless the stack's own acceptance is on `target` or
+    /// landed one of its acceptances.
     pub fn base_on(&self, target: &TargetName) -> Result<Base, Error> {
         self.settled(|| {
             let mut base = Base::Revision(self.revision);
@@ -160,7 +161,7 @@ impl Workspace {
                 }
             };
             let wanted = target.id();
-            let (mut newest, mut missing) = (None, None);
+            let (mut newest, mut shallow) = (None, false);
             let mut seen = HashSet::new();
             let mut next = vec![start];
             while let Some(id) = next.pop() {
@@ -169,8 +170,8 @@ impl Workspace {
                 }
                 let record = match self.store.get(id) {
                     Ok(record) => record,
-                    Err(error @ StoreError::NotFound(_)) => {
-                        missing.get_or_insert(error);
+                    Err(StoreError::NotFound(_)) => {
+                        shallow = true;
                         continue;
                     }
                     Err(error) => return Err(error.into()),
@@ -186,10 +187,14 @@ impl Workspace {
                     Source::Revision(_) => None,
                 }));
             }
-            match (newest, missing) {
-                (Some((_, id)), _) => Ok(Base::Acceptance(id)),
-                (None, Some(error)) => Err(error.into()),
-                (None, None) => Err(Error::NoBase(target.clone())),
+            let landed = |id| {
+                let start = self.store.get(start)?;
+                Ok::<_, Error>(start.body().landed.contains(&Source::Target(id)))
+            };
+            match newest {
+                Some((_, id)) if !shallow || landed(id)? => Ok(Base::Acceptance(id)),
+                _ if shallow => Err(Error::Shallow(target.clone())),
+                _ => Err(Error::NoBase(target.clone())),
             }
         })
     }
@@ -348,6 +353,12 @@ pub enum Error {
     /// The working copy builds on no acceptance of the target.
     #[error("the working copy builds on no acceptance of target `{0}`")]
     NoBase(TargetName),
+    /// The clone lacks history that may hold a newer base on the target.
+    #[error(
+        "this clone lacks the history to find the base on target `{0}`: compare with a revision \
+         or an acceptance instead"
+    )]
+    Shallow(TargetName),
     /// A file doesn't hold a revision id.
     #[error("{} is not a revision id", path.display())]
     Malformed {

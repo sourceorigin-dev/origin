@@ -251,20 +251,35 @@ fn bases_follow_the_stack_across_targets_and_workspaces() {
 }
 
 #[test]
-fn a_shallow_clone_finds_the_base_it_holds() {
+fn a_shallow_clone_never_guesses_a_base() {
     let repo = Repo::new();
     repo.write("shared", "1\n");
     repo.ok(&["land"]);
-    repo.ok(&["target", "new", "feature", "--from", "main"]);
-    repo.write("later", "1\n");
-    repo.ok(&["land"]);
-    repo.ok(&["land", "--from", "main", "--onto", "feature"]);
+    for target in ["feature", "sibling"] {
+        repo.ok(&["target", "new", target, "--from", "main"]);
+    }
+    let sync = |file: &str, target: &str| {
+        repo.write(file, "1\n");
+        repo.ok(&["land"]);
+        repo.ok(&["land", "--from", "main", "--onto", target]);
+    };
+    sync("early", "sibling");
+    sync("late", "feature");
+    let clone = || {
+        let url = repo.root().to_str().expect("the path is UTF-8");
+        Repo::clone(&User::new("bob"), url, &["--target", "feature"])
+    };
 
-    let url = repo.root().to_str().expect("the path is UTF-8");
-    let clone = Repo::clone(&User::new("bob"), url, &["--target", "feature"]);
-    clone.write("mine", "1\n");
-    let workspace = open(clone.root());
+    let synced = clone();
+    synced.write("mine", "1\n");
+    let workspace = open(synced.root());
     assert_eq!(changed(&workspace, base(&workspace, "main")), ["mine"]);
+
+    repo.ok(&["land", "--from", "sibling", "--onto", "feature"]);
+    let error = open(clone().root())
+        .base_on(&"main".parse().expect("the name is valid"))
+        .expect_err("only the older base is within reach");
+    assert!(matches!(error, Error::Shallow(_)), "{error}");
 }
 
 #[test]
