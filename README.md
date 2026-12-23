@@ -320,11 +320,16 @@ A clone remembers which repository it came from. If it moves, run
 `origin remote <new-url>` in the clone. The next connection checks that
 the new address still serves the same repository. If the name was reused
 for another repository, clone that one into a separate directory.
-Upgrade the server and CLI together. Layout v1 requires timestamped records
-and tagged signatures. To keep files from an unversioned prototype, export
-them with its original binary and import them into a new repository.
-See [repository identity](docs/design.md#repository-identity) and
-[on-disk layout](docs/design.md#on-disk).
+See [repository identity](docs/design.md#repository-identity).
+
+Each version of Origin reads every repository written by any version from
+0.1.0 up to itself. Formats change only in 0.x.0 releases, never in patch releases. If a
+command says `please update your Origin client`, a newer version wrote the
+repository. Install that version or a later one, then run the command again.
+Upgrade a server and its clients together when a release changes a format.
+To keep files from a prototype older than 0.1.0, export them with its original
+binary and import them into a new repository.
+See [compatibility](docs/design.md#compatibility).
 
 With a proxy prefix, the last two URL segments normally name the repository.
 Use `https://host/proxy/team/demo` for `team/demo` and

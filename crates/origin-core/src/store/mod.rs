@@ -16,8 +16,8 @@ use std::io;
 use std::num::NonZero;
 use std::panic;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -46,13 +46,19 @@ pub struct Store<P = Native> {
     /// The platform used for file operations.
     pub platform: P,
     packs: Arc<Packs>,
+    /// The lock on [`Store::IN_USE`], once the store is created or opened.
+    in_use: Arc<OnceLock<LockedFile>>,
     /// The actor that the op log records as the writer.
     pub(crate) actor: Actor,
     readable: Option<Arc<PathAccess>>,
 }
 
 impl<P: Platform> Store<P> {
-    const LAYOUT: &[u8] = b"1\n";
+    const LAYOUT: u32 = 1;
+
+    /// The file every process holds shared while it uses the store. An upgrade
+    /// holds it exclusively.
+    const IN_USE: &str = "in-use";
 
     /// The zstd compression level. It is low because higher levels shrink
     /// source code little and slow down every snapshot.
@@ -62,14 +68,16 @@ impl<P: Platform> Store<P> {
     /// removes it. Writes finish with their own files long before that.
     const STALE_TEMP: Duration = Duration::from_hours(1);
 
-    /// Opens the store in `root`, the `.origin` directory, on `platform`, for
-    /// reading.
+    /// Returns the store in `root`, the `.origin` directory, on `platform`, without
+    /// checking its layout or marking it in use. Create it with [`Store::init`].
+    /// Open an existing one with [`Store::open_writable`] instead.
     pub fn new(root: impl Into<PathBuf>, platform: P) -> Self {
         Self {
             root: root.into(),
             clock: origin_shared::Timestamp::now,
             platform,
             packs: Arc::default(),
+            in_use: Arc::default(),
             actor: Actor::default(),
             readable: None,
         }
@@ -113,29 +121,64 @@ impl<P: Platform> Store<P> {
     }
 
     /// Opens the storage in `root` for writing, refusing a network file
-    /// system.
+    /// system. Waits for a process upgrading it, then checks the layout again, and
+    /// keeps upgrades waiting until the last clone of the store is dropped.
     ///
     /// # Errors
     ///
-    /// Fails if the layout marker is missing or unsupported, or the file
-    /// system is remote or cannot be inspected.
+    /// Fails with [`StoreError::Newer`] if the store is in a newer layout,
+    /// [`StoreError::Layout`] if the layout marker is malformed, or
+    /// [`StoreError::Unversioned`] if it is missing. Also fails if the file system
+    /// is remote or cannot be inspected.
     pub fn open_writable(root: impl Into<PathBuf>, platform: P) -> Result<Self, StoreError> {
         let store = Self::new(root, platform);
-        let path = store.root.join("layout");
+        store.check_layout()?;
+        store.platform.check_writable(&store.root)?;
+        store.hold()?;
+        store.check_layout()?;
+        Ok(store)
+    }
+
+    /// Holds [`Store::IN_USE`] shared until the last clone of the store is
+    /// dropped, waiting for an upgrade in progress. Creates the file if needed.
+    fn hold(&self) -> Result<(), StoreError> {
+        let path = self.root.join(Self::IN_USE);
+        let lock = LockedFile::open(&self.platform, &path, LockMode::Shared)?;
+        self.in_use.get_or_init(|| lock);
+        Ok(())
+    }
+
+    /// Fails with [`StoreError::Newer`] if the store is in a newer layout,
+    /// [`StoreError::Layout`] if the layout marker is malformed, or
+    /// [`StoreError::Unversioned`] if it is missing.
+    fn check_layout(&self) -> Result<(), StoreError> {
+        let path = self.root.join("layout");
         match fs::read(&path) {
-            Ok(bytes) if bytes == Self::LAYOUT => {}
+            Ok(bytes) if bytes == Self::layout_marker().as_bytes() => Ok(()),
             Ok(bytes) => {
-                return Err(StoreError::Layout(
-                    String::from_utf8_lossy(&bytes).into_owned(),
-                ));
+                let marker = String::from_utf8_lossy(&bytes).into_owned();
+                let version = marker
+                    .split_once('\n')
+                    .and_then(|(line, _)| line.parse().ok());
+                Err(match version {
+                    Some(found) if found > Self::LAYOUT => StoreError::Newer {
+                        path: self.root.clone(),
+                        found,
+                        supported: Self::LAYOUT,
+                    },
+                    _ => StoreError::Layout(marker),
+                })
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(StoreError::Unversioned(path));
+                Err(StoreError::Unversioned(path))
             }
-            Err(source) => return Err(StoreError::io(&path, source)),
+            Err(source) => Err(StoreError::io(&path, source)),
         }
-        store.platform.check_writable(&store.root)?;
-        Ok(store)
+    }
+
+    /// The content of the `layout` file of a store in this layout.
+    fn layout_marker() -> String {
+        format!("{}\n", Self::LAYOUT)
     }
 
     /// Collects garbage: compacts the store, unless another compaction is
@@ -195,8 +238,9 @@ impl<P: Platform> Store<P> {
     ///
     /// # Errors
     ///
-    /// Fails if the store would be on a network file system, or if a directory
-    /// cannot be created or synced.
+    /// Fails if the root isn't empty or another process is creating a store in it,
+    /// if the store would be on a network file system, or if a directory cannot be
+    /// created or synced.
     pub fn init(&self) -> Result<(), StoreError> {
         fs::create_dir_all(&self.root).map_err(|source| StoreError::io(&self.root, source))?;
         self.platform.check_writable(&self.root)?;
@@ -207,6 +251,12 @@ impl<P: Platform> Store<P> {
         {
             return Err(StoreError::NotEmpty(self.root.clone()));
         }
+        let in_use = self.root.join(Self::IN_USE);
+        fs::File::create_new(&in_use).map_err(|source| match source.kind() {
+            io::ErrorKind::AlreadyExists => StoreError::NotEmpty(self.root.clone()),
+            _ => StoreError::io(&in_use, source),
+        })?;
+        self.hold()?;
         let loose = self.loose();
         for shard in 0..=u8::MAX {
             let shard = loose.join(format!("{shard:02x}"));
@@ -223,7 +273,7 @@ impl<P: Platform> Store<P> {
         }
         self.write_index(&[], &[], 0)?;
         let write = self.durable_write();
-        write.stage(self.root.join("layout"), Self::LAYOUT)?;
+        write.stage(self.root.join("layout"), Self::layout_marker().as_bytes())?;
         Ok(write.commit()?)
     }
 
@@ -852,9 +902,24 @@ pub enum StoreError {
     /// The repository has no layout marker.
     #[error("missing {}: unversioned repositories are unsupported", .0.display())]
     Unversioned(PathBuf),
-    /// A layout this build cannot read.
-    #[error("unsupported repository layout {0:?}, expected version 1 followed by a newline")]
+    /// The layout marker is malformed.
+    #[error("malformed repository layout {0:?}, expected a version followed by a newline")]
     Layout(String),
+    /// The store is in a layout newer than this version supports.
+    #[error(
+        "{} uses repository layout {found}, but Origin {} only supports layouts up to \
+         {supported}: please update your Origin client",
+        path.display(),
+        env!("CARGO_PKG_VERSION")
+    )]
+    Newer {
+        /// The store's directory.
+        path: PathBuf,
+        /// The store's layout.
+        found: u32,
+        /// The newest layout this version supports.
+        supported: u32,
+    },
     /// The store does not have the object.
     #[error("object {0} not found")]
     NotFound(ObjectId),
@@ -970,6 +1035,24 @@ pub(crate) mod tests {
         let store = Store::new(dir.path().join(".origin"), Native::default());
         store.init().expect("`init()` succeeds");
         (dir, store)
+    }
+
+    #[test]
+    fn stores_in_use_keep_upgrades_waiting() {
+        let (_dir, created) = store();
+        let path = created.root().join(Store::<Native>::IN_USE);
+        let upgrade = || {
+            LockedFile::try_open(&Native::default(), &path, LockMode::Exclusive)
+                .expect("the lock file opens")
+        };
+        assert!(upgrade().is_none());
+        let opened = Store::open_writable(created.root(), Native::default())
+            .expect("the store opens")
+            .clone();
+        drop(created);
+        assert!(upgrade().is_none());
+        drop(opened);
+        assert!(upgrade().is_some());
     }
 
     /// A platform that records each sync, in order, then performs it.

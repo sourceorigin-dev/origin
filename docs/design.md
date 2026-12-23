@@ -1573,21 +1573,18 @@ The main working copy keeps its store in `.origin/`. A server can keep the same
 store layout directly in the directory configured for the repository.
 
 The store's `layout` file contains exactly `1` and a newline. Initialization
-publishes it durably after creating the store. Local commands and servers
-refuse missing, malformed and unknown versions. Unversioned prototypes
-are disposable. Export their files with the old binary and initialize a
-new repository to keep working on those files.
-
-Version 1 is the first supported layout. There is no older migration to
-run. A future upgrade must lock the store, resume from the last durable
-version, perform each step idempotently and publish its new marker last.
-Layout versions describe where bytes live. Moving records preserves their
-bytes, IDs and signatures. A future record encoding must remain distinguishable
-from every existing encoding and keep the old decoders and verifiers.
+publishes it durably after creating the store. Every command and server checks
+it when it opens a store, before reading anything else there. In a working copy,
+a command first looks for `.origin/repository`, which names the store in another
+workspace. For a local remote, it first looks for `.origin` in the remote's
+directory, which is itself the store if there is none. So the format of
+`repository` can't change, and a store never has an entry of either name. See
+[Compatibility](#compatibility).
 
 ```
 .origin/
   layout                                 # storage layout version
+  in-use                                 # held shared by every process using the store
   identity                               # signed founding policy ID saved at clone
   objects/loose/<2 hex>/<62 hex>         # zstd objects, recently written
   objects/packs/<id>.{pack,idx}          # small objects, compacted
@@ -1626,9 +1623,9 @@ Another workspace's `.origin/` holds only `workspace`, `state`, `readable`,
   syncs the directories. Only then is anything published that refers to them.
   Statements are published before the revision they describe.
 - **Locking.** Records are immutable, so writing one needs no lock. Target
-  chains, queues, pushes, the index, the op log, the compactor and each
-  working copy's commands take `flock`s, which the kernel releases if the
-  process dies.
+  chains, queues, pushes, the index, the op log, the compactor, each working
+  copy's commands and every process using a store take `flock`s, which the
+  kernel releases if the process dies.
 - **Packs.** Statements are the bulk of the data, so loose objects of up to
   16 KiB are packed. The server compacts in the background once about 8,000
   have piled up, and `origin gc` compacts on demand.
@@ -1645,6 +1642,53 @@ Another workspace's `.origin/` holds only `workspace`, `state`, `readable`,
   `origin gc` removes the ones a crash left behind.
 - **Local filesystems only.** Writers refuse network file systems. A shared
   folder is a remote, never a live repository.
+
+### Compatibility
+
+Origin 0.1.0 is the first supported version. Every later version reads the
+history and the stores that 0.1.0 and the versions between them wrote. An older
+version doesn't have to read what a newer one writes, but it must say so.
+
+**What may change, and when.** Only 0.x.0 releases change a format. A patch
+release reads and writes exactly what its 0.x.0 release does.
+
+- Records are permanent. No release rewrites their bytes, IDs or signatures. A
+  new record encoding must be distinguishable from every existing one, and the
+  old decoders and verifiers stay.
+- Storage may move. `layout` is the version of the whole store. A release
+  raises it whenever it writes something to a store that older versions can't
+  read, a new record encoding included.
+- The headers of index, op log, pack and waiting landing files name versions
+  too. Changing one raises `layout` with it, so in a store whose `layout` is
+  supported, a header with another version is damage.
+- The stat cache, `state`, is disposable: one in another version is ignored and
+  written again.
+
+**A newer layout** stops the command before it reads or changes anything else in
+the store, and asks the user to update their Origin client. Only the first line
+decides whether a `layout` is newer, so a later version may write more after it.
+Anything else that isn't a version is reported as malformed. Stores without a
+`layout` file are prototypes from before 0.1.0. Export their files with the
+binary that made them and initialize a new repository.
+
+**Upgrading a store.** There is no older layout yet, so no upgrade exists. One
+must:
+
+1. Durably replace `layout` with the new version and a second line saying that
+   the upgrade isn't complete. Older versions then refuse to open the store, even
+   after a crash.
+2. Lock `in-use` exclusively until the upgrade is done. Every process holds it
+   shared while it uses the store, and checks `layout` before and after taking
+   it. So this waits only for the commands and servers already running. The
+   upgrade itself must not hold it shared, and no version replaces or deletes the
+   file.
+3. Move data in steps that can be repeated, so that running the upgrade again
+   resumes it. Records keep their bytes and IDs.
+4. Durably publish the plain new marker last.
+
+`apps/origin-src/tests/fixtures/layout-1` is a store in the first supported
+format, which the tests read, extend and clone. Once 0.1.0 is released it never
+changes. A release that raises `layout` adds a store of its own beside it.
 
 ### Frames
 
@@ -1870,6 +1914,8 @@ origin <plugin> ...                 # runs origin-<plugin>, e.g. `origin ci run`
 - **End-to-end tests** run the `origin` binary in temporary directories, over
   a real `origin serve` and over local paths.
 - **HTTP tests** drive every SDK method against a real server.
+- **Compatibility tests** read a stored repository in each supported layout, and
+  check that newer layouts are refused.
 - **OpenAPI:** `docs/openapi.json` must match the server; `just openapi`
   rewrites it.
 
