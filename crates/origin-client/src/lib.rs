@@ -305,15 +305,14 @@ impl Repo {
     }
 
     /// Fetches the files of `acceptance`, which must be one of `target`'s, or of
-    /// the target's tip if it is `None`. Needs only read access. Files the caller
-    /// may not read don't fail the fetch: [`Export::write_to`] fails on them. Checks
-    /// every object against its id, but doesn't verify the acceptance's signature.
+    /// the target's tip if it is `None`. Needs only read access. Checks every
+    /// object against its id, but doesn't verify the acceptance's signature.
     ///
     /// # Errors
     ///
     /// Fails if the repository has no such target or acceptance, the acceptance
-    /// is another target's, or the server cannot be reached, refuses a request or
-    /// sends invalid objects.
+    /// is another target's, the caller may not read every file, or the server
+    /// cannot be reached, refuses a request or sends invalid objects.
     pub async fn export(
         &self,
         target: &TargetName,
@@ -321,11 +320,13 @@ impl Repo {
     ) -> Result<Export, Error> {
         let id = match acceptance {
             Some(id) => id,
-            None => Export::tip(&self.targets().await?, target)?,
+            None => TargetInfo::tip(&self.targets().await?, target)
+                .ok_or_else(|| Error::UnknownTarget(target.clone()))?,
         };
-        let record = self.fetch_records(&Export::record(id)).await?.pack;
+        let ids = vec![id.into()];
+        let record = self.fetch_records(&FetchRecords { ids }).await?.pack;
         let contents = self.whole_snapshot(RecordId::Acceptance(id)).await?;
-        Export::new(target, id, &record, contents, self.whoami().await?)
+        Export::new(target, id, &record, contents, &self.whoami().await?)
     }
 
     /// The repository's name.
@@ -409,6 +410,9 @@ pub enum Error {
     /// The server sent invalid objects.
     #[error("the server sent invalid objects")]
     Pack(#[from] PackError),
+    /// The caller may not read the whole snapshot, or it is malformed.
+    #[error(transparent)]
+    Snapshot(#[from] SnapshotError),
     /// The repository has no such target.
     #[error("the remote has no target `{0}`")]
     UnknownTarget(TargetName),

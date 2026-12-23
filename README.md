@@ -60,7 +60,7 @@ origin remote [<url>]               # show or set an HTTPS or HTTP URL or a loca
 origin push [<change>...]           # share changes and the ones below them; lands nothing
 origin fetch [--target <t>] [--change <id>]  # new acceptances, and the records of known changes
 origin pull                         # fetch, then move the working copy onto its target's tip
-origin export <url> <dir> [--target <t>] [--acceptance <id>]  # an acceptance's files, for a build
+origin export <url> <dir> [--target <t>] [--acceptance <id>] [--repository <id>]  # an acceptance's files, for a build
 origin whoami | permissions         # who the remote thinks you are, and what you may do there
 origin token issue --scope "write src" [--ttl 1h]  # a short-lived token for an agent
 

@@ -1247,7 +1247,7 @@ async fn land_on_strict(server: &Server, seed: u8, files: &[(&str, &str)]) -> Ma
 }
 
 #[tokio::test]
-async fn exports_the_acceptance_selected_whole_or_not_at_all() {
+async fn exports_only_the_acceptance_selected_and_only_whole() {
     let server = Server::start().await;
     let old = [("README.md", "old"), ("src/lib.rs", "fn lib() {}")];
     land_on_strict(&server, 1, &old).await;
@@ -1298,17 +1298,11 @@ async fn exports_the_acceptance_selected_whole_or_not_at_all() {
     assert_eq!(read("tip/README.md").as_deref(), Some("new"));
     assert_eq!(read("tip/src/lib.rs"), None);
 
-    let partial = server.anonymous.export(&main, None).await;
-    let error = partial
-        .expect("the readable files are fetched")
-        .write_to(&out.path().join("partial"))
-        .expect_err("a file is withheld");
+    let error = server.anonymous.export(&main, None).await;
     assert!(
-        matches!(&error, SnapshotError::Withheld(path) if path.as_str() == "secrets"),
-        "{error}"
+        matches!(&error, Err(Error::Snapshot(SnapshotError::Withheld(path))) if path.as_str() == "secrets"),
+        "{error:?}"
     );
-    let entries = std::fs::read_dir(out.path()).expect("the directory is read");
-    assert_eq!(entries.count(), 3, "a failed export leaves nothing");
 
     let error = reader.export(&TargetName::POLICY, Some(tip.id)).await;
     assert!(matches!(error, Err(Error::OtherTarget { .. })), "{error:?}");

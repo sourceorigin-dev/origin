@@ -8,8 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use origin_shared::access::{Level, PathAccess, Rights};
-use origin_shared::api::{FetchRecords, TargetInfo};
+use origin_shared::access::Rights;
 use origin_shared::object::DecodeError;
 use origin_shared::pack::Pack;
 use origin_shared::{
@@ -20,7 +19,7 @@ use origin_shared::{
 use crate::Error;
 
 /// A snapshot a server sent: the trees and blobs the caller may read.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Snapshot {
     root: TreeId,
     objects: HashMap<ObjectId, EncodedObject>,
@@ -141,7 +140,7 @@ impl Snapshot {
 
 /// An acceptance and the files it holds, ready to be written to a directory.
 /// [`Repo::export`](crate::Repo::export) fetches one.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Export {
     /// The acceptance's id. Pass it to [`Repo::export`](crate::Repo::export) to
     /// fetch the same files again.
@@ -149,43 +148,25 @@ pub struct Export {
     /// The acceptance.
     pub acceptance: Acceptance,
     snapshot: Snapshot,
-    /// What the caller may read of the snapshot.
-    access: PathAccess,
 }
 
 impl Export {
-    /// Returns the tip of `target`, given every target of the repository.
+    /// Creates the export of the acceptance `id` of `target` from what any
+    /// transport fetched: `record`, which holds the acceptance, `contents`, its
+    /// whole snapshot, and the caller's `rights`. [`Repo::export`](crate::Repo::export)
+    /// does it over HTTP.
     ///
     /// # Errors
     ///
-    /// Fails if `targets` doesn't list the target.
-    pub fn tip(targets: &[TargetInfo], target: &TargetName) -> Result<AcceptanceId, Error> {
-        TargetInfo::tip(targets, target).ok_or_else(|| Error::UnknownTarget(target.clone()))
-    }
-
-    /// Returns the request for the record of the acceptance `id`, whose
-    /// response [`Export::new`] takes.
-    #[must_use]
-    pub fn record(id: AcceptanceId) -> FetchRecords {
-        FetchRecords {
-            ids: vec![id.into()],
-        }
-    }
-
-    /// Creates the export of the acceptance `id` of `target` from `record`, the
-    /// response to [`Export::record`], `contents`, its whole snapshot, and the
-    /// caller's `rights`. Whoever sees a repository reads all of its policy.
-    ///
-    /// # Errors
-    ///
-    /// Fails if `record` doesn't hold the acceptance, or it is malformed or of
-    /// another target.
+    /// Fails if `record` doesn't hold the acceptance, it is malformed or of
+    /// another target, or `contents` lacks a file or directory or has one the
+    /// caller may not read. Whoever sees a repository reads all of `policy`.
     pub fn new(
         target: &TargetName,
         id: AcceptanceId,
         record: &Pack,
         contents: Pack,
-        rights: Rights,
+        rights: &Rights,
     ) -> Result<Self, Error> {
         let acceptance: Acceptance = record
             .objects
@@ -200,37 +181,34 @@ impl Export {
                 target: target.clone(),
             });
         }
+        let snapshot = Snapshot::new(acceptance.body().state, contents);
+        let withheld = snapshot.entries()?.into_iter().find(|(path, entry)| {
+            let reads = *target == TargetName::POLICY || rights.paths.reads_entry(path, entry);
+            !reads || !snapshot.objects.contains_key(&entry.id)
+        });
+        if let Some((path, _)) = withheld {
+            return Err(SnapshotError::Withheld(path).into());
+        }
         Ok(Self {
             id,
-            snapshot: Snapshot::new(acceptance.body().state, contents),
             acceptance,
-            access: if *target == TargetName::POLICY {
-                PathAccess::uniform(Level::Read)
-            } else {
-                rights.paths
-            },
+            snapshot,
         })
     }
 
     /// Writes the files into `dir`, which must not exist, in a directory that
-    /// does. An empty `dir` made meanwhile is replaced. `dir` appears once every file is written, so a failure leaves nothing
-    /// there. A killed process can leave a `.origin-export-*` directory beside it,
-    /// which is safe to delete. The files aren't synced to disk, so a power loss
-    /// can damage them. Blocks on the file system.
+    /// does. `dir` appears once every file is written, replacing an empty
+    /// directory made meanwhile, so a failure leaves nothing there. A killed
+    /// process can leave a `.origin-export-*` directory beside it, which is safe
+    /// to delete. The files aren't synced to disk, so a power loss can damage
+    /// them. Blocks on the file system.
     ///
     /// # Errors
     ///
-    /// Fails if `dir` exists, the caller may not read a file or directory, an
-    /// object is malformed, or a file cannot be written.
+    /// Fails if `dir` exists, a blob is malformed, or a file cannot be written.
     pub fn write_to(&self, dir: &Path) -> Result<(), SnapshotError> {
         if dir.symlink_metadata().is_ok() {
             return Err(SnapshotError::Exists(dir.to_owned()));
-        }
-        let withheld = self.snapshot.entries()?.into_iter().find(|(path, entry)| {
-            !self.access.reads_entry(path, entry) || !self.snapshot.objects.contains_key(&entry.id)
-        });
-        if let Some((path, _)) = withheld {
-            return Err(SnapshotError::Withheld(path));
         }
         let parent = match dir.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,

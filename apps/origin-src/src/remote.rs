@@ -156,11 +156,14 @@ impl Remote {
     ) -> Result<Export, RemoteError> {
         let id = match acceptance {
             Some(id) => id,
-            None => Export::tip(&self.targets()?, target)?,
+            None => TargetInfo::tip(&self.targets()?, target)
+                .ok_or_else(|| origin_client::Error::UnknownTarget(target.clone()))?,
         };
-        let record = self.records(&Export::record(id))?.pack;
+        let ids = vec![id.into()];
+        let record = self.records(&FetchRecords { ids })?.pack;
         let contents = self.whole_snapshot(RecordId::Acceptance(id))?;
-        Ok(Export::new(target, id, &record, contents, self.whoami()?)?)
+        let rights = self.whoami()?;
+        Ok(Export::new(target, id, &record, contents, &rights)?)
     }
 
     /// Pins HTTP requests to `id` or checks the open local store against it.
