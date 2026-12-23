@@ -37,16 +37,16 @@ impl Fixture {
             ("tool", ""),
         ] {
             let publish = if name == "tool" {
-                "publish = false\n"
+                "publish = false"
             } else {
-                ""
+                "homepage.workspace = true"
             };
             fixture.write(
                 &format!("work/{name}/Cargo.toml"),
                 &format!(
                     "[package]\nname = \"{name}\"\nversion.workspace = true\n\
-                     homepage.workspace = true\nedition = \"2024\"\ndescription = \"A crate\"\n\
-                     license = \"MIT\"\nrepository = \"https://example.com\"\n{publish}\n{rest}"
+                     edition = \"2024\"\ndescription = \"A crate\"\n\
+                     license = \"MIT\"\nrepository = \"https://example.com\"\n{publish}\n\n{rest}"
                 ),
             );
             fixture.write(&format!("work/{name}/src/lib.rs"), "");
@@ -228,7 +228,7 @@ fn a_crate_without_the_homepage_or_with_a_taken_name_stops_the_release() {
         error.contains("alpha on crates.io isn't maintainer's"),
         "{error}"
     );
-    assert!(!error.contains("tool"), "{error}");
+    assert!(!error.contains("tool needs"), "{error}");
     assert!(!fixture.path("release").exists());
 }
 
