@@ -160,14 +160,14 @@ impl Workspace {
                 }
             };
             let wanted = target.id();
-            let mut missing = None;
-            let mut read = |id: AcceptanceId| match self.store.get(id) {
-                Ok(record) => Ok(Some(record)),
-                Err(StoreError::NotFound(_)) => {
-                    missing.get_or_insert(id);
-                    Ok(None)
-                }
-                Err(error) => Err(error),
+            let read = |id: AcceptanceId| {
+                self.store.get(id).map_err(|error| match error {
+                    StoreError::NotFound(_) => Error::Shallow {
+                        target: target.clone(),
+                        missing: id,
+                    },
+                    error => error.into(),
+                })
             };
             let mut newest = None;
             let mut seen = HashSet::new();
@@ -176,7 +176,7 @@ impl Workspace {
                 if !seen.insert(id) {
                     continue;
                 }
-                let Some(record) = read(id)? else { continue };
+                let record = read(id)?;
                 let body = record.body();
                 if body.target == wanted {
                     newest = newest.max(Some((body.seq, id)));
@@ -184,10 +184,8 @@ impl Workspace {
                 }
                 let mut parents: Vec<_> = body.prev.into_iter().collect();
                 for source in &body.landed {
-                    if let Source::Target(landed) = *source
-                        && let Some(record) = read(landed)?
-                    {
-                        if record.body().target == wanted {
+                    if let Source::Target(landed) = *source {
+                        if read(landed)?.body().target == wanted {
                             parents.clear();
                         }
                         parents.push(landed);
@@ -195,14 +193,9 @@ impl Workspace {
                 }
                 next.extend(parents);
             }
-            match (newest, missing) {
-                (_, Some(missing)) => Err(Error::Shallow {
-                    target: target.clone(),
-                    missing,
-                }),
-                (Some((_, id)), None) => Ok(Base::Acceptance(id)),
-                (None, None) => Err(Error::NoBase(target.clone())),
-            }
+            newest
+                .map(|(_, id)| Base::Acceptance(id))
+                .ok_or_else(|| Error::NoBase(target.clone()))
         })
     }
 
@@ -368,7 +361,7 @@ pub enum Error {
     Shallow {
         /// The target.
         target: TargetName,
-        /// The first acceptance found missing.
+        /// An acceptance the clone lacks.
         missing: AcceptanceId,
     },
     /// A file doesn't hold a revision id.
