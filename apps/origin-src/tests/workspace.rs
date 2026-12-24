@@ -345,7 +345,7 @@ grants = { all = "none", "user:alice" = "write" }
     let opened = open(&shared);
     let fetch = User::new("bob").command(&shared, &["fetch"]).output();
     assert!(fetch.expect("the command runs").status.success());
-    let error = opened.files().expect_err("the readable paths changed");
+    let error = opened.files().expect_err("the access rules changed");
     assert!(matches!(error, Error::Moved(_)), "{error}");
     for (user, expected) in [
         ("alice", PathStatus::Recoverable),

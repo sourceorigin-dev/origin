@@ -82,8 +82,8 @@ impl<'a> Dirs<'a> {
     }
 
     /// Fails with [`SnapshotError::LinkParent`] if a component of `dir` below
-    /// the root is a symlink, or if one cannot be inspected. Stops at the first
-    /// component that is missing.
+    /// the root is a symlink, or with [`SnapshotError::Scan`] if one cannot be
+    /// inspected. Stops at the first component that is missing.
     fn check(&mut self, dir: &Path) -> Result<(), SnapshotError> {
         let unchecked: Vec<_> = dir
             .ancestors()

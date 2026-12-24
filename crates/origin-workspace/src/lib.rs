@@ -50,8 +50,8 @@ use scan::{Scanner, StatCache};
 /// A working copy, as of the revision it was on when opened.
 ///
 /// Calls fail with [`Error::Moving`] or [`Error::Moved`] once another command
-/// moves the working copy to another revision, records its edits or changes
-/// which paths the user may read. Open it again then.
+/// moves the working copy to another revision, records its edits or changes its
+/// access rules. Open it again then.
 #[derive(Debug)]
 pub struct Workspace {
     layout: Layout,
@@ -260,8 +260,8 @@ impl Workspace {
     }
 
     /// Returns what `read` returns. Fails with [`Error::Moving`] or
-    /// [`Error::Moved`] if a command moved the working copy, or changed what the
-    /// user may read, before or while it ran.
+    /// [`Error::Moved`] if a command moved the working copy, or changed its access
+    /// rules, before or while it ran.
     fn settled<T>(&self, read: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         self.check_settled()?;
         let result = read();
@@ -356,9 +356,9 @@ pub enum Error {
         .0.display()
     )]
     Moving(PathBuf),
-    /// A command moved the working copy, recorded its edits or changed which paths
-    /// the user may read since it was opened.
-    #[error("the revision or readable paths of the working copy at {} changed while it was read: try again", .0.display())]
+    /// A command moved the working copy, recorded its edits or changed its access
+    /// rules since it was opened.
+    #[error("the revision or access rules of the working copy at {} changed while it was read: try again", .0.display())]
     Moved(PathBuf),
     /// The working copy builds on no acceptance of the target.
     #[error("the working copy builds on no acceptance of target `{0}`")]
