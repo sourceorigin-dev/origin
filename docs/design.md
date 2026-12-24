@@ -775,7 +775,7 @@ and issuer.
 
 An entry whose write is in progress holds back the events after it until the
 write is published. An entry whose writer crashed delivers what that write
-published. Entries lost to damage deliver nothing. The core library logs
+published. Entries lost to damage deliver nothing. `origin-repo` logs
 damage through `tracing`. Both `origin` and `origin-ci` send warnings to stderr.
 
 ## Plugins
