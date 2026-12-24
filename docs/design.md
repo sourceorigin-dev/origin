@@ -1219,8 +1219,8 @@ still need a divergence notice.
   content fails the export, since a build of part of an acceptance would say
   nothing about it.
 
-Blobs and trees only ever leave a server through a snapshot walk. That walk
-filters by read access, and is marked durably on the receiving side so an
+Blobs and trees only ever leave a server through a snapshot walk, which
+filters by read access. A repository receiving one marks it durably, so an
 interrupted transfer is detected and repaired. Records are fetched by id.
 
 Syncing never overwrites files in a running workspace. A fetch only adds files

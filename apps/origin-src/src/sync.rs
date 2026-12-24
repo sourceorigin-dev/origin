@@ -1269,13 +1269,7 @@ impl<'a> Sync<'a> {
             .store
             .snapshot_of(record)?
             .ok_or(SyncError::NoSnapshot(record))?;
-        let request = FetchSnapshot {
-            of: record,
-            have: Vec::new(),
-            paths: Vec::new(),
-            skip: 0,
-        };
-        self.fetch_parts(request, Some(snapshot))
+        self.fetch_parts(FetchSnapshot::whole(record), Some(snapshot))
     }
 
     /// Does what [`Sync::need`] does, given the snapshot of `record`.

@@ -207,7 +207,7 @@ fn exports_write_only_the_files_of_an_acceptance() {
     ada.ok(&["land"]);
 
     let token = server.issue_token("user:builder", &["read /"]);
-    let out = Repo::init(&User::anonymous("builder").with_token(&token));
+    let out = Repo::empty(&User::anonymous("builder").with_token(&token));
     let export = |url: &str, dir: &str, args: &[&str]| {
         let id = out.ok(&[&["export", url, dir], args].concat());
         id.trim_end().to_owned()
