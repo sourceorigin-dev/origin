@@ -368,7 +368,10 @@ just bench       # micro-benchmarks
 just bench-git   # origin against git, with hyperfine (docs/benchmarks.md)
 just openapi     # rewrite docs/openapi.json after changing the API
 just serve       # run `origin serve`
+just package     # package the crates and use them from outside the workspace
 ```
+
+[`docs/releasing.md`](docs/releasing.md) says how to release a version.
 
 rustup installs the toolchain `rust-toolchain.toml` pins. The minimum
 supported Rust version is the `rust-version` in `Cargo.toml`.

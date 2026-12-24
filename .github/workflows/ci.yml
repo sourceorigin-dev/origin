@@ -14,6 +14,8 @@ on:
   schedule:
     - cron: "0 8 * * 1"
   workflow_dispatch:
+  # From release.yml, on the commit to release.
+  workflow_call:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}

@@ -1,17 +1,7 @@
-//! Development tasks, run with `cargo xtask <task>`:
-//!
-//! - `bench-git [--files N] [--tree PATH]`: times origin against git on the
-//!   same working tree with hyperfine, locally and syncing with a server,
-//!   and writes `docs/benchmarks.md`. The tree is a synthetic fixture of N
-//!   files, or a copy of PATH.
-//! - `edit DIR COUNT`: appends a line to COUNT files spread across DIR. The
-//!   benchmarks use it to change files between runs.
-//! - `standard [ARGS]`: the engineering standard's rules and commands;
-//!   `cargo xtask standard --help` lists them.
-//! - `check-changed [BASE]`: CI's quick checks, for only what changed since
-//!   the merge base with BASE, `origin/main` by default ([`check_changed`]).
+//! Development tasks for the origin workspace, run with `cargo xtask <task>`.
 
 mod check_changed;
+mod release;
 
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -21,34 +11,102 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, iter};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
+use clap::Parser;
 use origin_src::fixture::FixtureTree;
 use sourceorigin_standard::check_changed::DEFAULT_BASE;
-use sourceorigin_standard::{CommandExt, Workspace, rules, workspace};
+use sourceorigin_standard::release::Version;
+use sourceorigin_standard::{CommandExt, Workspace, rules};
+
+use crate::release::{Archive, Crates, Release};
+
+/// Development tasks for the origin workspace.
+#[derive(Parser)]
+enum Task {
+    /// Time origin against git on the same working tree with hyperfine,
+    /// locally and syncing with a server, and write docs/benchmarks.md.
+    BenchGit(BenchGit),
+    /// Append a line to files spread across a directory, as the benchmarks
+    /// do between runs.
+    Edit {
+        /// The directory.
+        dir: PathBuf,
+        /// How many files to edit.
+        count: usize,
+    },
+    /// Check the engineering standard's rules, or run one of its commands.
+    #[command(disable_help_flag = true)]
+    Standard {
+        /// Its arguments, which `--help` lists.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run CI's quick checks, for only what changed since the merge base with
+    /// a branch.
+    CheckChanged {
+        /// The branch.
+        #[arg(default_value = DEFAULT_BASE)]
+        base: String,
+    },
+    /// Leave a draft GitHub release to review. Run it again to continue one
+    /// that stopped, or to move the draft to the commit checked out.
+    Release {
+        /// The version, such as 0.2.0: by default, the one in Cargo.toml if
+        /// it isn't released, else the next minor version.
+        version: Option<Version>,
+        /// A Markdown file that starts a new draft's notes, above the changelog.
+        #[arg(long)]
+        notes: Option<PathBuf>,
+        /// Package the crates, and only print the other steps.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Publish the reviewed draft: its crates, then the GitHub release. Run
+    /// it again to continue one that stopped.
+    Publish {
+        /// Check the draft, and only print the steps that publish.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Package the crates, and use the packages from outside the workspace.
+    Package {
+        /// Arguments for `cargo package`, such as `--allow-dirty`.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Build the CLI's release archive into target/dist.
+    Dist {
+        /// The Rust target to build for, which this machine must run.
+        target: String,
+    },
+}
 
 fn main() -> Result<ExitCode> {
-    let workspace = workspace!();
-    let mut args = env::args().skip(1);
-    match args.next().as_deref() {
-        Some("bench-git") => BenchGit::parse(args)?.run(workspace)?,
-        Some("edit") => {
-            let (Some(dir), Some(count)) = (args.next(), args.next()) else {
-                bail!("usage: cargo xtask edit DIR COUNT");
-            };
-            edit(
-                Path::new(&dir),
-                count.parse().context("COUNT must be a number")?,
-            )?;
+    let root: PathBuf = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .read()?
+        .into();
+    let workspace = Workspace::new(&root);
+    match Task::parse() {
+        Task::BenchGit(bench) => bench.run(workspace)?,
+        Task::Edit { dir, count } => edit(&dir, count)?,
+        Task::Standard { args } => return Ok(rules::run(workspace.root(), args)?),
+        Task::CheckChanged { base } => {
+            return Ok(check_changed::CI.run(workspace.root(), &base)?);
         }
-        Some("standard") => return Ok(rules::run(workspace.root(), args)?),
-        Some("check-changed") => {
-            let base = args.next();
-            let base = base.as_deref().unwrap_or(DEFAULT_BASE);
-            return Ok(check_changed::CI.run(workspace.root(), base)?);
+        Task::Release {
+            version,
+            notes,
+            dry_run,
+        } => Release::new(workspace, version, dry_run)?.draft(notes.as_deref())?,
+        Task::Publish { dry_run } => {
+            let version = Crates::read(workspace)?.version()?;
+            Release::new(workspace, Some(version), dry_run)?.publish()?;
         }
-        _ => bail!(
-            "usage: cargo xtask <bench-git [--files N] [--tree PATH] | edit DIR COUNT | standard [ARGS] | check-changed [BASE]>"
-        ),
+        Task::Package { args } => Crates::read(workspace)?.package(&args)?,
+        Task::Dist { target } => {
+            Archive::new(Crates::read(workspace)?.version()?, target).build(workspace)?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -86,28 +144,17 @@ fn edit(dir: &Path, count: usize) -> Result<()> {
 }
 
 /// Times origin against git with hyperfine.
+#[derive(clap::Args)]
 struct BenchGit {
+    /// How many files the synthetic tree has.
+    #[arg(long, default_value_t = FixtureTree::LARGE.files)]
     files: usize,
+    /// Benchmark a copy of this working tree instead of a synthetic one.
+    #[arg(long)]
     tree: Option<PathBuf>,
 }
 
 impl BenchGit {
-    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self> {
-        let mut task = Self {
-            files: FixtureTree::LARGE.files,
-            tree: None,
-        };
-        while let Some(arg) = args.next() {
-            let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
-            match arg.as_str() {
-                "--files" => task.files = value()?.parse().context("--files must be a number")?,
-                "--tree" => task.tree = Some(value()?.into()),
-                _ => bail!("unknown option {arg}, expected --files N or --tree PATH"),
-            }
-        }
-        Ok(task)
-    }
-
     fn run(&self, workspace: Workspace) -> Result<()> {
         Command::new("hyperfine")
             .arg("--version")

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Publishes to $MOCK/registry, failing at the crate $MOCK/fail names, then runs
+# $MOCK/on-publish. Runs everything else with the real Cargo.
+set -euo pipefail
+case $1 in
+publish)
+    shift 2
+    while (($#)); do
+        name=$2
+        shift 2
+        echo "publish $name" >>"$MOCK/log"
+        if [[ -f $MOCK/fail && $(cat "$MOCK/fail") == "$name" ]]; then
+            echo "error: 429 Too Many Requests" >&2
+            exit 1
+        fi
+        mkdir -p "$MOCK/package/$name-0.1.0"
+        printf '{"git":{"sha1":"%s"}}' "$(git rev-parse HEAD)" >"$MOCK/package/$name-0.1.0/.cargo_vcs_info.json"
+        tar -C "$MOCK/package" -czf "$MOCK/registry/$name-0.1.0.crate" "$name-0.1.0"
+        echo '{"vers":"0.1.0","yanked":false}' >"$MOCK/registry/$name"
+    done
+    [[ ! -f $MOCK/on-publish ]] || bash "$MOCK/on-publish"
+    ;;
+*) exec "$REAL_CARGO" "$@" ;;
+esac

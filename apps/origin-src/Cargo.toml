@@ -38,8 +38,9 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 divan.workspace = true
 origin-core = { workspace = true, features = ["test-support"] }
-# The benchmarks build their working trees with the fixtures.
-origin-src = { workspace = true, features = ["fixture"] }
+# The benchmarks build their working trees with the fixtures. Without a
+# version, so that Cargo leaves it out of the published crate.
+origin-src = { path = ".", features = ["fixture"] }
 # Requests the SDK never sends, to test how the server refuses them.
 reqwest.workspace = true
 tempfile.workspace = true
