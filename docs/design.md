@@ -518,6 +518,10 @@ The rules for this file:
   command line.
 - For a path, the most specific `[[paths]]` rule that mentions the caller
   decides, and paths no rule mentions them for are writable.
+- A rule also restricts every spelling of its path that a file system may take
+  for the same one: another case, another Unicode normalization, or added
+  invisible characters. A rule for `secrets` that withholds it also withholds
+  `Secrets`, on every platform. Another spelling never grants more.
 
 `origin init` creates `policy` and `main`. Your node is the authority, and
 neither target has requirements, so a solo project lands instantly.

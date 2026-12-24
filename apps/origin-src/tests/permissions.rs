@@ -83,6 +83,34 @@ fn users_see_and_change_only_what_they_may() {
 }
 
 #[test]
+fn path_rules_cover_every_spelling_a_file_system_may_take_for_the_path() {
+    let server = Server::start();
+    server.add_policy(&format!(
+        "{RULES}\n[[paths]]\npath = \"src/generated\"\ngrants = {{ \"user:bob\" = \"read\" }}\n"
+    ));
+    let alice = Repo::clone(&User::new("alice"), &server.url(), &[]);
+    alice.write("README.md", "hello\n");
+    alice.write("Secrets/key", "hunter2\n");
+    alice.ok(&["describe", "First"]);
+    alice.ok(&["push"]);
+    alice.ok(&["land"]);
+
+    let bob = Repo::clone(&User::new("bob"), &server.url(), &[]);
+    assert_eq!(bob.read("README.md"), "hello\n");
+    assert!(!bob.path("Secrets/key").exists());
+    bob.write("SECRETS/local", "mine\n");
+    let status = bob.ok(&["status"]);
+    assert!(status.ends_with("No changes.\n"), "{status}");
+
+    bob.write("src/Generated/lib.rs", "fn lib() {}\n");
+    let error = bob.fails(&["push"]);
+    assert!(
+        error.contains("you may not change `src/Generated/lib.rs`"),
+        "{error}"
+    );
+}
+
+#[test]
 fn readable_files_sharing_a_secret_files_content_are_kept() {
     let (server, alice) = server();
     alice.write("public", "hunter2\n");

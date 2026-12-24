@@ -46,7 +46,7 @@ impl EntryName {
     }
 
     /// Whether `point` is one of Unicode's default-ignorable code points.
-    fn is_ignorable(point: char) -> bool {
+    pub(crate) fn is_ignorable(point: char) -> bool {
         matches!(
             point,
             '\u{AD}'
