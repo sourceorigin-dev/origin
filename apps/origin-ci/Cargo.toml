@@ -4,6 +4,7 @@ description = "origin's CI plugin: runs the checks of checks.toml and issues the
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+homepage.workspace = true
 license.workspace = true
 repository.workspace = true
 
@@ -15,7 +16,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 origin-client.workspace = true
-origin-platform.workspace = true
+origin-os.workspace = true
 origin-shared.workspace = true
 origin-src.workspace = true
 parking_lot.workspace = true

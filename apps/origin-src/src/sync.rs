@@ -13,7 +13,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::{iter, mem};
 
-use origin_platform::Native;
+use origin_os::Native;
 use origin_shared::access::{Level, PathAccess};
 use origin_shared::api::{
     ErrorCode, EventsQuery, Expected, FetchRecords, FetchSnapshot, Inventory, InventoryRequest,

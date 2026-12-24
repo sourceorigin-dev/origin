@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use origin_platform::{CloneError, CloneFile, Platform};
+use origin_os::{CloneError, CloneFile, Platform};
 use origin_shared::access::Level;
 use origin_shared::{EntryKind, EntryName, ObjectId, RepoPath, Tree, TreeEntry, TreeId};
 use origin_workspace::scan::{ScanError, Scanner, Stat};

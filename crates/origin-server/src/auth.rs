@@ -8,8 +8,8 @@ use origin_shared::access::{InvalidToken, Token};
 use origin_shared::{NodePublicKey, Principal};
 use serde::Deserialize;
 
-use origin_core::permissions::Scope;
-use origin_core::service::Caller;
+use origin_repo::permissions::Scope;
+use origin_repo::service::Caller;
 
 use crate::{HostError, HostFuture};
 
@@ -43,7 +43,7 @@ pub struct StaticTokens(BTreeMap<Principal, String>);
 
 impl fmt::Debug for StaticTokens {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        origin_core::config::debug_keys(&self.0, f)
+        origin_repo::config::debug_keys(&self.0, f)
     }
 }
 

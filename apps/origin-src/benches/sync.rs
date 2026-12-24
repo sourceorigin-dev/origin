@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use divan::Bencher;
-use origin_platform::Native;
+use origin_os::Native;
 use origin_shared::api::LandRequest;
 use origin_shared::landing::{Landing, Proposal};
 use origin_shared::pack::Pack;

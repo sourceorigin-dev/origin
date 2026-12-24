@@ -627,7 +627,7 @@ impl Cli {
             | Command::Workspace(_)
             | Command::Plugin(_) => {}
         }
-        let _warnings = crate::output::log_core_warnings();
+        let _warnings = crate::output::log_repo_warnings();
         let config = UserConfig::load()?;
         let args: Vec<_> = env::args_os()
             .skip(1)

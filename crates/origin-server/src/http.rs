@@ -1,4 +1,4 @@
-//! The HTTP API: routes that translate requests into [`OriginService`](origin_core::service::OriginService) calls on
+//! The HTTP API: routes that translate requests into [`OriginService`](origin_repo::service::OriginService) calls on
 //! the repository they name. `utoipa` documents every route and generates the
 //! OpenAPI document; `origin-client` is the Rust SDK for it.
 //!
@@ -35,8 +35,8 @@ use utoipa_axum::routes;
 use crate::HostError;
 use crate::auth::AuthError;
 use crate::server::{RepoState, Repositories, Repository};
-use origin_core::policy::Unverified;
-use origin_core::service::{Caller, ServiceError};
+use origin_repo::policy::Unverified;
+use origin_repo::service::{Caller, ServiceError};
 
 #[derive(OpenApi)]
 #[openapi(info(
@@ -379,7 +379,7 @@ impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let (code, message) = match self {
             Self::Service(error) if error.code() == ErrorCode::Internal => {
-                tracing::error!(error = %origin_core::ErrorChain(&error), "request failed");
+                tracing::error!(error = %origin_repo::ErrorChain(&error), "request failed");
                 (ErrorCode::Internal, "internal server error".to_owned())
             }
             Self::Service(error) => (error.code(), error.to_string()),
@@ -387,7 +387,7 @@ impl IntoResponse for HttpError {
             Self::Identity(error) => (ErrorCode::Conflict, error.to_string()),
             Self::Forbidden(message) => (ErrorCode::Forbidden, message.to_owned()),
             Self::Unavailable(error) => {
-                tracing::error!(error = %origin_core::ErrorChain(&error), "host unavailable");
+                tracing::error!(error = %origin_repo::ErrorChain(&error), "host unavailable");
                 (
                     ErrorCode::Unavailable,
                     "service temporarily unavailable".to_owned(),
@@ -460,7 +460,7 @@ async fn list_repos(
                 Ok(true) => seen.push(RepoSummary { name }),
                 Ok(false) => {}
                 Err(error) => tracing::error!(
-                    %name, error = %origin_core::ErrorChain(&error), "skipping unavailable repository"
+                    %name, error = %origin_repo::ErrorChain(&error), "skipping unavailable repository"
                 ),
             }
         }

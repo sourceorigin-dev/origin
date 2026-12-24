@@ -628,7 +628,7 @@ With `Credentials::new`, supply the public key for the node serving the
 repositories. If it differs from a repository's token signing key, token
 issuance returns HTTP 503. Requests without credentials are anonymous.
 The HTTP handlers and in-process remotes both call the same
-`origin-core` service, which checks permissions and runs the queue.
+`origin-repo` service, which checks permissions and runs the queue.
 
 ## The landing queue
 
@@ -775,7 +775,7 @@ and issuer.
 
 An entry whose write is in progress holds back the events after it until the
 write is published. An entry whose writer crashed delivers what that write
-published. Entries lost to damage deliver nothing. The core library logs
+published. Entries lost to damage deliver nothing. `origin-repo` logs
 damage through `tracing`. Both `origin` and `origin-ci` send warnings to stderr.
 
 ## Plugins
@@ -1544,7 +1544,7 @@ its store and op log:
   back if the revision wasn't written (`Workspace::finish_move`).
 
 Code that differs between platforms lives behind traits in
-`crates/origin-platform`:
+`crates/origin-os`:
 
 | Trait | Linux | macOS |
 |---|---|---|
@@ -1923,7 +1923,7 @@ The **swarm scenario** is a skill run from T3 Code:
 ## Later
 
 - A virtual filesystem for workspaces: FUSE on Linux first, then FSKit on
-  macOS. It goes behind a `Vfs` trait in `origin-platform`.
+  macOS. It goes behind a `Vfs` trait in `origin-os`.
 - A `Watch` trait (inotify, FSEvents) instead of polling, if polling ever
   shows up in profiles.
 - Webhooks, as a plugin.

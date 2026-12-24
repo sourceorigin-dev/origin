@@ -8,7 +8,7 @@ use origin_ci::checks::Check;
 use origin_ci::runner::{Outcome, Runner};
 use origin_ci::state::State;
 use origin_ci::worker::Worker;
-use origin_platform::Native;
+use origin_os::Native;
 use origin_shared::api::At;
 use origin_shared::{AcceptanceId, ChangeId, Principal, RecordId, RepoPath, RevisionId};
 use origin_src::config::UserConfig;
@@ -86,7 +86,7 @@ enum Command {
 
 fn main() -> ExitCode {
     output::exit_quietly_on_broken_pipe();
-    let _warnings = output::log_core_warnings();
+    let _warnings = output::log_repo_warnings();
     match Cli::parse().run() {
         Ok(code) => code,
         Err(error) => {

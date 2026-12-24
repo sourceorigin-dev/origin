@@ -14,9 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use origin_core::store::{Store, StoreError};
-use origin_core::tree::Snapshots;
-use origin_platform::Platform;
+use origin_os::Platform;
+use origin_repo::store::{Store, StoreError};
+use origin_repo::tree::Snapshots;
 use origin_shared::{
     EncodedObject, EntryKind, EntryName, InvalidName, ObjectId, Record, RepoPath, Tree, TreeEntry,
     TreeId,

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use origin_platform::LockedFile;
+use origin_os::LockedFile;
 use origin_shared::api::{At, ErrorCode, EventsQuery, List};
 use origin_shared::event::{EventKind, Page};
 use origin_shared::landing::{Blocked, Pending};

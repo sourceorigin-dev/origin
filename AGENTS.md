@@ -8,7 +8,7 @@ review bots read and write at the same time, written in Rust.
 
 - `crates/origin-shared`: the object model, wire formats, and API contracts
   shared by every component.
-- `crates/origin-platform`: everything that differs between platforms
+- `crates/origin-os`: everything that differs between platforms
   (durable writes, file locks, copy-on-write clones, positioned reads,
   refusing network file systems, killing process groups), behind traits.
   It is the only place whose
@@ -18,7 +18,7 @@ review bots read and write at the same time, written in Rust.
   endpoint is one line of its `endpoints!` macro, over the `origin-shared`
   types; no reqwest type is exposed. `snapshot.rs` writes a fetched snapshot
   to a directory, for `Repo::export` and the checkouts of `origin-ci`.
-- `crates/origin-core`: storage, the record index, permissions, policy,
+- `crates/origin-repo`: storage, the record index, permissions, policy,
   annotations and the landing queue. `OriginService` (`service.rs`) is
   the one API over a repository. Each call takes a `Caller`.
 - `crates/origin-workspace`: a read-only library over a working copy: its

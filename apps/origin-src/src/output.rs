@@ -6,7 +6,7 @@ use std::io;
 use std::panic;
 use std::process;
 
-use origin_platform::Platform;
+use origin_os::Platform;
 use origin_shared::TreeEntry;
 use similar::TextDiff;
 
@@ -17,11 +17,11 @@ use crate::tree::FileChange;
 /// closed it. It is 32 on every platform origin supports.
 const EPIPE: i32 = 32;
 
-/// Prints core warnings on this thread to stderr until the guard is dropped.
-pub fn log_core_warnings() -> tracing::subscriber::DefaultGuard {
+/// Prints `origin-repo` warnings on this thread to stderr until the guard is dropped.
+pub fn log_repo_warnings() -> tracing::subscriber::DefaultGuard {
     tracing::subscriber::set_default(
         tracing_subscriber::fmt()
-            .with_env_filter("origin_core=warn")
+            .with_env_filter("origin_repo=warn")
             .without_time()
             .with_target(false)
             .with_ansi(false)

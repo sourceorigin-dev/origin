@@ -4,13 +4,14 @@ description = "Embeddable HTTP server for origin repositories"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+homepage.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
 axum.workspace = true
 blake3.workspace = true
-origin-core.workspace = true
+origin-repo.workspace = true
 origin-shared.workspace = true
 serde.workspace = true
 thiserror.workspace = true

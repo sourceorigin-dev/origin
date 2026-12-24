@@ -6,8 +6,8 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use origin_core::config::Tokens;
-use origin_core::store::Store;
+use origin_repo::config::Tokens;
+use origin_repo::store::Store;
 use origin_shared::RevisionId;
 use origin_shared::access::{Level, PathAccess, Rights};
 

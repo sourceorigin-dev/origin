@@ -9,7 +9,7 @@ use std::sync::{LazyLock, OnceLock};
 
 use divan::counter::ItemsCount;
 use divan::{Bencher, black_box};
-use origin_platform::Native;
+use origin_os::Native;
 use origin_shared::{EncodedObject, Kind, ObjectId, Record, RecordId, Statement, Verdict};
 use origin_src::store::Store;
 

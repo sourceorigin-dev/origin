@@ -69,7 +69,7 @@ jobs:
       - run: just audit
       - run: just unused
 
-  # origin-platform has one implementation per OS, so both run the tests.
+  # origin-os has one implementation per OS, so both run the tests.
   rust:
     name: rust (${{ matrix.os }})
     needs: changes

@@ -1,17 +1,17 @@
 [package]
 name = "origin-workspace"
 description = "Read-only access to an origin working copy: its files, what changed, and what is safe to delete"
-homepage = "https://origin-src.dev"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+homepage.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
 gix-ignore.workspace = true
-origin-core.workspace = true
-origin-platform.workspace = true
+origin-os.workspace = true
+origin-repo.workspace = true
 origin-shared.workspace = true
 parking_lot.workspace = true
 serde.workspace = true

@@ -267,10 +267,7 @@ fn long_poll_wakeup(bencher: Bencher<'_, '_>) {
 fn long_poll_wakeup_from_another_process(bencher: Bencher<'_, '_>) {
     let hosted = Hosted::new();
     let (runtime, repo) = hosted.serve();
-    let other = Store::new(
-        hosted.dir.path().join("demo"),
-        origin_platform::Native::default(),
-    );
+    let other = Store::new(hosted.dir.path().join("demo"), origin_os::Native::default());
     let next = AtomicUsize::new(0);
     bencher
         .with_inputs(|| {

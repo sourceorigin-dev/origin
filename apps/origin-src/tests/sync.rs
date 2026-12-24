@@ -438,8 +438,7 @@ grants = { all = "none", "user:ada" = "write" }
             .contains("Everything up to date")
     );
     assert!(clone.ok(&["show"]).contains("user:ada"));
-    let store =
-        origin_src::store::Store::new(clone.path(".origin"), origin_platform::Native::default());
+    let store = origin_src::store::Store::new(clone.path(".origin"), origin_os::Native::default());
     let original = original
         .parse::<origin_shared::RevisionId>()
         .expect("a revision id");

@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{Repo, Server, User};
-use origin_platform::{Native, Processes};
+use origin_os::{Native, Processes};
 use origin_shared::{Digest, Inputs, RecordId};
 use origin_src::annotations::Annotations;
 use origin_src::store::Store;
