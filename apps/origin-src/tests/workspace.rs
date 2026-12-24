@@ -175,16 +175,19 @@ fn only_files_the_repository_can_restore_are_recoverable() {
     repo.write("kept", "kept\n");
     repo.write("lost", "lost\n");
     repo.write("dir/file", "file\n");
+    repo.write("shared", "shared\n");
     symlink("kept", repo.path("link")).expect("the link is made");
     repo.ok(&["describe", "First"]);
     let elsewhere = tempfile::tempdir().expect("a temporary directory is created");
     fs::rename(repo.path("dir"), elsewhere.path().join("dir")).expect("the directory moves");
     symlink(elsewhere.path().join("dir"), repo.path("dir")).expect("the link is made");
     fs::remove_file(repo.stored_object(b"lost\n")).expect("the object is removed");
+    fs::hard_link(repo.path("shared"), repo.path("backup")).expect("the link is made");
 
     let workspace = open(repo.root());
     assert_eq!(status(&workspace, "kept"), PathStatus::Recoverable);
     assert_eq!(status(&workspace, "link"), PathStatus::RecoverableLink);
+    assert_eq!(status(&workspace, "shared"), PathStatus::RecoverableLink);
     assert_eq!(status(&workspace, "lost"), PathStatus::Unstored);
     assert_eq!(status(&workspace, "dir/file"), PathStatus::Deleted);
     assert_eq!(status(&workspace, "dir"), PathStatus::Untracked);
@@ -334,8 +337,11 @@ grants = { all = "none", "user:alice" = "write" }
         status(&open(&shared), "secrets/key"),
         PathStatus::Recoverable
     );
+    let opened = open(&shared);
     let fetch = User::new("bob").command(&shared, &["fetch"]).output();
     assert!(fetch.expect("the command runs").status.success());
+    let error = opened.files().expect_err("the readable paths changed");
+    assert!(matches!(error, Error::Moved(_)), "{error}");
     for (user, expected) in [
         ("alice", PathStatus::Recoverable),
         ("bob", PathStatus::Withheld),

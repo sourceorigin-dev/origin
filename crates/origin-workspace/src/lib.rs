@@ -23,6 +23,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use origin_core::store::Store;
@@ -49,12 +50,13 @@ use scan::{Scanner, StatCache};
 /// A working copy, as of the revision it was on when opened.
 ///
 /// Calls fail with [`Error::Moving`] or [`Error::Moved`] once another command
-/// moves the working copy to another revision or records its edits. Open it
-/// again then.
+/// moves the working copy to another revision, records its edits or changes
+/// which paths the user may read. Open it again then.
 #[derive(Debug)]
 pub struct Workspace {
     layout: Layout,
     store: Store,
+    tokens: Tokens,
     revision: RevisionId,
     snapshot: TreeId,
 }
@@ -80,6 +82,7 @@ impl Workspace {
             snapshot: store.get(revision)?.snapshot,
             store: store.with_withheld(visible),
             layout,
+            tokens: tokens.clone(),
             revision,
         })
     }
@@ -231,7 +234,7 @@ impl Workspace {
                         PathStatus::Modified
                     } else if self.store.try_read(entry.id)?.is_none() {
                         PathStatus::Unstored
-                    } else if entry.kind == EntryKind::Symlink {
+                    } else if entry.kind == EntryKind::Symlink || metadata.nlink() > 1 {
                         PathStatus::RecoverableLink
                     } else {
                         PathStatus::Recoverable
@@ -253,8 +256,8 @@ impl Workspace {
     }
 
     /// Returns what `read` returns. Fails with [`Error::Moving`] or
-    /// [`Error::Moved`] if a command moved the working copy before or while it
-    /// ran.
+    /// [`Error::Moved`] if a command moved the working copy, or changed what the
+    /// user may read, before or while it ran.
     fn settled<T>(&self, read: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         self.check_settled()?;
         let result = read();
@@ -270,7 +273,10 @@ impl Workspace {
         {
             return Err(Error::Moving(self.root().to_owned()));
         }
-        if self.layout.recorded()? != self.revision {
+        let visible = self.layout.visible(&self.store, &self.tokens)?;
+        if self.layout.recorded()? != self.revision
+            || self.store.read_access() != Some(&visible).filter(|paths| !paths.reads_all())
+        {
             return Err(Error::Moved(self.root().to_owned()));
         }
         Ok(())
@@ -283,9 +289,9 @@ pub enum PathStatus {
     /// It is a file as recorded, and the repository holds its content. It is
     /// safe to delete or overwrite.
     Recoverable,
-    /// It is a symlink as recorded, and the repository holds its target path. It
-    /// is safe to delete or replace, but writing through it changes the file it
-    /// points to, which may not be recoverable.
+    /// It is as recorded and the repository can restore it, but it is a symlink
+    /// or has other hard links. It is safe to delete or replace, but writing to
+    /// it changes another path's file, which may not be recoverable.
     RecoverableLink,
     /// It is as recorded, but the repository lacks its content.
     Unstored,
@@ -346,9 +352,9 @@ pub enum Error {
         .0.display()
     )]
     Moving(PathBuf),
-    /// A command moved the working copy or recorded its edits since it was
-    /// opened.
-    #[error("the working copy at {} moved to another revision while it was read: try again", .0.display())]
+    /// A command moved the working copy, recorded its edits or changed which paths
+    /// the user may read since it was opened.
+    #[error("the revision or readable paths of the working copy at {} changed while it was read: try again", .0.display())]
     Moved(PathBuf),
     /// The working copy builds on no acceptance of the target.
     #[error("the working copy builds on no acceptance of target `{0}`")]
