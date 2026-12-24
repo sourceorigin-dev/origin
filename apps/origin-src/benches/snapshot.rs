@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use divan::Bencher;
 use divan::counter::ItemsCount;
-use origin_platform::Native;
+use origin_os::Native;
 use origin_shared::Base;
 use origin_shared::access::{Level, PathAccess};
 use origin_src::config::{Tokens, UserConfig};

@@ -26,13 +26,13 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use origin_core::store::Store;
-use origin_core::tree::Snapshots;
-use origin_platform::Native;
+use origin_os::Native;
+use origin_repo::store::Store;
+use origin_repo::tree::Snapshots;
 use origin_shared::{EntryKind, ParseIdError, Source, TreeEntry, TreeId};
 
-pub use origin_core::config::{ConfigError, Tokens};
-pub use origin_core::store::StoreError;
+pub use origin_repo::config::{ConfigError, Tokens};
+pub use origin_repo::store::StoreError;
 pub use origin_shared::{AcceptanceId, Base, RepoPath, RevisionId, TargetName};
 
 pub use scan::ScanError;

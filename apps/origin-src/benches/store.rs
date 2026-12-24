@@ -12,7 +12,7 @@ use std::slice;
 
 use divan::counter::{BytesCount, ItemsCount};
 use divan::{Bencher, black_box};
-use origin_platform::{
+use origin_os::{
     CloneFile, Durability, Error, FileLock, FileSystem, FsKind, Native, Platform, ReadAt,
 };
 use origin_shared::event::Filter;

@@ -28,7 +28,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use origin_client::{Snapshot, SnapshotError};
-use origin_platform::{LockMode, LockedFile, Native, Processes};
+use origin_os::{LockMode, LockedFile, Native, Processes};
 use origin_shared::Digest;
 use origin_src::remote::RemoteUrl;
 
@@ -347,7 +347,7 @@ pub enum StateError {
     Snapshot(#[from] SnapshotError),
     /// A lock or durable write failed.
     #[error(transparent)]
-    Platform(#[from] origin_platform::Error),
+    Platform(#[from] origin_os::Error),
 }
 
 impl StateError {

@@ -8,7 +8,7 @@ use std::fs;
 
 use divan::Bencher;
 use divan::counter::ItemsCount;
-use origin_platform::Native;
+use origin_os::Native;
 use origin_shared::{
     AcceptanceBody, Base, ChangeId, Digest, EncodedObject, EntryKind, EntryName, Inputs, Kind,
     NodeKey, Principal, Record, RecordId, RepoPath, Revision, RevisionId, Statement, TargetName,

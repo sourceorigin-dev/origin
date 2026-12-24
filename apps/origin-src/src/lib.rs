@@ -1,6 +1,6 @@
 //! The origin command line and stock server configuration.
 
-pub use origin_core::*;
+pub use origin_repo::*;
 pub use origin_server::{auth, http};
 
 pub mod cli;

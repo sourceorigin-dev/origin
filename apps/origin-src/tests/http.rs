@@ -3,10 +3,10 @@
 
 #![expect(clippy::expect_used, reason = "Test helpers fail by panicking.")]
 
-use origin_core::events::EventSink;
-use origin_core::permissions::{Caller, Scope};
-use origin_core::store::Store;
-use origin_platform::Native;
+use origin_os::Native;
+use origin_repo::events::EventSink;
+use origin_repo::permissions::{Caller, Scope};
+use origin_repo::store::Store;
 use origin_server::auth::{AuthError, Authenticator};
 use origin_server::server::{RepoCatalog, RepoState, Repository};
 use origin_server::{HostError, HostFuture};
@@ -419,7 +419,7 @@ async fn the_catalog_can_rename_and_suspend_an_open_repository() {
     );
     assert!(matches!(
         Repository::new("42", identity, RepoState::Active, Arc::clone(&replacement)),
-        Err(origin_core::policy::Unverified::Identity { .. })
+        Err(origin_repo::policy::Unverified::Identity { .. })
     ));
     let replacement_id = replacement.repository_id().expect("the new identity");
     update(

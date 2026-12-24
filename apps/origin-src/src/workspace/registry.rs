@@ -13,7 +13,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{self, Path, PathBuf};
 
-use origin_platform::DurableWrite;
+use origin_os::DurableWrite;
 use origin_shared::{ChangeId, Digest, EncodedObject, Record, RecordId, Revision, Tree};
 use origin_workspace::access::SavedAccess;
 use origin_workspace::layout::Layout;

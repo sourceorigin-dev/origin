@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use origin_core::policy::Unverified;
-use origin_core::service::{Caller, OriginService};
-use origin_core::store::Store;
+use origin_repo::policy::Unverified;
+use origin_repo::service::{Caller, OriginService};
+use origin_repo::store::Store;
 use origin_shared::api::{EventsQuery, RepoName};
 use origin_shared::{AcceptanceId, Period};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -152,7 +152,7 @@ impl StaticCatalog {
                         Ok(None) => {}
                         Err(error) => tracing::error!(
                             %repo,
-                            error = %origin_core::ErrorChain(&error),
+                            error = %origin_repo::ErrorChain(&error),
                             "compaction failed"
                         ),
                     }

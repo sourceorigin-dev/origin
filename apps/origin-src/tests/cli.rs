@@ -15,7 +15,7 @@ use std::thread;
 use std::time::Duration;
 
 use common::Repo;
-use origin_platform::Native;
+use origin_os::Native;
 use origin_shared::{
     ChangeId, EncodedObject, Kind, Record, Revision, RevisionId, Statement, StatementId, Verdict,
 };
@@ -373,7 +373,7 @@ fn a_revision_is_published_only_after_its_conflicts() {
     repo.write("file", "right\n");
     repo.ok(&["converge", &change]);
 
-    let store = Store::new(repo.path(".origin"), origin_platform::Native::default());
+    let store = Store::new(repo.path(".origin"), origin_os::Native::default());
     let oplog = store.oplog();
     let before = oplog.last_seq().expect("the sequence is read");
     repo.ok(&["describe", "Described"]);

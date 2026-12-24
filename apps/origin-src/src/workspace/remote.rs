@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::slice;
 use std::sync::OnceLock;
 
-use origin_platform::Native;
+use origin_os::Native;
 use origin_shared::{
     Base, ChangeId, EncodedObject, Record, RecordId, Revision, RevisionId, TargetName, Tree,
 };

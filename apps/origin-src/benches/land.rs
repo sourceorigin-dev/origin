@@ -11,7 +11,7 @@ use std::thread;
 
 use divan::Bencher;
 use divan::counter::ItemsCount;
-use origin_platform::Native;
+use origin_os::Native;
 use origin_shared::landing::Landing;
 use origin_shared::{
     AcceptanceId, Base, ChangeId, EncodedObject, EntryKind, EntryName, Kind, NodeKey,

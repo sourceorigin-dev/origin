@@ -1,4 +1,4 @@
-use origin_platform::{Durability, Error, FileLock, FileSystem, FsKind, Native, ReadAt};
+use origin_os::{Durability, Error, FileLock, FileSystem, FsKind, Native, ReadAt};
 
 use std::fs::File;
 use std::slice;

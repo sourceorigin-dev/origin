@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use divan::Bencher;
 use divan::counter::ItemsCount;
-use origin_platform::{
+use origin_os::{
     CloneError, CloneFile, Durability, Error, FileLock, FileSystem, FsKind, Native, Platform,
     ReadAt,
 };
