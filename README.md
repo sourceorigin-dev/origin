@@ -60,6 +60,7 @@ origin remote [<url>]               # show or set an HTTPS or HTTP URL or a loca
 origin push [<change>...]           # share changes and the ones below them; lands nothing
 origin fetch [--target <t>] [--change <id>]  # new acceptances, and the records of known changes
 origin pull                         # fetch, then move the working copy onto its target's tip
+origin export <url> <dir> [--target <t>] [--acceptance <id>] [--repository <id>]  # an acceptance's files, for a build
 origin whoami | permissions         # who the remote thinks you are, and what you may do there
 origin token issue --scope "write src" [--ttl 1h]  # a short-lived token for an agent
 
@@ -266,6 +267,45 @@ records which files conflict and what the merge wrote there, and the change
 doesn't land while they're unchanged: edit them, or accept a file as it is
 with `origin resolve <path>`. `status` lists those left, and every new
 revision, `describe` included, keeps them.
+
+## Building from a target
+
+A build system needs the files a target accepted, and nothing else:
+
+```sh
+export ORIGIN_TOKEN=...   # a token that only reads: `origin token issue --scope "read /"`
+origin export https://origin.example.com/team/demo /builds/1/src
+```
+
+`export` writes the tip of `main`, or of `--target`, to a new directory and
+prints the acceptance's id. If it succeeds, record that id as what was
+built. Pass it back as `--acceptance <id>` to export the same files again,
+however far the target has moved. `--repository <id>`, the ID
+`origin repo create` prints, refuses another repository served under the
+same name.
+
+The directory holds the snapshot's files, with no `.origin`, history or
+local repository. It appears once every file is written, and its parent
+must exist. If the token may not read every file, or anything else fails,
+nothing appears there. A killed export can leave a `.origin-export-*`
+directory beside it, which is safe to delete. Like every `origin` command, it
+keeps your configuration in `~/.config/origin`: set `ORIGIN_CONFIG_DIR` to a
+writable directory where a build has no home.
+
+In Rust, `origin-client` does the same without the `origin` binary:
+
+```rust
+let repo = Client::new("https://origin.example.com")?
+    .with_token(token)
+    .repo(RepoName::new("team/demo")?)
+    .pinned(repository);                          // the ID to expect, from `Repo::identity`
+let export = repo.export(&TargetName::MAIN, None).await?;   // or Some(id)
+let built = export.id;                            // record this acceptance
+tokio::task::spawn_blocking(move || export.write_to(Path::new("/builds/1/src"))).await??;
+```
+
+An export stays on its acceptance once fetched. It is held in memory until
+written.
 
 ## Serving
 

@@ -17,8 +17,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use origin_client::{Snapshot, SnapshotError};
 use origin_shared::api::{
-    Annotation, At, FetchRecords, FetchSnapshot, PromoteRequest, StatementsQuery,
+    Annotation, At, FetchRecords, PromoteRequest, StatementsQuery, TargetInfo,
 };
 use origin_shared::object::DecodeError;
 use origin_shared::pack::Pack;
@@ -30,7 +31,7 @@ use origin_src::remote::{Remote, RemoteError};
 use parking_lot::Mutex;
 
 use crate::checks::{Check, Checks, Defined};
-use crate::state::{Checkout, Snapshot, State, StateError};
+use crate::state::{Checkout, State, StateError};
 
 /// Runs checks on the records of a remote, issuing the results as one
 /// issuer.
@@ -196,9 +197,8 @@ impl Runner {
 
     /// Returns the acceptance at the tip of `target`.
     fn tip(&self, target: &TargetName) -> Result<RecordId, RunError> {
-        let targets = self.remote.targets()?;
-        let info = targets.iter().find(|info| info.name == *target);
-        info.map(|info| RecordId::Acceptance(info.head.acceptance))
+        TargetInfo::tip(&self.remote.targets()?, target)
+            .map(RecordId::Acceptance)
             .ok_or_else(|| RunError::NoTip(target.clone()))
     }
 
@@ -242,21 +242,7 @@ impl Runner {
             return Ok(snapshot);
         }
         drop(snapshots);
-        let mut request = FetchSnapshot {
-            of: subject,
-            have: Vec::new(),
-            paths: Vec::new(),
-            skip: 0,
-        };
-        let mut pack = Pack::default();
-        loop {
-            let part = self.remote.snapshot(&request)?;
-            request.skip += part.pack.objects.len() as u64;
-            pack.objects.extend(part.pack.objects);
-            if !part.more {
-                break;
-            }
-        }
+        let pack = self.remote.whole_snapshot(subject)?;
         let snapshot = Arc::new(Snapshot::new(root, pack));
         let mut kept = kept();
         kept.push(Arc::clone(&snapshot));
@@ -663,6 +649,9 @@ pub enum RunError {
     /// The checkout cannot be written.
     #[error(transparent)]
     State(#[from] StateError),
+    /// A file of a snapshot cannot be read.
+    #[error(transparent)]
+    Snapshot(#[from] SnapshotError),
     /// The remote cannot be reached, or refused.
     #[error(transparent)]
     Remote(#[from] RemoteError),

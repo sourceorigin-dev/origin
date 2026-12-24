@@ -1269,13 +1269,7 @@ impl<'a> Sync<'a> {
             .store
             .snapshot_of(record)?
             .ok_or(SyncError::NoSnapshot(record))?;
-        let request = FetchSnapshot {
-            of: record,
-            have: Vec::new(),
-            paths: Vec::new(),
-            skip: 0,
-        };
-        self.fetch_parts(request, Some(snapshot))
+        self.fetch_parts(FetchSnapshot::whole(record), Some(snapshot))
     }
 
     /// Does what [`Sync::need`] does, given the snapshot of `record`.
@@ -1415,12 +1409,11 @@ impl<'a> Sync<'a> {
             .map(|snapshot| self.store.fetching(snapshot, &batch))
             .transpose()?;
         loop {
-            let Part { pack, more } = self.remote.snapshot(&request)?;
-            batch.stage_all(&pack.objects)?;
-            if !more || pack.objects.is_empty() {
+            let part = self.remote.snapshot(&request)?;
+            batch.stage_all(&part.pack.objects)?;
+            if !request.advance(&part) {
                 break;
             }
-            request.skip += pack.objects.len() as u64;
         }
         batch.commit()?;
         if let Some(fetching) = fetching {
@@ -2034,14 +2027,9 @@ impl<'a> Sync<'a> {
         let Some(target) = self.store.target_name(body.target)? else {
             return Err(unshared(None));
         };
-        let query = LogQuery {
-            target: target.clone(),
-            since: body.seq,
-            limit: Some(1),
-        };
-        match self.remote.log(&query) {
-            Ok(entries) if entries.first().is_some_and(|entry| entry.id == base) => Ok(()),
-            Ok(_) => Err(unshared(Some(target))),
+        match self.remote.landed(&target, base, body.seq) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(unshared(Some(target))),
             Err(error) if error.code() == Some(ErrorCode::NotFound) => Err(unshared(Some(target))),
             Err(error) => Err(error.into()),
         }

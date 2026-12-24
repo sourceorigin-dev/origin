@@ -6,7 +6,7 @@
 use std::fmt;
 use std::path::{self, Path, PathBuf};
 
-use origin_client::Client;
+use origin_client::{Client, Export};
 use origin_shared::access::Rights;
 use origin_shared::api::{
     Annotation, BrowseQuery, ErrorCode, EventsQuery, FetchRecords, FetchSnapshot, Inventory,
@@ -17,7 +17,7 @@ use origin_shared::api::{
 use origin_shared::event::Page;
 use origin_shared::landing::Pending;
 use origin_shared::pack::{Pack, Part};
-use origin_shared::{AcceptanceId, ChangeId, Head};
+use origin_shared::{AcceptanceId, ChangeId, Head, RecordId, TargetName};
 
 use crate::config::UserConfig;
 use crate::policy::Unverified;
@@ -122,6 +122,68 @@ impl Remote {
             Self::Http { runtime, repo } => runtime.block_on(repo.identity())?,
             Self::Local(service) => service.repository_id()?,
         })
+    }
+
+    /// Reports whether `target`'s log has the acceptance `id` at position `seq`.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Remote::log`], such as if the remote has no such target.
+    pub fn landed(
+        &self,
+        target: &TargetName,
+        id: AcceptanceId,
+        seq: u64,
+    ) -> Result<bool, RemoteError> {
+        let entries = self.log(&LogQuery::at(target.clone(), seq))?;
+        Ok(entries.first().is_some_and(|entry| entry.id == id))
+    }
+
+    /// Fetches the trees and blobs of a record's whole snapshot, part after
+    /// part, but for the content the remote withholds from the user.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Remote::snapshot`].
+    pub fn whole_snapshot(&self, record: RecordId) -> Result<Pack, RemoteError> {
+        let mut request = FetchSnapshot::whole(record);
+        let mut pack = Pack::default();
+        loop {
+            let part = self.snapshot(&request)?;
+            let more = request.advance(&part);
+            pack.objects.extend(part.pack.objects);
+            if !more {
+                return Ok(pack);
+            }
+        }
+    }
+
+    /// Fetches the files of an acceptance of `target`, by default its tip, as
+    /// [`origin_client::Repo::export`] does.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`origin_client::Repo::export`].
+    pub fn export(
+        &self,
+        target: &TargetName,
+        acceptance: Option<AcceptanceId>,
+    ) -> Result<Export, RemoteError> {
+        let id = match acceptance {
+            Some(id) => id,
+            None => TargetInfo::tip(&self.targets()?, target)
+                .ok_or_else(|| origin_client::Error::UnknownTarget(target.clone()))?,
+        };
+        let ids = vec![id.into()];
+        let record = self.records(&FetchRecords { ids })?.pack;
+        let acceptance = Export::acceptance(id, &record)?;
+        if !self.landed(target, id, acceptance.body().seq)? {
+            let target = target.clone();
+            return Err(origin_client::Error::NotLanded { id, target }.into());
+        }
+        let contents = self.whole_snapshot(RecordId::Acceptance(id))?;
+        let rights = self.whoami()?;
+        Ok(Export::new(id, acceptance, contents, &rights)?)
     }
 
     /// Pins HTTP requests to `id` or checks the open local store against it.

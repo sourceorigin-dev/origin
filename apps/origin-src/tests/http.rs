@@ -5,6 +5,8 @@
 
 use origin_core::events::EventSink;
 use origin_core::permissions::{Caller, Scope};
+use origin_core::store::Store;
+use origin_platform::Native;
 use origin_server::auth::{AuthError, Authenticator};
 use origin_server::server::{RepoCatalog, RepoState, Repository};
 use origin_server::{HostError, HostFuture};
@@ -15,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
-use origin_client::{Client, Error, Repo};
+use origin_client::{Client, Error, Repo, SnapshotError};
 use origin_shared::api::{
     ApiError, BrowseQuery, ErrorCode, EventsQuery, Expected, FetchRecords, FetchSnapshot,
     InventoryRequest, LandRequest, List, LogQuery, NewTarget, PromoteRequest, PutQuery, RepoName,
@@ -42,7 +44,7 @@ use origin_src::service::{Node, OriginService};
 /// The server's node, `hosted`, orders both. `user:ada` and `user:ci` have
 /// static tokens.
 struct Server {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     /// The server's base URL.
     base: String,
     client: Client,
@@ -108,7 +110,7 @@ impl Server {
         let client = anonymous.clone().with_token("ada-token");
         let ci = anonymous.clone().with_token("ci-token");
         Self {
-            _dir: dir,
+            dir,
             base,
             demo: client.repo("demo".parse().expect("the text parses")),
             strict: client.repo("team/demo".parse().expect("the text parses")),
@@ -1244,6 +1246,87 @@ async fn land_on_strict(server: &Server, seed: u8, files: &[(&str, &str)]) -> Ma
         "{landed:?}"
     );
     made
+}
+
+#[tokio::test]
+async fn exports_only_the_acceptance_selected_and_only_whole() {
+    let server = Server::start().await;
+    let old = [("README.md", "old"), ("src/lib.rs", "fn lib() {}")];
+    let landed = land_on_strict(&server, 1, &old).await;
+    let token = server
+        .strict
+        .issue_token(&TokenRequest {
+            scope: vec!["read /".parse().expect("the capability parses")],
+            ttl: "1h".parse::<Period>().expect("the period parses"),
+        })
+        .await
+        .expect("the token is issued");
+    let identity = server.strict.identity().await.expect("the server answers");
+    let named = Client::new(&server.base)
+        .expect("the client initializes")
+        .with_token(token.token)
+        .repo("team/demo".parse().expect("the text parses"));
+    let reader = named.clone().pinned(identity);
+    let main = TargetName::MAIN;
+    let fetched = reader.export(&main, None).await.expect("the tip exports");
+    let old_state = fetched.acceptance.body().state;
+
+    land_on_strict(
+        &server,
+        2,
+        &[
+            ("README.md", "new"),
+            ("secrets/key", "shared"),
+            ("src/key", "shared"),
+        ],
+    )
+    .await;
+    let again = reader
+        .export(&main, Some(fetched.id))
+        .await
+        .expect("the older acceptance exports");
+    let tip = reader.export(&main, None).await.expect("the tip exports");
+    let out = tempfile::tempdir().expect("a temporary directory is created");
+    let read = |path: &str| std::fs::read_to_string(out.path().join(path)).ok();
+    for (name, export) in [("fetched", fetched), ("again", again)] {
+        export
+            .write_to(&out.path().join(name))
+            .expect("the files are written");
+        for (path, content) in old {
+            assert_eq!(read(&format!("{name}/{path}")).as_deref(), Some(content));
+        }
+    }
+    tip.write_to(&out.path().join("tip"))
+        .expect("the files are written");
+    assert_eq!(read("tip/README.md").as_deref(), Some("new"));
+    assert_eq!(read("tip/src/lib.rs"), None);
+
+    let error = server.anonymous.export(&main, None).await;
+    assert!(
+        matches!(&error, Err(Error::Snapshot(SnapshotError::Withheld(path))) if path.as_str() == "secrets"),
+        "{error:?}"
+    );
+
+    let error = reader.export(&TargetName::POLICY, Some(tip.id)).await;
+    assert!(matches!(error, Err(Error::NotLanded { .. })), "{error:?}");
+    let mut failed = tip.acceptance.body().clone();
+    failed.state = old_state;
+    let failed = failed.sign(&NodeKey::from_bytes(&[7; 32])).encode();
+    let unpublished = AcceptanceId::from(failed.id());
+    Store::new(server.dir.path().join("team/demo"), Native::default())
+        .write_all(&[failed])
+        .expect("the acceptance is stored");
+    let error = reader.export(&main, Some(unpublished)).await;
+    assert!(matches!(error, Err(Error::NotLanded { .. })), "{error:?}");
+    let revision = landed.id.to_string().parse().expect("the ID parses");
+    let error = reader.export(&main, Some(revision)).await;
+    assert!(
+        matches!(error, Err(Error::NotAnAcceptance { .. })),
+        "{error:?}"
+    );
+    let error = named.pinned(tip.id).export(&main, None).await;
+    let error = error.expect_err("another repository is refused");
+    assert_eq!(code(error), ErrorCode::Conflict);
 }
 
 #[tokio::test]

@@ -1209,9 +1209,18 @@ still need a divergence notice.
 - **`land`** against a remote pushes the stack, submits it to that remote
   authority's queue, then fetches the result.
 - **`watch`** against a remote subscribes to its event stream.
+- **`export`** needs no repository. It resolves the target's tip to an
+  acceptance once, unless given one, then fetches that acceptance's record and
+  its snapshot by id, so a landing meanwhile changes nothing. Every object is
+  checked against its id. The acceptance must be in the target's log, since a
+  failed landing can leave one that isn't, but its signature isn't verified:
+  that takes the policy chain, which `clone` fetches. The files are written
+  beside the destination, which is renamed into place once complete. Withheld
+  content fails the export, since a build of part of an acceptance would say
+  nothing about it.
 
-Blobs and trees only ever leave a server through a snapshot walk. That walk
-filters by read access, and is marked durably on the receiving side so an
+Blobs and trees only ever leave a server through a snapshot walk, which
+filters by read access. A repository receiving one marks it durably, so an
 interrupted transfer is detected and repaired. Records are fetched by id.
 
 Syncing never overwrites files in a running workspace. A fetch only adds files
@@ -1861,6 +1870,7 @@ origin statements [<rev>] | promote [<rev>]
 origin target new <name> --from <target> | targets
 origin land [<change>] [--onto <target>] | land --from <target> --onto <target> | land --status
 origin clone <url> [path] [--target <t>] | remote [<url>] | fetch | pull | push [<change>...]
+origin export <url> <dir> [--target <t>] [--acceptance <id>] [--repository <id>]
 origin watch [--kind ...] [--subject ...] [--since <cursor>] [--local]
 origin workspace new [--change <c>] [path] | workspace list | workspace rm <path>
 origin undo | op log | record

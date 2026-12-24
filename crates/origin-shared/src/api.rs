@@ -9,6 +9,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::access::Capability;
 use crate::landing::{Landing, Proposal};
+use crate::pack::Part;
 use crate::policy::{KindPattern, Requirement};
 use crate::text::Period;
 use crate::{
@@ -168,7 +169,7 @@ pub struct RepoSummary {
 
 /// The response header set when a fetch stopped short of what it asked for,
 /// to stay within [`Pack::LIMIT`](crate::pack::Pack::LIMIT). See
-/// [`Part`](crate::pack::Part).
+/// [`Part`].
 pub const MORE: &str = "origin-more";
 
 /// A request for records by id: revisions, statements and acceptances. Each
@@ -209,6 +210,27 @@ pub struct FetchSnapshot {
     /// that stops short has the [`MORE`] header.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub skip: u64,
+}
+
+impl FetchSnapshot {
+    /// Requests the whole snapshot of `record`.
+    #[must_use]
+    pub fn whole(record: RecordId) -> Self {
+        Self {
+            of: record,
+            have: Vec::new(),
+            paths: Vec::new(),
+            skip: 0,
+        }
+    }
+
+    /// Moves the request past `part`, its response. Returns whether to send it
+    /// again for the rest.
+    #[must_use]
+    pub fn advance(&mut self, part: &Part) -> bool {
+        self.skip += part.pack.objects.len() as u64;
+        part.more && !part.pack.objects.is_empty()
+    }
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -367,6 +389,15 @@ pub struct TargetInfo {
     pub requirements: Vec<Requirement>,
 }
 
+impl TargetInfo {
+    /// Returns the latest acceptance of `name`, if `targets` lists it.
+    #[must_use]
+    pub fn tip(targets: &[Self], name: &TargetName) -> Option<AcceptanceId> {
+        let target = targets.iter().find(|target| target.name == *name)?;
+        Some(target.head.acceptance)
+    }
+}
+
 /// A request for the acceptances of a target.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -380,6 +411,20 @@ pub struct LogQuery {
     pub since: u64,
     /// The most acceptances to return. Defaults to all.
     pub limit: Option<u64>,
+}
+
+impl LogQuery {
+    /// Asks for the one acceptance at position `seq` of `target`'s log. The
+    /// answer is empty if the log ends before it, or the first acceptance the
+    /// node has if its log starts after it.
+    #[must_use]
+    pub fn at(target: TargetName, seq: u64) -> Self {
+        Self {
+            target,
+            since: seq,
+            limit: Some(1),
+        }
+    }
 }
 
 /// One acceptance in a target's log.

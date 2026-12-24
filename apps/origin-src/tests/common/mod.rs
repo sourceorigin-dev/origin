@@ -158,7 +158,8 @@ impl Repo {
         repo
     }
 
-    fn empty(user: &User) -> Self {
+    /// Creates an empty directory for `user`, with no repository in it.
+    pub fn empty(user: &User) -> Self {
         Self {
             dir: tempfile::tempdir().expect("a temporary directory is created"),
             user: user.clone(),
