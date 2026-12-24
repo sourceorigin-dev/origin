@@ -183,7 +183,7 @@ impl Remote {
         }
         let contents = self.whole_snapshot(RecordId::Acceptance(id))?;
         let rights = self.whoami()?;
-        Ok(Export::new(target, id, acceptance, contents, &rights)?)
+        Ok(Export::new(id, acceptance, contents, &rights)?)
     }
 
     /// Pins HTTP requests to `id` or checks the open local store against it.

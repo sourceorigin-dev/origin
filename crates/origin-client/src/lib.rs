@@ -328,7 +328,7 @@ impl Repo {
             return Err(Error::NotLanded { id, target });
         }
         let contents = self.whole_snapshot(RecordId::Acceptance(id)).await?;
-        Export::new(target, id, acceptance, contents, &self.whoami().await?)
+        Export::new(id, acceptance, contents, &self.whoami().await?)
     }
 
     /// The repository's name.

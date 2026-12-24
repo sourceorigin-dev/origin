@@ -167,24 +167,24 @@ impl Export {
             .map_err(|source| Error::NotAnAcceptance { id, source })
     }
 
-    /// Creates the export of `acceptance`, the acceptance `id` of `target`, from
-    /// what any transport fetched: `contents`, its whole snapshot, and the
-    /// caller's `rights`. [`Repo::export`](crate::Repo::export) does it over HTTP.
+    /// Creates the export of `acceptance`, whose id is `id`, from what any
+    /// transport fetched: `contents`, its whole snapshot, and the caller's
+    /// `rights`. [`Repo::export`](crate::Repo::export) does it over HTTP.
     ///
     /// # Errors
     ///
     /// Fails if `contents` lacks a file or directory, or has one the caller may
     /// not read. Whoever sees a repository reads all of `policy`.
     pub fn new(
-        target: &TargetName,
         id: AcceptanceId,
         acceptance: Acceptance,
         contents: Pack,
         rights: &Rights,
     ) -> Result<Self, Error> {
+        let policy = acceptance.body().target == TargetName::POLICY.id();
         let snapshot = Snapshot::new(acceptance.body().state, contents);
         let withheld = snapshot.entries()?.into_iter().find(|(path, entry)| {
-            let reads = *target == TargetName::POLICY || rights.paths.reads_entry(path, entry);
+            let reads = policy || rights.paths.reads_entry(path, entry);
             !reads || !snapshot.objects.contains_key(&entry.id)
         });
         if let Some((path, _)) = withheld {
