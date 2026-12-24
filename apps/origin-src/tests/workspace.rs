@@ -6,9 +6,11 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::{Repo, Server, User};
 use origin_workspace::{Base, Error, PathStatus, RepoPath, Tokens, Workspace};
@@ -298,13 +300,16 @@ fn a_shallow_clone_never_guesses_a_base() {
     assert!(matches!(error("unknown"), Error::NoBase(_)));
 }
 
-#[test]
-fn withheld_paths_are_left_out() {
+/// Starts a server that withholds `secrets` from everyone but `alice`, and
+/// where `alice` and `bob` may land. Returns it and `alice`'s clone, in which
+/// she landed `README.md` and `secrets/key`.
+fn withheld() -> (Server, Repo) {
     let server = Server::start();
     server.add_policy(
         r#"
 [grants]
 "user:alice" = ["admin", "land *"]
+"user:bob" = ["land *"]
 
 [[paths]]
 path = "/"
@@ -321,7 +326,20 @@ grants = { all = "none", "user:alice" = "write" }
     alice.ok(&["describe", "First"]);
     alice.ok(&["push"]);
     alice.ok(&["land"]);
+    (server, alice)
+}
 
+/// Writes a file whose name is not UTF-8 in `dir`, creating `dir` if it is
+/// missing. Returns its path, or `None` if the write fails, as on APFS.
+fn untrackable(dir: &Path) -> Option<PathBuf> {
+    fs::create_dir_all(dir).expect("the directory is created");
+    let path = dir.join(OsStr::from_bytes(b"bad\xff"));
+    fs::write(&path, "unsaved").is_ok().then_some(path)
+}
+
+#[test]
+fn withheld_paths_are_left_out() {
+    let (server, alice) = withheld();
     let bob = Repo::clone(&User::new("bob"), &server.url(), &[]);
     bob.write("secrets/key", "guess\n");
     bob.write("secrets/new", "mine\n");
@@ -354,5 +372,82 @@ grants = { all = "none", "user:alice" = "write" }
         let tokens = Tokens::from(BTreeMap::from([(server.base.clone(), Server::token(user))]));
         let workspace = Workspace::discover(alice.root(), &tokens).expect("the working copy opens");
         assert_eq!(status(&workspace, "secrets/key"), expected, "{user}");
+    }
+}
+
+#[test]
+fn files_at_withheld_paths_stop_only_what_would_lose_them() {
+    let (server, alice) = withheld();
+    server.add_policy(
+        r#"
+[[paths]]
+path = "secrets/public"
+grants = { all = "read", "user:alice" = "write", "user:bob" = "write" }
+
+[[paths]]
+path = "docs/private"
+grants = { all = "none", "user:alice" = "write" }
+"#,
+    );
+    alice.write("docs/guide", "read me\n");
+    alice.ok(&["land"]);
+
+    let bob = Repo::clone(&User::new("bob"), &server.url(), &[]);
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
+    let sibling = dir.path().join("sibling");
+    bob.workspace(&sibling, &[]);
+    for unreadable in ["secrets/private", "secrets/.gitignore"] {
+        bob.write(unreadable, "*\n");
+        fs::set_permissions(bob.path(unreadable), fs::Permissions::from_mode(0o000))
+            .expect("the mode changes");
+    }
+    untrackable(&bob.path("secrets"));
+    bob.write("secrets/public/new", "shared\n");
+    let status = bob.ok(&["status"]);
+    assert!(status.ends_with("\nA secrets/public/new\n"), "{status}");
+    let workspace = open(bob.root());
+    assert_eq!(
+        files(&workspace),
+        ["README.md", "docs/guide", "secrets/public/new"]
+    );
+    assert_eq!(
+        changed(&workspace, base(&workspace, "main")),
+        ["secrets/public/new"]
+    );
+
+    bob.ok(&["describe", "Share"]);
+    bob.ok(&["push"]);
+    bob.ok(&["land"]);
+    alice.ok(&["pull"]);
+    assert_eq!(alice.read("secrets/public/new"), "shared\n");
+    assert_eq!(alice.read("secrets/key"), "hunter2\n");
+
+    if let Some(file) = untrackable(&bob.path("docs")) {
+        let error = bob.fails(&["status"]);
+        assert!(error.contains("its name is not UTF-8"), "{error}");
+        let error = open(bob.root())
+            .files()
+            .expect_err("a readable path is not left out");
+        assert!(matches!(error, Error::Scan(_)), "{error}");
+        fs::remove_file(file).expect("the file is removed");
+    }
+
+    let private = bob.path("docs/private");
+    let kept = untrackable(&private).unwrap_or_else(|| {
+        bob.write("docs/private/new", "unsaved");
+        private.join("new")
+    });
+    fs::remove_dir_all(alice.path("docs")).expect("the directory is removed");
+    alice.write("docs", "a file now\n");
+    alice.ok(&["land"]);
+    let error = bob.fails(&["pull"]);
+    assert!(error.contains("docs/private"), "{error}");
+    assert_eq!(fs::read(&kept).expect("the file remains"), b"unsaved");
+    assert_eq!(bob.read("docs/guide"), "read me\n");
+
+    if let Some(file) = untrackable(&sibling.join("secrets")) {
+        let error = bob.fails_in(&sibling, &["workspace", "rm", "."]);
+        assert!(error.contains("withheld"), "{error}");
+        assert_eq!(fs::read(file).expect("the file remains"), b"unsaved");
     }
 }

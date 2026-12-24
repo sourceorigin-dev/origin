@@ -1,5 +1,6 @@
 //! Directory listings. Ignore rules apply only to new files.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -11,7 +12,8 @@ use gix_ignore::glob::search::pattern::List;
 use gix_ignore::search::Ignore;
 use origin_core::tree::Snapshots;
 use origin_platform::Platform;
-use origin_shared::{EntryName, Tree, TreeEntry, TreeId};
+use origin_shared::access::PathAccess;
+use origin_shared::{EntryName, RepoPath, Tree, TreeEntry, TreeId};
 use parking_lot::Mutex;
 
 use super::{FoundDir, ScanError, Scanner};
@@ -47,6 +49,8 @@ impl Listed {
 
 impl<P: Platform> Scanner<'_, P> {
     /// Lists entries to snapshot, applying local rules after inherited rules.
+    /// Leaves out what the user may not read. The rules of a withheld ignore
+    /// file still apply, unless reading it fails.
     /// Locks `snapshots` to find the base tree where the first rules apply.
     /// Fails on directory, rule or tree read errors, or untrackable names.
     pub(super) fn list(
@@ -63,6 +67,7 @@ impl<P: Platform> Scanner<'_, P> {
             path: dir.absolute.clone(),
             source,
         };
+        let withheld = self.store.withheld_under(&dir.path);
         let mut entries = Vec::new();
         let mut sources = [None, None];
         for entry in fs::read_dir(&dir.absolute).map_err(io_error)? {
@@ -72,24 +77,31 @@ impl<P: Platform> Scanner<'_, P> {
                 continue;
             }
             let kind = entry.file_type().map_err(io_error)?;
+            let readable =
+                withheld.is_none_or(|access| Self::reads_found(access, &dir.path, &name, kind));
             if kind.is_file() {
                 match name.to_str() {
-                    Some(".gitignore") => sources[0] = Some(entry.path()),
-                    Some(".originignore") => sources[1] = Some(entry.path()),
+                    Some(".gitignore") => sources[0] = Some((entry.path(), readable)),
+                    Some(".originignore") => sources[1] = Some((entry.path(), readable)),
                     _ => {}
                 }
             } else if !kind.is_symlink() && !kind.is_dir() {
                 continue;
             }
-            entries.push((name, kind));
+            if readable {
+                entries.push((name, kind));
+            }
         }
 
         let mut local = Search::default();
         let mut buf = Vec::new();
-        for path in sources.into_iter().flatten() {
+        for (path, readable) in sources.into_iter().flatten() {
             let patterns =
-                List::from_file(&path, Some(self.root), false, &mut buf, Ignore::default())
-                    .map_err(|source| ScanError::Io { path, source })?;
+                match List::from_file(&path, Some(self.root), false, &mut buf, Ignore::default()) {
+                    Ok(patterns) => patterns,
+                    Err(_) if !readable => continue,
+                    Err(source) => return Err(ScanError::Io { path, source }),
+                };
             local
                 .patterns
                 .extend(patterns.filter(|list| !list.patterns.is_empty()));
@@ -144,11 +156,7 @@ impl<P: Platform> Scanner<'_, P> {
                 path: dir.absolute.join(&source.name),
                 source,
             })?;
-            let subtree = tracked.and_then(TreeEntry::subtree).filter(|_| {
-                self.store
-                    .read_access()
-                    .is_none_or(|access| access.reads_under(&dir.path.join(&name)))
-            });
+            let subtree = tracked.and_then(TreeEntry::subtree);
             let listed = if kind.is_dir() {
                 if ignored {
                     let Some(tree) = subtree else { continue };
@@ -167,6 +175,17 @@ impl<P: Platform> Scanner<'_, P> {
             listing.push((name, listed));
         }
         Ok(listing)
+    }
+
+    /// Whether the user may read the entry `name` found in `dir`, or something
+    /// under it if it is a directory. A name that cannot be tracked is as
+    /// readable as `dir`.
+    fn reads_found(access: &PathAccess, dir: &RepoPath, name: &OsStr, kind: fs::FileType) -> bool {
+        match name.to_str().map(EntryName::new) {
+            Some(Ok(name)) if kind.is_dir() => access.reads_under(&dir.join(&name)),
+            Some(Ok(name)) => access.reads(&dir.join(&name)),
+            _ => access.reads(dir),
+        }
     }
 
     /// Lists readable entries in `tree` still present in `dir` with a compatible type.

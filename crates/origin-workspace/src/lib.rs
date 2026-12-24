@@ -111,7 +111,7 @@ impl Workspace {
     pub fn files(&self) -> Result<BTreeSet<RepoPath>, Error> {
         self.settled(|| {
             let paths = self.scanner().paths(Some(self.snapshot))?;
-            Ok(paths.into_iter().filter(|path| self.reads(path)).collect())
+            Ok(paths.into_iter().collect())
         })
     }
 
@@ -134,7 +134,7 @@ impl Workspace {
             let cache = StatCache::load(&self.layout.file(Layout::STATE));
             let mut changed = BTreeSet::new();
             for (path, entry) in self.scanner().entries(Some(self.snapshot), &cache)? {
-                if self.reads(&path) && before.remove(&path) != Some(entry) {
+                if before.remove(&path) != Some(entry) {
                     changed.insert(path);
                 }
             }
@@ -216,7 +216,8 @@ impl Workspace {
     /// is corrupt.
     pub fn status(&self, path: &RepoPath) -> Result<PathStatus, Error> {
         self.settled(|| {
-            if !self.reads(path) {
+            let access = self.store.read_access();
+            if access.is_some_and(|access| !access.reads(path)) {
                 return Ok(PathStatus::Withheld);
             }
             if path.is_root() {
@@ -250,13 +251,6 @@ impl Workspace {
 
     fn scanner(&self) -> Scanner<'_, Native> {
         Scanner::new(self.root(), &self.store)
-    }
-
-    /// Whether the user may read `path`.
-    fn reads(&self, path: &RepoPath) -> bool {
-        self.store
-            .read_access()
-            .is_none_or(|access| access.reads(path))
     }
 
     /// Returns what `read` returns. Fails with [`Error::Moving`] or

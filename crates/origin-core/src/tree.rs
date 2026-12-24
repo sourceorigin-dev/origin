@@ -33,9 +33,10 @@ pub struct FileChange {
 }
 
 impl<P: Platform> Store<P> {
-    /// Returns the paths this repository may not read at or under `dir`, if
-    /// any. Tree operations only check paths while this is some.
-    fn withheld_under(&self, dir: &RepoPath) -> Option<&PathAccess> {
+    /// Returns this repository's path rules, or `None` if everything at and
+    /// under `dir` is readable and no rule is below `dir`.
+    #[must_use]
+    pub fn withheld_under(&self, dir: &RepoPath) -> Option<&PathAccess> {
         Self::unsettled(self.read_access(), dir)
     }
 
