@@ -150,11 +150,16 @@ impl Workspace {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::NoBase`] if the stack builds on none, and with
+    /// Fails with [`Error::NoBase`] if the stack builds on none or the repository
+    /// doesn't know the target, as of its last sync if it's a clone, and with
     /// [`Error::Shallow`] if a clone lacks the history to tell. Fails if a record
     /// on the way cannot be read.
     pub fn base_on(&self, target: &TargetName) -> Result<Base, Error> {
         self.settled(|| {
+            let wanted = target.id();
+            if self.store.target_name(wanted)?.is_none() {
+                return Err(Error::NoBase(target.clone()));
+            }
             let mut base = Base::Revision(self.revision);
             let start = loop {
                 match base {
@@ -162,7 +167,6 @@ impl Workspace {
                     Base::Acceptance(id) => break id,
                 }
             };
-            let wanted = target.id();
             let read = |id: AcceptanceId| {
                 self.store.get(id).map_err(|error| match error {
                     StoreError::NotFound(_) => Error::Shallow {

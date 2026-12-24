@@ -44,13 +44,8 @@ struct Seen(Option<Stat>);
 impl Seen {
     /// Returns what is at `path`.
     fn at(path: &Path) -> Result<Self, SnapshotError> {
-        let file = Self::metadata(path)?.filter(|metadata| !metadata.is_dir());
+        let file = Stat::metadata(path)?.filter(|metadata| !metadata.is_dir());
         Ok(Self(file.as_ref().map(Stat::new)))
-    }
-
-    /// Returns metadata without following the last symlink, or none for an absent path.
-    fn metadata(path: &Path) -> Result<Option<fs::Metadata>, SnapshotError> {
-        Ok(Stat::metadata(path)?)
     }
 
     /// Fails with [`SnapshotError::Edited`] unless the file at `path` is still
@@ -87,15 +82,15 @@ impl<'a> Dirs<'a> {
     }
 
     /// Fails with [`SnapshotError::LinkParent`] if a component of `dir` below
-    /// the root is a symlink, or with [`SnapshotError::Io`] if one cannot be
-    /// inspected. Stops at the first component that is missing.
+    /// the root is a symlink, or if one cannot be inspected. Stops at the first
+    /// component that is missing.
     fn check(&mut self, dir: &Path) -> Result<(), SnapshotError> {
         let unchecked: Vec<_> = dir
             .ancestors()
             .take_while(|dir| *dir != self.root && !self.checked.contains(*dir))
             .collect();
         for path in unchecked.into_iter().rev() {
-            match Seen::metadata(path)? {
+            match Stat::metadata(path)? {
                 Some(meta) if meta.is_symlink() => {
                     return Err(SnapshotError::LinkParent(path.to_owned()));
                 }
@@ -175,7 +170,7 @@ impl<'c> Removed<'c> {
         let Some(removed) = self.paths().get(&relative.to_lowercase()) else {
             return Ok(None);
         };
-        let Some(found) = Seen::metadata(path)? else {
+        let Some(found) = Stat::metadata(path)? else {
             return Ok(None);
         };
         let kin = removed
@@ -189,7 +184,7 @@ impl<'c> Removed<'c> {
             return Ok(None);
         }
         for other in kin {
-            if let Some(metadata) = Seen::metadata(&self.root.join(other))?
+            if let Some(metadata) = Stat::metadata(&self.root.join(other))?
                 && (metadata.dev(), metadata.ino()) == (found.dev(), found.ino())
             {
                 return Ok(Some(Spelling::Other));
@@ -271,7 +266,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
                     continue;
                 }
                 let absolute = self.root.join(prefix);
-                let Some(metadata) = Seen::metadata(&absolute)? else {
+                let Some(metadata) = Stat::metadata(&absolute)? else {
                     break;
                 };
                 if !metadata.is_dir() {
@@ -348,7 +343,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
                     continue;
                 }
                 let file = self.root.join(path.as_str());
-                let Some(metadata) = Seen::metadata(&file)? else {
+                let Some(metadata) = Stat::metadata(&file)? else {
                     continue;
                 };
                 if metadata.is_dir() {
@@ -409,7 +404,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
                     continue;
                 }
                 let file = self.root.join(path.as_str());
-                match Seen::metadata(&file)? {
+                match Stat::metadata(&file)? {
                     Some(metadata) if metadata.is_dir() => {}
                     Some(_) if !access.reads(&path) => return Ok(Some(file)),
                     _ => continue,
@@ -576,7 +571,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
         let removals: Vec<_> = accepted.iter().map(|(change, _)| change.clone()).collect();
         let checked = unchanged(&others, &Removed::new(self.root, &removals))?;
         let identity = |change: &FileChange| {
-            let found = Seen::metadata(&self.absolute(&change.path))?;
+            let found = Stat::metadata(&self.absolute(&change.path))?;
             let folded = change.path.as_str().to_lowercase();
             Ok::<_, SnapshotError>(found.map(|metadata| (metadata.dev(), metadata.ino(), folded)))
         };
@@ -702,7 +697,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
     ) -> Result<(), SnapshotError> {
         let mut replaced = HashMap::new();
         for link in links {
-            if let Some(meta) = Seen::metadata(&link.path)?
+            if let Some(meta) = Stat::metadata(&link.path)?
                 && !meta.is_symlink()
             {
                 replaced.insert((meta.dev(), meta.ino()), &link.path);
@@ -715,7 +710,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
                 .flat_map(|dir| dir.ancestors().take_while(|path| *path != self.root))
                 .filter(|path| listed.insert(*path));
             for path in ancestors.chain(writes.iter().map(|write| write.path.as_path())) {
-                if let Some(meta) = Seen::metadata(path)?
+                if let Some(meta) = Stat::metadata(path)?
                     && let Some(&link) = replaced.get(&(meta.dev(), meta.ino()))
                 {
                     return Err(SnapshotError::LinkCollision(link.clone()));

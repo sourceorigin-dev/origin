@@ -247,9 +247,9 @@ fn bases_follow_the_stack_across_targets_and_workspaces() {
         changed(&workspace, base(&workspace, "main")),
         ["landed", "nested"]
     );
-    let error = workspace
-        .base_on(&"unknown".parse().expect("the name is valid"))
-        .expect_err("no such target");
+    let error = open(repo.root())
+        .base_on(&"nested".parse().expect("the name is valid"))
+        .expect_err("the stack on main builds on no other target");
     assert!(matches!(error, Error::NoBase(_)), "{error}");
 }
 
@@ -287,10 +287,15 @@ fn a_shallow_clone_never_guesses_a_base() {
     assert_eq!(base(&workspace, "main"), synced_base);
 
     repo.ok(&["land", "--from", "sibling", "--onto", "feature"]);
-    let error = open(clone().root())
-        .base_on(&"main".parse().expect("the name is valid"))
-        .expect_err("only the older base is within reach");
-    assert!(matches!(error, Error::Shallow { .. }), "{error}");
+    let shallow = clone();
+    let workspace = open(shallow.root());
+    let error = |target: &str| {
+        workspace
+            .base_on(&target.parse().expect("the name is valid"))
+            .expect_err("only the older base is within reach")
+    };
+    assert!(matches!(error("main"), Error::Shallow { .. }));
+    assert!(matches!(error("unknown"), Error::NoBase(_)));
 }
 
 #[test]
