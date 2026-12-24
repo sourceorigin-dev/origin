@@ -3,6 +3,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use unicode_normalization::UnicodeNormalization as _;
+
 use crate::InvalidName;
 use crate::object::{DecodeError, EntryName, Field, Reader};
 
@@ -80,10 +82,55 @@ impl RepoPath {
                 .is_some_and(|rest| rest.starts_with('/'))
     }
 
+    /// This path in a form that is equal for every spelling a supported file
+    /// system may take for the same path: spellings that differ in case,
+    /// Unicode normalization or default-ignorable code points.
+    #[must_use]
+    pub(crate) fn folded(&self) -> FoldedPath {
+        if self.0.is_ascii() {
+            return FoldedPath(Self(self.0.to_ascii_lowercase()));
+        }
+        let folded = self
+            .0
+            .nfd()
+            .filter(|&point| !EntryName::is_ignorable(point))
+            .flat_map(char::to_lowercase)
+            .flat_map(char::to_uppercase)
+            .flat_map(char::to_lowercase);
+        FoldedPath(Self(folded.nfd().collect()))
+    }
+
+    /// This path with as many leading components as `dir` has replaced by
+    /// those of `dir`, or `None` if its [folded](Self::folded) form isn't at or
+    /// under that of `dir`.
+    #[must_use]
+    pub(crate) fn respelled(&self, dir: &Self) -> Option<Self> {
+        let under = self.folded().starts_with(&dir.folded());
+        under.then(|| {
+            let depth = dir.components().count();
+            let names = dir.components().chain(self.components().skip(depth));
+            Self(names.collect::<Vec<_>>().join("/"))
+        })
+    }
+
     /// The path as a string, empty for the root.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// A [`RepoPath`] as [`RepoPath::folded`] returns it, equal for every spelling
+/// of the path.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct FoldedPath(RepoPath);
+
+impl FoldedPath {
+    /// Whether `self` is `ancestor` or inside it, as [`RepoPath::starts_with`]
+    /// says.
+    #[must_use]
+    pub(crate) fn starts_with(&self, ancestor: &Self) -> bool {
+        self.0.starts_with(&ancestor.0)
     }
 }
 

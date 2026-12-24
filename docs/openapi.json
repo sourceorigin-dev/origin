@@ -4635,7 +4635,7 @@
       },
       "PathAccess": {
         "type": "object",
-        "description": "What a caller may do with every path. A path gets the level of the most\nspecific listed path at or above it. The root is always listed.",
+        "description": "What a caller may do with every path. The root is always listed.\n\nA path gets the lower of two levels: that of the most specific listed path\nat or above it, and that of the most specific one when case, Unicode\nnormalization and default-ignorable code points are ignored. Among listed\npaths that differ only in those, the lowest level counts.",
         "additionalProperties": {
           "$ref": "#/components/schemas/Level"
         },

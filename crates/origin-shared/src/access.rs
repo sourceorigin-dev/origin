@@ -15,6 +15,7 @@ use utoipa::ToSchema;
 
 use crate::id::hex;
 use crate::object::{DecodeError, Field, Reader, Signature, fields};
+use crate::path::FoldedPath;
 use crate::policy::KindPattern;
 use crate::{
     InvalidName, Kind, NodeKey, NodePublicKey, Principal, PrincipalName, RepoPath, TargetName,
@@ -58,40 +59,66 @@ impl fmt::Display for Level {
     }
 }
 
-/// What a caller may do with every path. A path gets the level of the most
-/// specific listed path at or above it. The root is always listed.
+/// What a caller may do with every path. The root is always listed.
+///
+/// A path gets the lower of two levels: that of the most specific listed path
+/// at or above it, and that of the most specific one when case, Unicode
+/// normalization and default-ignorable code points are ignored. Among listed
+/// paths that differ only in those, the lowest level counts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(
     try_from = "BTreeMap<RepoPath, Level>",
     into = "BTreeMap<RepoPath, Level>"
 )]
 #[schema(value_type = BTreeMap<String, Level>)]
-pub struct PathAccess(BTreeMap<RepoPath, Level>);
+pub struct PathAccess(PathRules);
+
+/// The rules of a [`PathAccess`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PathRules {
+    /// The rules as listed.
+    listed: BTreeMap<RepoPath, Level>,
+    /// The rules by folded path, each with the lowest level of its spellings.
+    folded: BTreeMap<FoldedPath, Level>,
+}
 
 impl PathAccess {
     /// Grants the same level everywhere.
     #[must_use]
     pub fn uniform(level: Level) -> Self {
-        Self([(RepoPath::root(), level)].into())
+        Self::new(level, [])
     }
 
     /// Grants `default` everywhere except under the paths of `rules`, where the
     /// most specific rule decides.
     #[must_use]
     pub fn new(default: Level, rules: impl IntoIterator<Item = (RepoPath, Level)>) -> Self {
-        let mut access = Self::uniform(default);
-        access.0.extend(rules);
-        access
+        let mut all = BTreeMap::from([(RepoPath::root(), default)]);
+        all.extend(rules);
+        Self::from_rules(all)
+    }
+
+    fn from_rules(listed: BTreeMap<RepoPath, Level>) -> Self {
+        let mut folded = BTreeMap::new();
+        for (rule, &level) in &listed {
+            let lowest = folded.entry(rule.folded()).or_insert(level);
+            *lowest = level.min(*lowest);
+        }
+        Self(PathRules { listed, folded })
     }
 
     /// Returns the level at `path`.
     #[must_use]
     pub fn level(&self, path: &RepoPath) -> Level {
-        self.0
-            .iter()
-            .filter(|(rule, _)| path.starts_with(rule))
-            .max_by_key(|(rule, _)| rule.as_str().len())
-            .map_or(Level::None, |(_, &level)| level)
+        let mut listed = self.0.listed.iter();
+        let listed = listed.rfind(|(rule, _)| path.starts_with(rule));
+        let path = path.folded();
+        let mut folded = self.0.folded.iter();
+        let folded = folded.rfind(|(rule, _)| path.starts_with(rule));
+        let level = listed.map(|(_, &level)| level);
+        level
+            .min(folded.map(|(_, &level)| level))
+            .unwrap_or(Level::None)
     }
 
     /// Returns whether the caller may read `path`.
@@ -110,10 +137,12 @@ impl PathAccess {
     /// everywhere there, that is, if no rule is under `path`.
     #[must_use]
     pub fn settled(&self, path: &RepoPath) -> Option<Level> {
+        let folded = path.folded();
         let below = self
             .0
+            .folded
             .keys()
-            .any(|rule| rule != path && rule.starts_with(path));
+            .any(|rule| *rule != folded && rule.starts_with(&folded));
         (!below).then(|| self.level(path))
     }
 
@@ -121,11 +150,13 @@ impl PathAccess {
     /// under it.
     #[must_use]
     pub fn everywhere_under(&self, path: &RepoPath, level: Level) -> bool {
+        let folded = path.folded();
         self.level(path) >= level
             && self
                 .0
+                .folded
                 .iter()
-                .all(|(rule, &at)| !rule.starts_with(path) || at >= level)
+                .all(|(rule, &at)| !rule.starts_with(&folded) || at >= level)
     }
 
     /// Returns whether the caller may read `path` or something under it, such
@@ -135,8 +166,10 @@ impl PathAccess {
         self.reads(path)
             || self
                 .0
-                .iter()
-                .any(|(rule, &level)| level >= Level::Read && rule.starts_with(path))
+                .listed
+                .keys()
+                .filter_map(|rule| rule.respelled(path))
+                .any(|below| self.reads(&below))
     }
 
     /// Returns whether the caller may read the entry at `path`: a file they may
@@ -153,20 +186,20 @@ impl PathAccess {
     /// Returns whether the caller may read everything.
     #[must_use]
     pub fn reads_all(&self) -> bool {
-        self.0.values().all(|&level| level >= Level::Read)
+        self.0.listed.values().all(|&level| level >= Level::Read)
     }
 
     /// Returns whether the caller may write everything.
     #[must_use]
     pub fn writes_all(&self) -> bool {
-        self.0.values().all(|&level| level >= Level::Write)
+        self.0.listed.values().all(|&level| level >= Level::Write)
     }
 
     /// Returns what both `self` and `other` allow, path by path.
     #[must_use]
     pub fn min(&self, other: &Self) -> Self {
-        let paths = self.0.keys().chain(other.0.keys());
-        Self(
+        let paths = self.0.listed.keys().chain(other.0.listed.keys());
+        Self::from_rules(
             paths
                 .map(|path| (path.clone(), self.level(path).min(other.level(path))))
                 .collect(),
@@ -175,7 +208,7 @@ impl PathAccess {
 
     /// Returns the listed paths and their levels, sorted by path.
     pub fn rules(&self) -> impl Iterator<Item = (&RepoPath, Level)> {
-        self.0.iter().map(|(path, &level)| (path, level))
+        self.0.listed.iter().map(|(path, &level)| (path, level))
     }
 }
 
@@ -184,7 +217,7 @@ impl TryFrom<BTreeMap<RepoPath, Level>> for PathAccess {
 
     fn try_from(rules: BTreeMap<RepoPath, Level>) -> Result<Self, Self::Error> {
         if rules.contains_key(&RepoPath::root()) {
-            Ok(Self(rules))
+            Ok(Self::from_rules(rules))
         } else {
             Err("path access must list the root, `/`")
         }
@@ -193,7 +226,7 @@ impl TryFrom<BTreeMap<RepoPath, Level>> for PathAccess {
 
 impl From<PathAccess> for BTreeMap<RepoPath, Level> {
     fn from(access: PathAccess) -> Self {
-        access.0
+        access.0.listed
     }
 }
 
@@ -637,6 +670,38 @@ mod tests {
         assert_eq!(access.settled(&path("src")), Some(Level::Write));
         assert_eq!(access.settled(&path("secrets")), None);
         assert!(!access.reads_all() && !access.writes_all());
+    }
+
+    #[test]
+    fn other_spellings_of_a_rule_only_restrict() {
+        let access = access();
+        for path in [
+            path("Secrets/key"),
+            path("\u{17f}ecrets/key"),
+            path("s\u{200d}ecrets/key"),
+        ] {
+            assert_eq!(access.level(&path), Level::None, "{path:?}");
+        }
+        assert_eq!(access.level(&path("SRC/lib.rs")), Level::Read);
+        assert_eq!(access.level(&path("Secrets/Public/a")), Level::Read);
+        assert!(access.reads_under(&path("Secrets")));
+        assert!(!access.reads_under(&path("Secrets/other")));
+        assert_eq!(access.settled(&path("Secrets")), None);
+        assert!(!access.everywhere_under(&path("Secrets/public"), Level::Write));
+
+        let accented = PathAccess::new(Level::Write, [(path("caf\u{e9}"), Level::None)]);
+        assert_eq!(accented.level(&path("CAFE\u{301}/menu")), Level::None);
+
+        let closed = PathAccess::new(Level::None, [(path("public"), Level::Read)]);
+        assert_eq!(closed.level(&path("Public/a")), Level::None);
+        assert!(!closed.reads_under(&path("Public")));
+
+        let both = PathAccess::new(
+            Level::Read,
+            [(path("a"), Level::None), (path("A"), Level::Write)],
+        );
+        assert_eq!(both.level(&path("A/b")), Level::None);
+        assert!(!both.everywhere_under(&path("A"), Level::Read));
     }
 
     #[test]
