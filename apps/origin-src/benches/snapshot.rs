@@ -11,6 +11,7 @@ use divan::Bencher;
 use divan::counter::ItemsCount;
 use origin_platform::Native;
 use origin_shared::Base;
+use origin_shared::access::{Level, PathAccess};
 use origin_src::config::{Tokens, UserConfig};
 use origin_src::fixture::FixtureTree;
 use origin_src::oplog::Actor;
@@ -112,6 +113,27 @@ fn unchanged(bencher: Bencher<'_, '_>, build_output: bool) {
                 .snapshot_from(Some(base), &cache)
                 .expect("the working copy is snapshotted")
         });
+}
+
+/// An unchanged tree in a clone whose path rules withhold one directory, which
+/// isn't on disk.
+#[divan::bench(sample_count = 20, sample_size = 1)]
+fn unchanged_with_path_rules(bencher: Bencher<'_, '_>) {
+    let (dir, store) = working_copy();
+    let withheld = "dir3";
+    fs::remove_dir_all(dir.path().join(withheld)).expect("the directory is removed");
+    let rule = (withheld.parse().expect("the path is valid"), Level::None);
+    let store = store.with_withheld(PathAccess::new(Level::Read, [rule]));
+    let worktree = Worktree::new(dir.path(), &store);
+    let (base, cache) = worktree
+        .snapshot(&StatCache::default())
+        .expect("the working copy is snapshotted");
+    let cache = cache.expect("the first snapshot makes a cache");
+    bencher.bench_local(|| {
+        worktree
+            .snapshot_from(Some(base), &cache)
+            .expect("the working copy is snapshotted")
+    });
 }
 
 /// A typical edit: 100 files changed since the last snapshot.

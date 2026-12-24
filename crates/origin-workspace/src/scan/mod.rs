@@ -148,7 +148,7 @@ impl<'a, P: Platform> Scanner<'a, P> {
     }
 
     /// Lists the files tracked in `base` that are still on disk, and new files
-    /// outside the ignore rules.
+    /// outside the ignore rules. Leaves out paths the user may not read.
     ///
     /// # Errors
     ///
