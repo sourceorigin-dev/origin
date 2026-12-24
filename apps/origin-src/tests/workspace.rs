@@ -397,7 +397,7 @@ grants = { all = "none", "user:alice" = "write" }
     let sibling = dir.path().join("sibling");
     bob.workspace(&sibling, &[]);
     for unreadable in ["secrets/private", "secrets/.gitignore"] {
-        bob.write(unreadable, "*\n");
+        bob.write(unreadable, "*.log\n");
         fs::set_permissions(bob.path(unreadable), fs::Permissions::from_mode(0o000))
             .expect("the mode changes");
     }

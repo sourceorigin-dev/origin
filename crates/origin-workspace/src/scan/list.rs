@@ -111,10 +111,7 @@ impl<P: Platform> Scanner<'_, P> {
         if !local.patterns.is_empty() {
             if rules.is_empty()
                 && let Some(base) = base
-                && self
-                    .store
-                    .read_access()
-                    .is_none_or(|access| access.reads_under(&dir.path))
+                && withheld.is_none_or(|access| access.reads_under(&dir.path))
             {
                 tree = snapshots
                     .lock()
