@@ -280,6 +280,12 @@ draft, even when switching back. Use separate workspaces to keep local
 files apart. If a local file blocks checkout, Origin leaves it in place.
 Move it aside before trying again.
 
+Rust tools that read a workspace can use the `origin-workspace` library. It
+lists the same files as `origin status`, the paths changed since a base,
+and whether the repository can restore a file, so a tool knows when a fix
+is safe. It applies the same ignore rules and permissions, and never
+records the draft.
+
 ## Statements
 
 Statements are the one mechanism behind every annotation. Core knows nothing

@@ -20,6 +20,10 @@ review bots read and write at the same time, written in Rust.
 - `crates/origin-core`: storage, the record index, permissions, policy,
   annotations and the landing queue. `OriginService` (`service.rs`) is
   the one API over a repository. Each call takes a `Caller`.
+- `crates/origin-workspace`: a read-only library over a working copy: its
+  files, what changed since a base, and which files the repository can
+  restore. The CLI's snapshots read files through it, so both follow the
+  same ignore rules and permissions.
 - `crates/origin-server`: the HTTP routes (`http.rs`), authentication
   (`auth.rs`) and repository hosting (`server.rs`). Routes translate
   requests into `OriginService` calls.

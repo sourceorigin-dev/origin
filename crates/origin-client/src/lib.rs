@@ -20,7 +20,7 @@
 
 use origin_shared::access::Rights;
 use origin_shared::api::{
-    Annotation, ApiError, BrowseQuery, EventsQuery, FetchRecords, FetchSnapshot, InvalidRepoName,
+    Annotation, ApiError, BrowseQuery, EventsQuery, FetchRecords, FetchSnapshot, InvalidRepoUrl,
     Inventory, InventoryRequest, IssuedToken, LandRequest, Landings, Listing, LogEntry, LogQuery,
     MORE, NewTarget, PromoteRequest, PutQuery, RepoName, RepoSummary, Revisions, StatementsQuery,
     Stored, TargetInfo, TokenRequest,
@@ -251,25 +251,7 @@ impl Repo {
     /// Fails if the server URL or repository name is invalid.
     pub fn split_url(url: &str) -> Result<(&str, RepoName), Error> {
         Client::server_url(url)?;
-        let url = url.trim_end_matches('/');
-        let (parent, repo) = url
-            .rsplit_once('/')
-            .filter(|(parent, _)| parent.contains("://"))
-            .ok_or(Error::InvalidUrl("missing repository name"))?;
-        let Some((base, namespace)) = parent
-            .rsplit_once('/')
-            .filter(|(base, _)| base.contains("://"))
-        else {
-            return Ok((parent, RepoName::from_parts(None, repo)?));
-        };
-        if base.ends_with('/') {
-            return Err(Error::InvalidUrl("empty path segment in server prefix"));
-        }
-        let prefixed = base
-            .split_once("://")
-            .is_some_and(|(_, server)| server.contains('/'));
-        let namespace = (!prefixed || !namespace.is_empty()).then_some(namespace);
-        Ok((base, RepoName::from_parts(namespace, repo)?))
+        Ok(RepoName::split_url(url)?)
     }
 
     /// Requires every request on this handle to match the given repository ID.
@@ -341,7 +323,7 @@ pub enum Error {
     InvalidUrl(&'static str),
     /// The URL names an invalid repository.
     #[error("invalid remote URL")]
-    RepoName(#[from] InvalidRepoName),
+    RepoUrl(#[from] InvalidRepoUrl),
     /// The HTTP client or TLS verifier could not be initialized.
     #[error("cannot initialize the HTTP client")]
     Init(#[source] TransportError),

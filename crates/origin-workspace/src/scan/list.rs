@@ -1,4 +1,4 @@
-//! Directory listings for snapshots. Ignore rules apply only to new files.
+//! Directory listings. Ignore rules apply only to new files.
 
 use std::fs;
 use std::io;
@@ -9,12 +9,12 @@ use gix_ignore::Search;
 use gix_ignore::glob::pattern::Case;
 use gix_ignore::glob::search::pattern::List;
 use gix_ignore::search::Ignore;
+use origin_core::tree::Snapshots;
 use origin_platform::Platform;
 use origin_shared::{EntryName, Tree, TreeEntry, TreeId};
 use parking_lot::Mutex;
 
-use super::{FoundDir, SnapshotError, Worktree};
-use crate::tree::Snapshots;
+use super::{FoundDir, ScanError, Scanner};
 
 /// What to look for below a directory.
 pub(super) enum Scope {
@@ -45,7 +45,7 @@ impl Listed {
     }
 }
 
-impl<P: Platform> Worktree<'_, P> {
+impl<P: Platform> Scanner<'_, P> {
     /// Lists entries to snapshot, applying local rules after inherited rules.
     /// Locks `snapshots` to find the base tree where the first rules apply.
     /// Fails on directory, rule or tree read errors, or untrackable names.
@@ -54,12 +54,12 @@ impl<P: Platform> Worktree<'_, P> {
         dir: &FoundDir,
         base: Option<TreeId>,
         snapshots: &Mutex<Snapshots<'_, P>>,
-    ) -> Result<Vec<(EntryName, Listed)>, SnapshotError> {
+    ) -> Result<Vec<(EntryName, Listed)>, ScanError> {
         let (inherited, mut tree) = match &dir.scope {
             Scope::Discover { rules, tree } => (rules, *tree),
             Scope::Tracked(tree) => return self.tracked(dir, *tree),
         };
-        let io_error = |source| SnapshotError::Io {
+        let io_error = |source| ScanError::Io {
             path: dir.absolute.clone(),
             source,
         };
@@ -89,7 +89,7 @@ impl<P: Platform> Worktree<'_, P> {
         for path in sources.into_iter().flatten() {
             let patterns =
                 List::from_file(&path, Some(self.root), false, &mut buf, Ignore::default())
-                    .map_err(|source| SnapshotError::Io { path, source })?;
+                    .map_err(|source| ScanError::Io { path, source })?;
             local
                 .patterns
                 .extend(patterns.filter(|list| !list.patterns.is_empty()));
@@ -138,9 +138,9 @@ impl<P: Platform> Worktree<'_, P> {
             let name = match name.into_string() {
                 Ok(name) => name,
                 Err(_) if ignored => continue,
-                Err(name) => return Err(SnapshotError::NonUtf8Name(dir.absolute.join(name))),
+                Err(name) => return Err(ScanError::NonUtf8Name(dir.absolute.join(name))),
             };
-            let name = EntryName::new(name).map_err(|source| SnapshotError::UntrackableName {
+            let name = EntryName::new(name).map_err(|source| ScanError::UntrackableName {
                 path: dir.absolute.join(&source.name),
                 source,
             })?;
@@ -171,11 +171,7 @@ impl<P: Platform> Worktree<'_, P> {
 
     /// Lists readable entries in `tree` still present in `dir` with a compatible type.
     /// Fails if the tree or an entry's metadata cannot be read.
-    fn tracked(
-        &self,
-        dir: &FoundDir,
-        tree: TreeId,
-    ) -> Result<Vec<(EntryName, Listed)>, SnapshotError> {
+    fn tracked(&self, dir: &FoundDir, tree: TreeId) -> Result<Vec<(EntryName, Listed)>, ScanError> {
         let tree: Tree = self.store.get(tree)?;
         let mut listing = Vec::new();
         for (name, entry) in &tree {
@@ -190,7 +186,7 @@ impl<P: Platform> Worktree<'_, P> {
             let kind = match fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata.file_type(),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(source) => return Err(SnapshotError::Io { path, source }),
+                Err(source) => return Err(ScanError::Io { path, source }),
             };
             if let Some(listed) = Listed::tracked(*entry, kind) {
                 listing.push((name.clone(), listed));

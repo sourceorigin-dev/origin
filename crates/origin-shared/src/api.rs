@@ -59,6 +59,37 @@ impl RepoName {
         }
     }
 
+    /// Splits a repository URL into its server's base URL, with any path
+    /// prefix, and the repository's name. The name is the last two segments, or
+    /// the last one if it's the only one or follows `//` after a prefix, as in
+    /// `https://host/proxy//repo`. Doesn't check the base URL.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the URL has no repository name or an invalid one, or if the
+    /// prefix ends with an empty segment.
+    pub fn split_url(url: &str) -> Result<(&str, Self), InvalidRepoUrl> {
+        let url = url.trim_end_matches('/');
+        let (parent, repo) = url
+            .rsplit_once('/')
+            .filter(|(parent, _)| parent.contains("://"))
+            .ok_or(InvalidRepoUrl::MissingName)?;
+        let Some((base, namespace)) = parent
+            .rsplit_once('/')
+            .filter(|(base, _)| base.contains("://"))
+        else {
+            return Ok((parent, Self::from_parts(None, repo)?));
+        };
+        if base.ends_with('/') {
+            return Err(InvalidRepoUrl::EmptySegment);
+        }
+        let prefixed = base
+            .split_once("://")
+            .is_some_and(|(_, server)| server.contains('/'));
+        let namespace = (!prefixed || !namespace.is_empty()).then_some(namespace);
+        Ok((base, Self::from_parts(namespace, repo)?))
+    }
+
     /// The repository component, used as the default clone directory.
     #[must_use]
     pub fn leaf(&self) -> &str {
@@ -112,6 +143,21 @@ impl fmt::Debug for RepoName {
     "invalid repository name {0:?}, expected <repo> or <namespace>/<repo> with ASCII letters, digits, dots, underscores or hyphens and no leading dot in either part"
 )]
 pub struct InvalidRepoName(pub String);
+
+/// A URL that [`RepoName::split_url`] rejected.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidRepoUrl {
+    /// Nothing follows the server.
+    #[error("missing repository name")]
+    MissingName,
+    /// The server's path prefix ends with an empty segment, as in
+    /// `https://host//team/repo`.
+    #[error("empty path segment in server prefix")]
+    EmptySegment,
+    /// The repository's name is invalid.
+    #[error(transparent)]
+    Name(#[from] InvalidRepoName),
+}
 
 /// A repository, as the server lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

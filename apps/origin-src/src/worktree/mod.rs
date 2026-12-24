@@ -10,69 +10,28 @@
 //! store. They never overwrite an edit made since the working copy was last
 //! snapshotted, and the files they write are durable once they return.
 
-mod scan;
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs;
 use std::io;
-use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use origin_platform::{CloneError, CloneFile, Platform};
 use origin_shared::access::Level;
-use origin_shared::object::{DecodeError, Reader};
-use origin_shared::{
-    EncodedObject, EntryKind, EntryName, InvalidName, ObjectId, Record, RepoPath, Tree, TreeEntry,
-    TreeId,
-};
-use parking_lot::Mutex;
+use origin_shared::{EntryKind, EntryName, ObjectId, RepoPath, Tree, TreeEntry, TreeId};
+use origin_workspace::scan::{ScanError, Scanner, Stat};
 
-use self::scan::{Listed, Scope};
+pub use origin_workspace::scan::StatCache;
+
 use crate::store::{Store, StoreError};
-use crate::tree::{FileChange, Snapshots};
+use crate::tree::FileChange;
 use crate::workspace::Workspace;
-
-/// File metadata that changes whenever the content might have changed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stat {
-    kind: EntryKind,
-    size: u64,
-    /// Modification time, in nanoseconds since the Unix epoch. Tools can set
-    /// it back, so on its own it doesn't prove a file is unchanged.
-    mtime: i64,
-    /// Status change time, in nanoseconds since the Unix epoch. Every write
-    /// moves it forward, and nothing can set it back.
-    ctime: i64,
-    inode: u64,
-}
-
-impl Stat {
-    /// The metadata of a file, from `lstat`.
-    fn new(metadata: &fs::Metadata) -> Self {
-        let kind = if metadata.is_symlink() {
-            EntryKind::Symlink
-        } else if metadata.mode() & 0o111 != 0 {
-            EntryKind::Executable
-        } else {
-            EntryKind::File
-        };
-        Self {
-            kind,
-            size: metadata.size(),
-            mtime: metadata.mtime() * 1_000_000_000 + metadata.mtime_nsec(),
-            ctime: metadata.ctime() * 1_000_000_000 + metadata.ctime_nsec(),
-            inode: metadata.ino(),
-        }
-    }
-}
 
 /// A file that a checkout changes, as it found it unedited since the
 /// snapshot the checkout starts from: its metadata, or `None` if there was
@@ -85,27 +44,8 @@ struct Seen(Option<Stat>);
 impl Seen {
     /// Returns what is at `path`.
     fn at(path: &Path) -> Result<Self, SnapshotError> {
-        let file = Self::metadata(path)?.filter(|metadata| !metadata.is_dir());
+        let file = Stat::metadata(path)?.filter(|metadata| !metadata.is_dir());
         Ok(Self(file.as_ref().map(Stat::new)))
-    }
-
-    /// Returns metadata without following the last symlink, or none for an absent path.
-    fn metadata(path: &Path) -> Result<Option<fs::Metadata>, SnapshotError> {
-        match fs::symlink_metadata(path) {
-            Ok(metadata) => Ok(Some(metadata)),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(source) => Err(SnapshotError::Io {
-                path: path.to_owned(),
-                source,
-            }),
-        }
     }
 
     /// Fails with [`SnapshotError::Edited`] unless the file at `path` is still
@@ -142,7 +82,7 @@ impl<'a> Dirs<'a> {
     }
 
     /// Fails with [`SnapshotError::LinkParent`] if a component of `dir` below
-    /// the root is a symlink, or with [`SnapshotError::Io`] if one cannot be
+    /// the root is a symlink, or with [`SnapshotError::Scan`] if one cannot be
     /// inspected. Stops at the first component that is missing.
     fn check(&mut self, dir: &Path) -> Result<(), SnapshotError> {
         let unchecked: Vec<_> = dir
@@ -150,7 +90,7 @@ impl<'a> Dirs<'a> {
             .take_while(|dir| *dir != self.root && !self.checked.contains(*dir))
             .collect();
         for path in unchecked.into_iter().rev() {
-            match Seen::metadata(path)? {
+            match Stat::metadata(path)? {
                 Some(meta) if meta.is_symlink() => {
                     return Err(SnapshotError::LinkParent(path.to_owned()));
                 }
@@ -230,7 +170,7 @@ impl<'c> Removed<'c> {
         let Some(removed) = self.paths().get(&relative.to_lowercase()) else {
             return Ok(None);
         };
-        let Some(found) = Seen::metadata(path)? else {
+        let Some(found) = Stat::metadata(path)? else {
             return Ok(None);
         };
         let kin = removed
@@ -244,7 +184,7 @@ impl<'c> Removed<'c> {
             return Ok(None);
         }
         for other in kin {
-            if let Some(metadata) = Seen::metadata(&self.root.join(other))?
+            if let Some(metadata) = Stat::metadata(&self.root.join(other))?
                 && (metadata.dev(), metadata.ino()) == (found.dev(), found.ino())
             {
                 return Ok(Some(Spelling::Other));
@@ -281,47 +221,27 @@ impl<'c> Removed<'c> {
     }
 }
 
-/// The stat cache: each file's metadata when it was last hashed, and the
-/// root tree of that snapshot.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StatCache {
-    /// When the scan that produced the cache started, in nanoseconds since
-    /// the Unix epoch.
-    scanned_at: i64,
-    /// The root tree of that scan. A later scan that finds the same files,
-    /// all vouched for by the cache, reuses this tree instead of building
-    /// it.
-    root: Option<TreeId>,
-    /// Each file's metadata and object id, by path. Paths are not validated
-    /// when loaded, since they are only looked up.
-    files: HashMap<String, (Stat, ObjectId)>,
+/// The files of the working copy rooted at `root`. Snapshots are written
+/// to `store`.
+pub struct Worktree<'a, P> {
+    root: &'a Path,
+    store: &'a Store<P>,
 }
 
-impl StatCache {
-    /// Identifies the cache's binary format.
-    const MAGIC: &[u8; 4] = b"OST3";
+impl<'a, P: Platform> Worktree<'a, P> {
+    /// From this many files on, a checkout syncs the first half of them while
+    /// it writes the second half.
+    const EARLY_SYNC: usize = 1024;
 
-    /// How long before a scan a file must have last changed for its cache
-    /// entry to be trusted, in nanoseconds. Some filesystems (FAT) record
-    /// times in 2-second ticks, so a file edited again within the same tick
-    /// keeps the same metadata.
-    const RACY_MARGIN: i64 = 2_000_000_000;
-
-    /// Returns the cached id of the file at `path` if its metadata still
-    /// matches `stat`.
-    ///
-    /// A file that changed shortly before the cached scan started is never
-    /// trusted: it may have changed again without its metadata changing.
-    /// Such "racy" files are rehashed until they settle.
-    fn get(&self, path: &str, stat: &Stat) -> Option<ObjectId> {
-        let (cached, id) = self.files.get(path)?;
-        (cached == stat && self.settled(stat)).then_some(*id)
+    /// Returns the working copy rooted at `root`, storing snapshots in
+    /// `store`.
+    #[must_use]
+    pub fn new(root: &'a Path, store: &'a Store<P>) -> Self {
+        Self { root, store }
     }
 
-    /// Whether a file with this metadata last changed long enough before the
-    /// scan for its cache entry to be trusted.
-    fn settled(&self, stat: &Stat) -> bool {
-        stat.mtime.max(stat.ctime) < self.scanned_at.saturating_sub(Self::RACY_MARGIN)
+    fn scanner(&self) -> Scanner<'a, P> {
+        Scanner::new(self.root, self.store)
     }
 
     /// Before publishing a move, rejects additions blocked by untracked
@@ -329,24 +249,24 @@ impl StatCache {
     /// Fails if a path cannot be inspected.
     pub(crate) fn check_additions(
         &self,
-        root: &Path,
+        cache: &StatCache,
         changes: &[FileChange],
     ) -> Result<(), SnapshotError> {
         let mut checked = HashSet::new();
         let mut emptied = HashSet::new();
-        let removed = Removed::new(root, changes);
+        let removed = Removed::new(self.root, changes);
         for change in changes.iter().filter(|change| change.old.is_none()) {
             let path = change.path.as_str();
             let parents = path.match_indices('/').map(|(index, _)| &path[..index]);
             for prefix in parents.chain(std::iter::once(path)) {
-                if self.files.contains_key(prefix) || emptied.contains(prefix) {
+                if cache.files.contains_key(prefix) || emptied.contains(prefix) {
                     break;
                 }
                 if !checked.insert(prefix) {
                     continue;
                 }
-                let absolute = root.join(prefix);
-                let Some(metadata) = Seen::metadata(&absolute)? else {
+                let absolute = self.root.join(prefix);
+                let Some(metadata) = Stat::metadata(&absolute)? else {
                     break;
                 };
                 if !metadata.is_dir() {
@@ -392,155 +312,6 @@ impl StatCache {
         Ok(())
     }
 
-    /// Loads the cache from `path`. A missing or unreadable cache loads as
-    /// empty, which only means the next scan rehashes every file.
-    #[must_use]
-    pub fn load(path: &Path) -> Self {
-        fs::read(path)
-            .ok()
-            .and_then(|bytes| Self::decode(&bytes).ok())
-            .unwrap_or_default()
-    }
-
-    /// Saves the cache to `path` atomically, but not durably: losing it
-    /// only costs rehashing. Every object it names is already durable.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the file cannot be written.
-    pub fn save(&self, path: &Path) -> io::Result<()> {
-        let temp = path.with_extension("tmp");
-        fs::write(&temp, self.encode())?;
-        fs::rename(temp, path)
-    }
-
-    /// Encodes the cache as `magic scanned_at:i64 has_root:u8
-    /// [root:[u8; 32]]`, then, for each file, `path_len:u32 path kind:u8
-    /// size:u64 mtime:i64 ctime:i64 inode:u64 id:[u8; 32]`.
-    #[expect(clippy::expect_used, reason = "Paths are shorter than 4 GiB.")]
-    fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(48 + self.files.len() * 96);
-        out.extend_from_slice(Self::MAGIC);
-        out.extend_from_slice(&self.scanned_at.to_le_bytes());
-        match self.root {
-            Some(root) => {
-                out.push(1);
-                out.extend_from_slice(root.as_bytes());
-            }
-            None => out.push(0),
-        }
-        for (path, (stat, id)) in &self.files {
-            let path_len = u32::try_from(path.len()).expect("paths are shorter than 4 GiB");
-            out.extend_from_slice(&path_len.to_le_bytes());
-            out.extend_from_slice(path.as_bytes());
-            out.push(stat.kind as u8);
-            out.extend_from_slice(&stat.size.to_le_bytes());
-            out.extend_from_slice(&stat.mtime.to_le_bytes());
-            out.extend_from_slice(&stat.ctime.to_le_bytes());
-            out.extend_from_slice(&stat.inode.to_le_bytes());
-            out.extend_from_slice(id.as_bytes());
-        }
-        out
-    }
-
-    /// Decodes what [`StatCache::encode`] wrote.
-    fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut reader = Reader::new(bytes);
-        if reader.take(Self::MAGIC.len())? != Self::MAGIC {
-            return Err(DecodeError::NonCanonical("stat cache header"));
-        }
-        let scanned_at = i64::from_le_bytes(reader.array()?);
-        let root = reader.option(|reader| reader.array().map(TreeId::from_bytes))?;
-        let mut files = HashMap::new();
-        while reader.remaining() > 0 {
-            let path = reader.prefixed_str()?.to_owned();
-            let kind = EntryKind::from_byte(reader.u8()?)?;
-            if kind.is_tree() {
-                return Err(DecodeError::UnknownTag {
-                    field: "file kind",
-                    tag: kind as u8,
-                });
-            }
-            let stat = Stat {
-                kind,
-                size: reader.u64()?,
-                mtime: i64::from_le_bytes(reader.array()?),
-                ctime: i64::from_le_bytes(reader.array()?),
-                inode: reader.u64()?,
-            };
-            let id = ObjectId::from_bytes(reader.array()?);
-            files.insert(path, (stat, id));
-        }
-        Ok(Self {
-            scanned_at,
-            root,
-            files,
-        })
-    }
-}
-
-/// Everything the walk found.
-struct Walk {
-    /// Every directory, root first, ordered by depth.
-    dirs: Vec<FoundDir>,
-    /// The range of `dirs` at each depth.
-    depths: Vec<Range<usize>>,
-    files: Vec<FoundFile>,
-}
-
-/// A directory found by the walk.
-struct FoundDir {
-    path: RepoPath,
-    absolute: PathBuf,
-    scope: Scope,
-    entries: Vec<(EntryName, Child)>,
-}
-
-/// An entry of a [`FoundDir`]: an index into the walk's directories or
-/// files.
-enum Child {
-    Dir(usize),
-    File(usize),
-}
-
-/// A file found by the walk, not yet examined.
-struct FoundFile {
-    path: RepoPath,
-    absolute: PathBuf,
-}
-
-/// What examining a file found.
-struct Examined {
-    stat: Stat,
-    id: ObjectId,
-    /// The file's blob, if the file had to be read because the cache could
-    /// not vouch for it.
-    blob: Option<EncodedObject>,
-}
-
-/// The files of the working copy rooted at `root`. Snapshots are written
-/// to `store`.
-pub struct Worktree<'a, P> {
-    root: &'a Path,
-    store: &'a Store<P>,
-}
-
-impl<'a, P: Platform> Worktree<'a, P> {
-    /// Below this many items, work runs on one thread, since threads would
-    /// cost more than they save.
-    const PARALLEL_THRESHOLD: usize = 64;
-
-    /// From this many files on, a checkout syncs the first half of them while
-    /// it writes the second half.
-    const EARLY_SYNC: usize = 1024;
-
-    /// Returns the working copy rooted at `root`, storing snapshots in
-    /// `store`.
-    #[must_use]
-    pub fn new(root: &'a Path, store: &'a Store<P>) -> Self {
-        Self { root, store }
-    }
-
     /// Returns a tracked path of `snapshot` where checkout to `to` could lose
     /// an edit to a withheld file. This can be a directory whose tracked
     /// names are unavailable, even if ignored, which checkout would drop.
@@ -572,7 +343,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
                     continue;
                 }
                 let file = self.root.join(path.as_str());
-                let Some(metadata) = Seen::metadata(&file)? else {
+                let Some(metadata) = Stat::metadata(&file)? else {
                     continue;
                 };
                 if metadata.is_dir() {
@@ -590,25 +361,6 @@ impl<'a, P: Platform> Worktree<'a, P> {
             }
         }
         Ok(None)
-    }
-
-    /// Returns where `path` is on disk and its metadata, looked up by its own
-    /// spelling, or none if it is the root, missing, or reached through a
-    /// symlink or a file. Fails if a component cannot be inspected.
-    fn spelled(&self, path: &RepoPath) -> Result<Option<(PathBuf, fs::Metadata)>, SnapshotError> {
-        let mut file = self.root.to_path_buf();
-        let mut found: Option<fs::Metadata> = None;
-        for component in path.components() {
-            if found.as_ref().is_some_and(|metadata| !metadata.is_dir()) {
-                return Ok(None);
-            }
-            file.push(component);
-            found = Seen::metadata(&file)?;
-            if found.is_none() {
-                return Ok(None);
-            }
-        }
-        Ok(found.map(|metadata| (file, metadata)))
     }
 
     /// Returns a file or directory on disk where removing the working copy
@@ -634,7 +386,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
             .filter(|path| !access.everywhere_under(path, Level::Read))
             .collect();
         for path in spellings {
-            match self.spelled(&path)? {
+            match self.scanner().locate(&path)? {
                 Some((_, metadata)) if metadata.is_dir() => pending.push(path),
                 Some((file, _)) if !access.reads(&path) => return Ok(Some(file)),
                 _ => {}
@@ -652,7 +404,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
                     continue;
                 }
                 let file = self.root.join(path.as_str());
-                match Seen::metadata(&file)? {
+                match Stat::metadata(&file)? {
                     Some(metadata) if metadata.is_dir() => {}
                     Some(_) if !access.reads(&path) => return Ok(Some(file)),
                     _ => continue,
@@ -736,12 +488,8 @@ impl<'a, P: Platform> Worktree<'a, P> {
     }
 
     /// Snapshots files tracked in `base` and new files outside the ignore
-    /// rules into the store. Returns the root tree and the
+    /// rules into the store, in one batch. Returns the root tree and the
     /// updated stat cache if it changed.
-    ///
-    /// It lists directories, examines every file (hashing those the cache
-    /// can't vouch for) and builds trees, each in parallel, then writes the new
-    /// blobs and trees in one batch, before it returns the cache.
     ///
     /// # Errors
     ///
@@ -752,164 +500,11 @@ impl<'a, P: Platform> Worktree<'a, P> {
         base: Option<TreeId>,
         cache: &StatCache,
     ) -> Result<(TreeId, Option<StatCache>), SnapshotError> {
-        let scanned_at = Self::now_nanos();
-        let Walk {
-            dirs,
-            depths,
-            files,
-        } = self.walk(base)?;
-        let mut examined = Self::par_map(&files, |file| Self::examine(file, cache))?;
-        let unchanged =
-            files.len() == cache.files.len() && examined.iter().all(|file| file.blob.is_none());
-        if let Some(root) = cache.root.filter(|_| unchanged) {
-            return Ok((root, None));
+        let draft = self.scanner().draft(base, cache)?;
+        if !draft.objects.is_empty() {
+            self.store.write_all(&draft.objects)?;
         }
-
-        let mut objects: Vec<EncodedObject> = examined
-            .iter_mut()
-            .filter_map(|file| file.blob.take())
-            .collect();
-        let mut trees = vec![None; dirs.len()];
-        for depth in depths.into_iter().rev() {
-            let built = Self::par_map(&dirs[depth.clone()], |dir| {
-                Ok(Self::build_tree(dir, &trees, &examined))
-            })?;
-            for (slot, tree) in trees[depth].iter_mut().zip(built) {
-                *slot = tree.map(|tree| {
-                    let id = tree.id().into();
-                    objects.push(tree);
-                    id
-                });
-            }
-        }
-        let root = trees[0].unwrap_or_else(|| {
-            let empty = Tree::default().encode();
-            let id = empty.id().into();
-            objects.push(empty);
-            id
-        });
-        self.store.write_all(&objects)?;
-
-        let next = StatCache {
-            scanned_at,
-            root: Some(root),
-            files: files
-                .into_iter()
-                .zip(examined)
-                .map(|(file, Examined { stat, id, .. })| {
-                    (file.path.as_str().to_owned(), (stat, id))
-                })
-                .collect(),
-        };
-        Ok((root, Some(next)))
-    }
-
-    /// Lists the working copy one depth at a time, listing each depth's
-    /// directories in parallel.
-    fn walk(&self, base: Option<TreeId>) -> Result<Walk, SnapshotError> {
-        let snapshots = Mutex::new(Snapshots::new(self.store));
-        let mut dirs = vec![FoundDir {
-            path: RepoPath::root(),
-            absolute: self.root.to_owned(),
-            scope: Scope::Discover {
-                rules: Vec::new(),
-                tree: None,
-            },
-            entries: Vec::new(),
-        }];
-        let (mut depths, mut files) = (Vec::new(), Vec::new());
-        let mut depth = 0..1;
-        while !depth.is_empty() {
-            let listings =
-                Self::par_map(&dirs[depth.clone()], |dir| self.list(dir, base, &snapshots))?;
-            let next = dirs.len();
-            for (parent, listing) in depth.clone().zip(listings) {
-                for (name, listed) in listing {
-                    let path = dirs[parent].path.join(&name);
-                    let absolute = dirs[parent].absolute.join(name.as_str());
-                    let child = match listed {
-                        Listed::Dir(scope) => {
-                            dirs.push(FoundDir {
-                                path,
-                                absolute,
-                                scope,
-                                entries: Vec::new(),
-                            });
-                            Child::Dir(dirs.len() - 1)
-                        }
-                        Listed::File => {
-                            files.push(FoundFile { path, absolute });
-                            Child::File(files.len() - 1)
-                        }
-                    };
-                    dirs[parent].entries.push((name, child));
-                }
-            }
-            depths.push(depth);
-            depth = next..dirs.len();
-        }
-        Ok(Walk {
-            dirs,
-            depths,
-            files,
-        })
-    }
-
-    /// Stats a file, and reads and hashes it unless the cache vouches for it.
-    fn examine(file: &FoundFile, cache: &StatCache) -> Result<Examined, SnapshotError> {
-        let io_error = |source| SnapshotError::Io {
-            path: file.absolute.clone(),
-            source,
-        };
-        let stat = Stat::new(&fs::symlink_metadata(&file.absolute).map_err(io_error)?);
-        if let Some(id) = cache.get(file.path.as_str(), &stat) {
-            return Ok(Examined {
-                stat,
-                id,
-                blob: None,
-            });
-        }
-        let blob = if stat.kind == EntryKind::Symlink {
-            let target = fs::read_link(&file.absolute).map_err(io_error)?;
-            EncodedObject::blob(target.as_os_str().as_bytes())
-        } else {
-            let size = usize::try_from(stat.size).unwrap_or(0);
-            EncodedObject::read_blob(File::open(&file.absolute).map_err(io_error)?, size)
-                .map_err(io_error)?
-        };
-        Ok(Examined {
-            stat,
-            id: blob.id(),
-            blob: Some(blob),
-        })
-    }
-
-    /// Builds a directory's tree from the already built trees of its
-    /// subdirectories. Returns `None` for a directory with no files, which
-    /// is not tracked.
-    fn build_tree(
-        dir: &FoundDir,
-        trees: &[Option<TreeId>],
-        examined: &[Examined],
-    ) -> Option<EncodedObject> {
-        let tree: Tree = dir
-            .entries
-            .iter()
-            .filter_map(|(name, child)| {
-                let entry = match *child {
-                    Child::Dir(index) => TreeEntry {
-                        kind: EntryKind::Tree,
-                        id: trees[index]?.into(),
-                    },
-                    Child::File(index) => TreeEntry {
-                        kind: examined[index].stat.kind,
-                        id: examined[index].id,
-                    },
-                };
-                Some((name.clone(), entry))
-            })
-            .collect();
-        (!tree.is_empty()).then(|| tree.encode())
+        Ok((draft.root, draft.cache))
     }
 
     /// Makes the files match a snapshot, given `changes`, how they differ from it,
@@ -936,7 +531,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
         let removed = Removed::new(self.root, changes);
         let seen = unchanged
             .map(|cache| {
-                Self::par_map(changes, |change| {
+                Scanner::<P>::par_map(changes, |change| {
                     self.check_unchanged(change, cache, &removed)
                 })
             })
@@ -957,7 +552,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
     pub fn restore(&self, changes: &[FileChange]) -> Result<(), SnapshotError> {
         let cache = StatCache::default();
         let unchanged = |changes: &[FileChange], removed: &Removed<'_>| {
-            Self::par_map(changes, |change| {
+            Scanner::<P>::par_map(changes, |change| {
                 match self.check_unchanged(change, &cache, removed) {
                     Ok(seen) => Ok(Some((change.clone(), seen))),
                     Err(SnapshotError::Edited(_)) => Ok(None),
@@ -976,7 +571,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
         let removals: Vec<_> = accepted.iter().map(|(change, _)| change.clone()).collect();
         let checked = unchanged(&others, &Removed::new(self.root, &removals))?;
         let identity = |change: &FileChange| {
-            let found = Seen::metadata(&self.absolute(&change.path))?;
+            let found = Stat::metadata(&self.absolute(&change.path))?;
             let folded = change.path.as_str().to_lowercase();
             Ok::<_, SnapshotError>(found.map(|metadata| (metadata.dev(), metadata.ino(), folded)))
         };
@@ -1002,10 +597,10 @@ impl<'a, P: Platform> Worktree<'a, P> {
         }
         // INVARIANT: Every content it writes can be read before anything changes, so
         // a store that fails it leaves the files as they are.
-        Self::par_map(&changes, |change| {
+        Scanner::<P>::par_map(&changes, |change| {
             change
                 .new
-                .map_or(Ok(()), |entry| Ok(self.store.read(entry.id).map(drop)?))
+                .map_or(Ok(()), |entry| self.store.read(entry.id).map(drop))
         })?;
         self.apply(&changes, Some(&seen), &[])
     }
@@ -1102,7 +697,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
     ) -> Result<(), SnapshotError> {
         let mut replaced = HashMap::new();
         for link in links {
-            if let Some(meta) = Seen::metadata(&link.path)?
+            if let Some(meta) = Stat::metadata(&link.path)?
                 && !meta.is_symlink()
             {
                 replaced.insert((meta.dev(), meta.ino()), &link.path);
@@ -1115,7 +710,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
                 .flat_map(|dir| dir.ancestors().take_while(|path| *path != self.root))
                 .filter(|path| listed.insert(*path));
             for path in ancestors.chain(writes.iter().map(|write| write.path.as_path())) {
-                if let Some(meta) = Seen::metadata(path)?
+                if let Some(meta) = Stat::metadata(path)?
                     && let Some(&link) = replaced.get(&(meta.dev(), meta.ino()))
                 {
                     return Err(SnapshotError::LinkCollision(link.clone()));
@@ -1159,7 +754,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
             (Some(_), None) if removed.spelling(&path)?.is_some() => return Ok(Seen(None)),
             (Some(stat), Some(old)) => {
                 cache.get(change.path.as_str(), &stat) == Some(old.id)
-                    || Self::holds(&change.path, &path, old)?
+                    || Scanner::<P>::holds(&change.path, &path, old)?
             }
             _ => false,
         };
@@ -1168,24 +763,6 @@ impl<'a, P: Platform> Worktree<'a, P> {
         } else {
             Err(SnapshotError::Edited(path))
         }
-    }
-
-    /// Reads and hashes the file at `absolute` (`path` in the working copy) and
-    /// returns whether it has the content and kind of `entry`. Used for files
-    /// the cache can't vouch for, such as those edited just before the
-    /// snapshot. A socket, FIFO or device never matches.
-    fn holds(path: &RepoPath, absolute: &Path, entry: TreeEntry) -> Result<bool, SnapshotError> {
-        let tracked = fs::symlink_metadata(absolute)
-            .is_ok_and(|metadata| metadata.is_file() || metadata.is_symlink());
-        if !tracked {
-            return Ok(false);
-        }
-        let file = FoundFile {
-            path: path.clone(),
-            absolute: absolute.to_owned(),
-        };
-        let examined = Self::examine(&file, &StatCache::default())?;
-        Ok(examined.id == entry.id && examined.stat.kind == entry.kind)
     }
 
     /// Makes what a checkout of `changes` wrote durable: syncs `writes`, its
@@ -1285,54 +862,6 @@ impl<'a, P: Platform> Worktree<'a, P> {
             0o644
         };
         fs::set_permissions(path, fs::Permissions::from_mode(mode))
-    }
-
-    /// Maps `items` in order, on one thread per core when there are at least
-    /// `PARALLEL_THRESHOLD` items. Each thread takes the next item when it
-    /// finishes one, since some files take much longer than others.
-    fn par_map<T: Sync, R: Send>(
-        items: &[T],
-        map: impl Fn(&T) -> Result<R, SnapshotError> + Sync,
-    ) -> Result<Vec<R>, SnapshotError> {
-        if items.len() < Self::PARALLEL_THRESHOLD {
-            return items.iter().map(map).collect();
-        }
-        let workers = thread::available_parallelism().map_or(4, usize::from);
-        let next = AtomicUsize::new(0);
-        let results = Mutex::new(Vec::with_capacity(items.len()));
-        thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers)
-                .map(|_| {
-                    scope.spawn(|| -> Result<(), SnapshotError> {
-                        let mut local = Vec::new();
-                        loop {
-                            let index = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(item) = items.get(index) else {
-                                break;
-                            };
-                            local.push((index, map(item)?));
-                        }
-                        results.lock().extend(local);
-                        Ok(())
-                    })
-                })
-                .collect();
-            handles.into_iter().try_for_each(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|panic| panic::resume_unwind(panic))
-            })
-        })?;
-        let mut results = results.into_inner();
-        results.sort_unstable_by_key(|(index, _)| *index);
-        Ok(results.into_iter().map(|(_, result)| result).collect())
-    }
-
-    fn now_nanos() -> i64 {
-        let since_epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        i64::try_from(since_epoch.as_nanos()).unwrap_or(i64::MAX)
     }
 }
 
@@ -1475,17 +1004,9 @@ pub enum SnapshotError {
         /// The underlying error.
         source: io::Error,
     },
-    /// A file name is not UTF-8.
-    #[error("cannot track {}: its name is not UTF-8", .0.display())]
-    NonUtf8Name(PathBuf),
-    /// A file name cannot appear in a tree.
-    #[error("cannot track {}", path.display())]
-    UntrackableName {
-        /// The file.
-        path: PathBuf,
-        /// Why its name can't appear in a tree.
-        source: InvalidName,
-    },
+    /// The files cannot be scanned.
+    #[error(transparent)]
+    Scan(#[from] ScanError),
     /// A checkout needs a directory where a symlink is.
     #[error("checkout needs a directory where {} is a symlink", .0.display())]
     LinkParent(PathBuf),

@@ -33,13 +33,56 @@ pub struct UserConfig {
     tokens: Tokens,
 }
 
-/// The tokens to send servers, by URL. Debug output never shows them.
+/// The tokens to send servers. Debug output never shows them.
 #[derive(Clone, Default, Deserialize)]
-struct Tokens(BTreeMap<String, String>);
+#[serde(from = "BTreeMap<String, String>")]
+pub struct Tokens {
+    /// The token for every server, which overrides `servers`.
+    all: Option<String>,
+    /// The token of each server, by its URL.
+    servers: BTreeMap<String, String>,
+}
+
+impl From<BTreeMap<String, String>> for Tokens {
+    /// Takes the token of each server by its URL, with or without a slash at the
+    /// end.
+    fn from(tokens: BTreeMap<String, String>) -> Self {
+        Self {
+            all: None,
+            servers: tokens
+                .into_iter()
+                .map(|(server, token)| (server.trim_end_matches('/').to_owned(), token))
+                .collect(),
+        }
+    }
+}
+
+impl Tokens {
+    /// Loads the user's tokens: `$ORIGIN_TOKEN` for every server if set, or else
+    /// those of `config.toml`, none if it's missing.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there's no configuration directory, or `config.toml` cannot be
+    /// read or is invalid.
+    pub fn load() -> Result<Self, ConfigError> {
+        Ok(ConfigFile::read(&ConfigFile::dir()?)?.tokens)
+    }
+
+    /// Returns the token to send the server at `base`, such as
+    /// `https://origin.example.com`.
+    #[must_use]
+    pub fn get(&self, base: &str) -> Option<String> {
+        self.all
+            .as_ref()
+            .or_else(|| self.servers.get(base.trim_end_matches('/')))
+            .cloned()
+    }
+}
 
 impl std::fmt::Debug for Tokens {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        debug_keys(&self.0, f)
+        debug_keys(&self.servers, f)
     }
 }
 
@@ -66,6 +109,36 @@ struct ConfigFile {
     tokens: Tokens,
 }
 
+impl ConfigFile {
+    const NAME: &str = "config.toml";
+
+    /// Returns the configuration directory the environment names. Fails if it
+    /// names none.
+    fn dir() -> Result<PathBuf, ConfigError> {
+        env::var_os("ORIGIN_CONFIG_DIR")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("XDG_CONFIG_HOME").map(|dir| Path::new(&dir).join("origin")))
+            .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".config/origin")))
+            .ok_or(ConfigError::NoDir)
+    }
+
+    /// Reads `config.toml` in `dir`, empty if missing, with `$ORIGIN_TOKEN` as
+    /// the token for every server if set. Fails if the file cannot be read or is
+    /// invalid.
+    fn read(dir: &Path) -> Result<Self, ConfigError> {
+        let path = dir.join(Self::NAME);
+        let mut file: Self = match fs::read_to_string(&path) {
+            Ok(content) => {
+                toml::from_str(&content).map_err(|source| ConfigError::Toml { path, source })?
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(source) => return Err(ConfigError::Io { path, source }),
+        };
+        file.tokens.all = env::var("ORIGIN_TOKEN").ok();
+        Ok(file)
+    }
+}
+
 impl UserConfig {
     /// The configuration in `dir` of `user`, on the node of the same name.
     #[must_use]
@@ -86,20 +159,9 @@ impl UserConfig {
     /// Fails if there's no configuration directory, `config.toml` cannot be
     /// read or is invalid, or the local ID cannot be loaded.
     pub fn load() -> Result<Self, ConfigError> {
-        let dir = env::var_os("ORIGIN_CONFIG_DIR")
-            .map(PathBuf::from)
-            .or_else(|| env::var_os("XDG_CONFIG_HOME").map(|dir| Path::new(&dir).join("origin")))
-            .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".config/origin")))
-            .ok_or(ConfigError::NoDir)?;
-        let path = dir.join("config.toml");
-        let file: ConfigFile = match fs::read_to_string(&path) {
-            Ok(content) => toml::from_str(&content).map_err(|source| ConfigError::Toml {
-                path: path.clone(),
-                source,
-            })?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => ConfigFile::default(),
-            Err(source) => return Err(ConfigError::Io { path, source }),
-        };
+        let dir = ConfigFile::dir()?;
+        let path = dir.join(ConfigFile::NAME);
+        let file = ConfigFile::read(&dir)?;
         let name = |name: String| {
             PrincipalName::new(name).map_err(|source| ConfigError::InvalidName {
                 path: path.clone(),
@@ -117,28 +179,19 @@ impl UserConfig {
             .map(name)
             .transpose()?
             .unwrap_or_else(|| user.clone());
-        let tokens = file
-            .tokens
-            .0
-            .into_iter()
-            .map(|(server, token)| (server.trim_end_matches('/').to_owned(), token))
-            .collect();
         Ok(Self {
             dir,
             user,
             signed_in: None,
             node,
-            tokens: Tokens(tokens),
+            tokens: file.tokens,
         })
     }
 
-    /// Returns the token to send the server at `base`, such as
-    /// `https://origin.example.com`: `$ORIGIN_TOKEN` if set, or else the configured one.
+    /// The tokens the user sends servers.
     #[must_use]
-    pub fn token(&self, base: &str) -> Option<String> {
-        env::var("ORIGIN_TOKEN")
-            .ok()
-            .or_else(|| self.tokens.0.get(base.trim_end_matches('/')).cloned())
+    pub fn tokens(&self) -> &Tokens {
+        &self.tokens
     }
 
     /// The user, who authors revisions and issues statements.

@@ -607,7 +607,7 @@ impl Cli {
                         let origin = env::current_exe().context("cannot find this executable")?;
                         Some(workspace.plugin_context(origin)?)
                     }
-                    Err(WorkspaceError::NotFound(_)) => None,
+                    Err(WorkspaceError::Read(origin_workspace::Error::NotFound(_))) => None,
                     Err(error) => return Err(error.into()),
                 };
                 match Plugin(args).exec(context.as_ref())? {}

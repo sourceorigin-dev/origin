@@ -9,14 +9,14 @@
 //! or the working copy. A push that changes a path the user may not write
 //! fails before sending anything. `docs/design.md` has the rest.
 
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use origin_shared::access::{Capability, Level, PathAccess, Rights};
 use origin_shared::api::TokenRequest;
-use origin_shared::{Digest, Period, RecordId, RepoPath};
+use origin_shared::{Period, RecordId, RepoPath};
+use origin_workspace::access::SavedAccess;
+use origin_workspace::layout::Layout;
 
 use super::{Workspace, WorkspaceError};
 use crate::config::UserConfig;
@@ -25,39 +25,7 @@ use crate::tree::{FileChange, Snapshots};
 use crate::worktree::{SnapshotError, Worktree};
 
 impl Workspace {
-    /// The directory in the repository's `.origin` that holds what each user who
-    /// synced with the remote knows of it. Each user has a directory named by the
-    /// hash of the remote's URL and their [holder name](Workspace::holder_name). It
-    /// holds `rights`, their rights on the remote as JSON, and the remote's event
-    /// cursor as of their last fetch, which skips the events their rights hide.
-    /// `tokens/<hash>` holds the holder name of a token, by the hash of the
-    /// server base, remote URL and token, so a new token for the same user, with the same
-    /// scope, keeps their cursor. `clone/rights` holds the rights of whoever cloned
-    /// the repository, for the users who haven't synced yet.
-    const ACCESS: &str = "access";
-
-    /// The directory in [`Workspace::ACCESS`] that names the holder of each token.
-    const TOKENS: &str = "tokens";
-
-    /// Returns the file in [`Workspace::ACCESS`] that names who the remote at `url`
-    /// says the user of `config`, with their token, is.
-    fn token_file(store: &Store, url: &str, config: &UserConfig) -> PathBuf {
-        if Path::new(url).is_absolute() {
-            return Self::token_path(store, &format!("{url}\n"));
-        }
-        let base = origin_client::Repo::split_url(url).map_or("", |(base, _)| base);
-        let token = config.token(base).unwrap_or_default();
-        Self::token_path(store, &format!("{base}\n{url}\n{token}"))
-    }
-
-    /// Returns the cache path for a token lookup key.
-    fn token_path(store: &Store, key: &str) -> PathBuf {
-        let token = Digest::of(key.as_bytes());
-        let tokens = store.root().join(Self::ACCESS).join(Self::TOKENS);
-        tokens.join(token.to_hex())
-    }
-
-    /// Returns the name [`Workspace::ACCESS`] gives the user who has `rights`: who
+    /// Returns the name [`SavedAccess`] gives the user who has `rights`: who
     /// the remote says they are, or `anonymous`, followed by their token's scope,
     /// sorted, if the token is scoped.
     fn holder_name(rights: &Rights) -> String {
@@ -72,58 +40,20 @@ impl Workspace {
         name
     }
 
-    /// Returns the directory in [`Workspace::ACCESS`] of the user named `name` (see
-    /// [`Workspace::holder_name`]), on the remote at `url`.
-    fn principal_dir(store: &Store, url: &str, name: &str) -> PathBuf {
-        let user = Digest::of(format!("{url}\n{name}").as_bytes());
-        store.root().join(Self::ACCESS).join(user.to_hex())
-    }
-
-    /// Returns the directory in [`Workspace::ACCESS`] of the user of `config`, for
-    /// the remote at `url`, once the remote said who they are.
-    fn user_dir(
-        store: &Store,
-        url: &str,
-        config: &UserConfig,
-    ) -> Result<Option<PathBuf>, WorkspaceError> {
-        let path = Self::token_file(store, url, config);
-        match fs::read_to_string(&path) {
-            Ok(name) => Ok(Some(Self::principal_dir(store, url, name.trim_end()))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(WorkspaceError::io(&path, source)),
-        }
-    }
-
-    /// Returns the file named `name` in the [`Workspace::ACCESS`] directory of the
-    /// user of `config`, if the repository has a remote and the user synced with
-    /// it.
+    /// Returns the path of the file `name` in the directory the repository keeps
+    /// for the user of `config`, if it has a remote and the user synced with it.
+    /// The file may not exist. Fails if the remote or the user's holder name
+    /// cannot be read.
     pub(super) fn user_file(
         store: &Store,
         config: &UserConfig,
         name: &str,
     ) -> Result<Option<PathBuf>, WorkspaceError> {
-        let Some(url) = Self::saved_remote(store)? else {
+        let Some(url) = SavedAccess::remote(store)? else {
             return Ok(None);
         };
-        Ok(Self::user_dir(store, &url, config)?.map(|dir| dir.join(name)))
-    }
-
-    /// Reads the cached rights or path rules at `path`. Returns `None` if missing.
-    /// Fails if the file cannot be read or decoded.
-    fn read_access<T: serde::de::DeserializeOwned>(
-        path: &Path,
-    ) -> Result<Option<T>, WorkspaceError> {
-        let content = match fs::read(path) {
-            Ok(content) => content,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => return Err(WorkspaceError::io(path, source)),
-        };
-        serde_json::from_slice(&content)
-            .map(Some)
-            .map_err(|source| WorkspaceError::MalformedAccess {
-                path: path.to_owned(),
-                source,
-            })
+        let dir = SavedAccess::new(store, &url).user_dir(config.tokens())?;
+        Ok(dir.map(|dir| dir.join(name)))
     }
 
     /// Returns the rights of the user of `config` on the remote, as of their last
@@ -132,16 +62,16 @@ impl Workspace {
         store: &Store,
         config: &UserConfig,
     ) -> Result<Option<Rights>, WorkspaceError> {
-        match Self::user_file(store, config, "rights")? {
-            Some(file) => Self::read_access(&file),
-            None => Ok(None),
-        }
+        let Some(url) = SavedAccess::remote(store)? else {
+            return Ok(None);
+        };
+        Ok(SavedAccess::new(store, &url).rights(config.tokens())?)
     }
 
     /// Signs in with the cached principal, if known, and limits snapshots to
     /// paths both the credential and the checkout can read.
     pub(super) fn load_cached_access(&mut self) -> Result<(), WorkspaceError> {
-        if Self::saved_remote(&self.store)?.is_none() {
+        if SavedAccess::remote(&self.store)?.is_none() {
             return Ok(());
         }
         let mut visible = self.readable()?;
@@ -156,15 +86,9 @@ impl Workspace {
         Ok(())
     }
 
-    /// Returns this checkout's path rules, falling back to the clone's rules or
-    /// full read access. Fails if a cache file is unreadable or malformed.
+    /// Returns this checkout's path rules (see [`Layout::readable`]).
     fn readable(&self) -> Result<PathAccess, WorkspaceError> {
-        if let Some(paths) = Self::read_access(&self.meta("readable"))? {
-            return Ok(paths);
-        }
-        let clone = self.store.root().join(Self::ACCESS).join("clone/rights");
-        Ok(Self::read_access::<Rights>(&clone)?
-            .map_or_else(|| PathAccess::uniform(Level::Read), |rights| rights.paths))
+        Ok(Layout::at(self.root.clone()).readable(&self.store)?)
     }
 
     #[expect(
@@ -183,7 +107,7 @@ impl Workspace {
             .read_access()
             .cloned()
             .unwrap_or_else(|| PathAccess::uniform(Level::Read));
-        self.write_durably(self.meta("readable"), &Self::encode_access(&paths))
+        self.write_durably(self.meta(Layout::READABLE), &Self::encode_access(&paths))
     }
 
     /// Returns the user's rights on the remote that a push is checked against: as
@@ -200,7 +124,7 @@ impl Workspace {
     /// own, so the cached rights may be another user's. Fails if the saved
     /// remote or rights cannot be read.
     pub(super) fn borrows_access(&self) -> Result<bool, WorkspaceError> {
-        Ok(Self::saved_remote(&self.store)?.is_some()
+        Ok(SavedAccess::remote(&self.store)?.is_some()
             && Self::own_access(&self.store, &self.config)?.is_none())
     }
 
@@ -216,14 +140,15 @@ impl Workspace {
         let json = Self::encode_access(rights);
         let name = Self::holder_name(rights);
         let write = store.durable_write();
-        let mut dirs = vec![Self::principal_dir(store, url, &name)];
+        let access = SavedAccess::new(store, url);
+        let mut dirs = vec![access.holder_dir(&name)];
         if cloning {
-            dirs.push(store.root().join(Self::ACCESS).join("clone"));
+            dirs.push(SavedAccess::clone_dir(store));
         }
         dirs.into_iter()
-            .try_for_each(|dir| write.stage(dir.join("rights"), &json))
+            .try_for_each(|dir| write.stage(dir.join(SavedAccess::RIGHTS), &json))
             .and_then(|()| {
-                let file = Self::token_file(store, url, config);
+                let file = access.token_file(config.tokens());
                 write.stage(file, format!("{name}\n").as_bytes())
             })
             .and_then(|()| write.commit())
@@ -267,11 +192,12 @@ impl Workspace {
 
     fn update_access(&mut self, rights: &Rights) -> Result<(), WorkspaceError> {
         self.config.sign_in(rights.principal.clone());
-        let url = Self::saved_remote(&self.store)?.ok_or(WorkspaceError::NoRemote)?;
+        let url = SavedAccess::remote(&self.store)?.ok_or(WorkspaceError::NoRemote)?;
         let name = Self::holder_name(rights);
-        let dir = Self::principal_dir(&self.store, &url, &name);
-        let saved = Self::read_access::<Rights>(&dir.join("rights"))?;
-        let known = Self::user_dir(&self.store, &url, &self.config)?.as_ref() == Some(&dir);
+        let access = SavedAccess::new(&self.store, &url);
+        let dir = access.holder_dir(&name);
+        let saved = SavedAccess::read(&dir.join(SavedAccess::RIGHTS))?;
+        let known = access.user_dir(self.config.tokens())?.as_ref() == Some(&dir);
         if !known || saved.as_ref() != Some(rights) {
             Self::save_access(&self.store, &url, &self.config, rights, false)?;
             if saved.as_ref() != Some(rights) {

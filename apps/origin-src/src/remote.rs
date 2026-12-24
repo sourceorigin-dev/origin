@@ -207,7 +207,7 @@ impl RemoteUrl {
     #[must_use]
     pub fn token(&self, config: &UserConfig) -> Option<String> {
         match self {
-            Self::Http { base, .. } => config.token(base),
+            Self::Http { base, .. } => config.tokens().get(base),
             Self::Path(_) => None,
         }
     }
