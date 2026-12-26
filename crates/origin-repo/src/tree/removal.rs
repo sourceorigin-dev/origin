@@ -1,8 +1,9 @@
 //! Check recorded moves against competing deletions, including ambiguous matches.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 
-use origin_shared::object::work::{Recipe, Step, Work};
+use origin_shared::object::work::{Recipe, Step, Transfer, Work};
 use origin_shared::{Digest, RepoPath, Revision, RevisionId, TreeId};
 
 use super::{FileChange, Platform, Store, StoreError, TreeEntry};
@@ -133,5 +134,616 @@ impl<P: Platform> Store<P> {
         }
         changes.retain(|_, file| file.old != file.new);
         Ok(changes)
+    }
+
+    /// Does a deletion from `old` to `new` put the moved lines in dispute?
+    /// Pass the pending source and destination changes together with the
+    /// entry from [`Self::edited_sources`] when both paths changed. If the
+    /// draft edited the source or a rebase shifted the removal, deleting
+    /// even one moved or replaced line can require a decision.
+    /// LF and CRLF match. Invalid ranges return `false`. A missing or binary
+    /// blob in `old` or `input` returns `false`, in `new` counts as empty,
+    /// and in `pending` returns `true`. Exceeding the diff budget returns `true`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a blob cannot be read or decoded.
+    pub fn removes_lines(
+        &self,
+        input: Option<TreeEntry>,
+        old: Option<TreeEntry>,
+        new: Option<TreeEntry>,
+        transfer: &Transfer,
+        pending: Option<(&FileChange, &FileChange, Option<TreeEntry>)>,
+    ) -> Result<bool, StoreError> {
+        let draft = input.filter(|&entry| Some(entry) != old);
+        let Some([before, recorded]) = self.text_inputs([old, draft])? else {
+            return Ok(false);
+        };
+        let [after] = self.text_inputs([new])?.unwrap_or_default();
+        let [rest, from, to, initial] = match pending {
+            Some((src, dst, initial)) => {
+                let Some(files) = self.text_inputs([
+                    src.new,
+                    dst.old,
+                    dst.new,
+                    initial.filter(|&e| Some(e) != old),
+                ])?
+                else {
+                    return Ok(true);
+                };
+                files
+            }
+            None => Default::default(),
+        };
+        let [base, changed, source, rest, from, to, initial] =
+            [&before, &after, &recorded, &rest, &from, &to, &initial]
+                .map(|bytes| FileChange::lines(bytes).collect::<Vec<_>>());
+        let source = if input == old { &base } else { &source };
+        let Some(range) = FileChange::line_range(transfer, source.len()) else {
+            return Ok(false);
+        };
+        let exact_removal = rest.strip_prefix(&source[..range.start]) == Some(&source[range.end..]);
+        let pending = pending.filter(|_| input != old || !exact_removal);
+        Ok(Alignment::disputed(
+            &base,
+            &changed,
+            source,
+            range.clone(),
+            input != old || pending.is_some(),
+            pending.map(|_| {
+                let block = &source[range.clone()];
+                let exact_insertion = Alignment::insertion(&from, &to, block).is_some();
+                let unchanged = || {
+                    let moved: HashSet<_> = block.iter().copied().collect();
+                    !Alignment::touched(&initial, &base, &moved)
+                        && !Alignment::touched(
+                            &[&source[..range.start], &source[range.end..]].concat(),
+                            &rest,
+                            &moved,
+                        )
+                };
+                let carried = if exact_insertion && (exact_removal || unchanged()) {
+                    &[][..]
+                } else {
+                    to.as_slice()
+                };
+                [
+                    rest.as_slice(),
+                    from.as_slice(),
+                    carried,
+                    initial.as_slice(),
+                ]
+            }),
+        )
+        .unwrap_or(true))
+    }
+}
+
+impl FileChange {
+    fn line_range(transfer: &Transfer, len: usize) -> Option<Range<usize>> {
+        let start = usize::try_from(transfer.start.checked_sub(1)?).ok()?;
+        let end = start.checked_add(usize::try_from(transfer.count).ok()?)?;
+        (start < end && end <= len).then_some(start..end)
+    }
+
+    fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+        bytes
+            .split_inclusive(|&b| b == b'\n')
+            .map(|line| match line {
+                [body @ .., b'\r', b'\n'] | [body @ .., b'\n'] => body,
+                _ => line,
+            })
+    }
+}
+
+struct Alignment {
+    base: Vec<usize>,
+    other: Vec<usize>,
+    forward: Vec<Vec<usize>>,
+    backward: Vec<Vec<usize>>,
+}
+
+impl Alignment {
+    fn new(base: &[&[u8]], other: &[&[u8]]) -> Option<Self> {
+        Self::align(base, other, Self::shared(other, base))
+    }
+
+    fn align(base: &[&[u8]], other: &[&[u8]], right: Vec<usize>) -> Option<Self> {
+        let left = Self::shared(base, other);
+        let forward = Self::frontiers(base, other, &left, &right, false)?;
+        let backward = Self::frontiers(base, other, &left, &right, true)?;
+        Some(Self {
+            base: left,
+            other: right,
+            forward,
+            backward,
+        })
+    }
+
+    fn removes_any(lines: &[&[u8]], removed: &[bool], moved: &HashSet<&[u8]>) -> bool {
+        lines
+            .iter()
+            .zip(removed)
+            .any(|(line, &deleted)| deleted && moved.contains(line))
+    }
+
+    fn touched(initial: &[&[u8]], base: &[&[u8]], moved: &HashSet<&[u8]>) -> bool {
+        if initial.is_empty() {
+            return true;
+        }
+        let (start, tail) = Self::common_ends(initial, base);
+        [initial, base].iter().any(|lines| {
+            lines[start..lines.len() - tail]
+                .iter()
+                .any(|line| moved.contains(line))
+        })
+    }
+
+    fn insertion(before: &[&[u8]], after: &[&[u8]], block: &[&[u8]]) -> Option<Range<usize>> {
+        if after.len() != before.len() + block.len() {
+            return None;
+        }
+        let (last, tail) = Self::common_ends(before, after);
+        if last + tail != before.len() {
+            return None;
+        }
+        if &after[last..last + block.len()] == block {
+            return Some(last..last + block.len());
+        }
+        let first = before[..last]
+            .iter()
+            .zip(&after[block.len()..])
+            .rposition(|(a, b)| a != b)
+            .map_or(0, |i| i + 1);
+        if first == last {
+            return None;
+        }
+        let mut prefix = vec![0; block.len()];
+        let advance = |mut matched: usize, line: &[u8], prefix: &[usize]| {
+            while matched > 0 && block[matched] != line {
+                matched = prefix[matched - 1];
+            }
+            matched + usize::from(block[matched] == line)
+        };
+        for i in 1..block.len() {
+            prefix[i] = advance(prefix[i - 1], block[i], &prefix);
+        }
+        let mut matched = 0;
+        let end = first
+            + 1
+            + after[first..last + block.len() - 1]
+                .iter()
+                .position(|line| {
+                    matched = advance(matched, line, &prefix);
+                    matched == block.len()
+                })?;
+        Some(end - block.len()..end)
+    }
+
+    fn common_ends(lines: &[&[u8]], other: &[&[u8]]) -> (usize, usize) {
+        let start = lines.iter().zip(other).take_while(|(a, b)| a == b).count();
+        let tail = lines[start..]
+            .iter()
+            .rev()
+            .zip(other[start..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        (start, tail)
+    }
+
+    fn shared(lines: &[&[u8]], other: &[&[u8]]) -> Vec<usize> {
+        let (start, tail) = Self::common_ends(lines, other);
+        let end = lines.len() - tail;
+        let mut shared = Vec::with_capacity(lines.len());
+        shared.extend(0..start);
+        if end - start <= 4 {
+            shared.extend((start..end).filter(|&i| other.contains(&lines[i])));
+        } else {
+            let present: HashSet<_> = other.iter().copied().collect();
+            shared.extend((start..end).filter(|&i| present.contains(lines[i])));
+        }
+        shared.extend(end..lines.len());
+        shared
+    }
+
+    /// Row `d`, column `k` gives the furthest offset in `left` reached with
+    /// `k` deletions and `d - k` insertions. When `reverse` is set, offsets
+    /// count from the end. Returns `None` if the edit or comparison budget
+    /// runs out.
+    fn frontiers(
+        base: &[&[u8]],
+        other: &[&[u8]],
+        left: &[usize],
+        right: &[usize],
+        reverse: bool,
+    ) -> Option<Vec<Vec<usize>>> {
+        let index = |i, n| if reverse { n - 1 - i } else { i };
+        let mut rows: Vec<Vec<usize>> = Vec::new();
+        let mut budget = 16_000_000_usize;
+        for d in 0..=2048 {
+            let mut row = Vec::with_capacity(d + 1);
+            let mut done = false;
+            for k in 0..=d {
+                let mut x = if k > 0 { rows[d - 1][k - 1] + 1 } else { 0 };
+                if k < d {
+                    x = x.max(rows[d - 1][k]);
+                }
+                let mut y = x + (d - k) - k;
+                while x < left.len()
+                    && y < right.len()
+                    && base[left[index(x, left.len())]] == other[right[index(y, right.len())]]
+                {
+                    budget = budget.checked_sub(1)?;
+                    x += 1;
+                    y += 1;
+                }
+                row.push(x);
+                done |= x == left.len() && y == right.len();
+            }
+            rows.push(row);
+            if done {
+                return Some(rows);
+            }
+        }
+        None
+    }
+
+    /// Visits possible starts of a run of `delete` deletions and `insert`
+    /// insertions in a shortest diff of the filtered sequences. The callback
+    /// receives offsets into `self.base` and the counts of earlier deletions
+    /// and insertions. With both lengths zero, visits all positions,
+    /// including `self.base.len()`.
+    /// Returns `true` as soon as the callback accepts a range.
+    fn any_span(
+        &self,
+        delete: usize,
+        insert: usize,
+        mut visit: impl FnMut(Range<usize>, usize, usize) -> bool,
+    ) -> bool {
+        let n = self.base.len();
+        let edits = self.forward.len() - 1;
+        let deletions = (n + edits - self.other.len()) / 2;
+        if deletions < delete || edits - deletions < insert {
+            return false;
+        }
+        let remaining = edits - delete - insert;
+        for d in 0..=remaining {
+            let back = &self.backward[remaining - d];
+            for (k, &end) in self.forward[d]
+                .iter()
+                .take(deletions - delete + 1)
+                .enumerate()
+            {
+                let Some(&suffix) = back.get(deletions - delete - k) else {
+                    continue;
+                };
+                let start = n.saturating_sub(suffix + delete).max(k);
+                let limit = end.min(n - deletions + k);
+                if start <= limit && visit(start..limit + 1, k, d - k) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn can_drop(&self, range: Range<usize>) -> bool {
+        let start = self.base.partition_point(|&i| i < range.start);
+        let end = self.base.partition_point(|&i| i < range.end);
+        start == end || self.any_span(end - start, 0, |span, _, _| span.contains(&start))
+    }
+
+    /// Marks each line of `base` that at least one shortest diff to `other`
+    /// can delete. Returns `None` if the edit or comparison budget runs out.
+    fn deletions(base: &[&[u8]], other: &[&[u8]]) -> Option<Vec<bool>> {
+        let right = Self::shared(other, base);
+        let mut forward = 0..base.len();
+        let mut earliest = Vec::with_capacity(right.len());
+        for &j in &right {
+            let Some(i) = forward.find(|&i| base[i] == other[j]) else {
+                return Some(Self::align(base, other, right)?.removals(base.len()));
+            };
+            earliest.push(i);
+        }
+        let mut removed = vec![true; base.len()];
+        let mut backward = (0..base.len()).rev();
+        for (i, j) in earliest.into_iter().zip(right).rev() {
+            if backward.find(|&k| base[k] == other[j])? == i {
+                removed[i] = false;
+            }
+        }
+        Some(removed)
+    }
+
+    fn removals(&self, len: usize) -> Vec<bool> {
+        let mut ends = vec![0; self.base.len()];
+        self.any_span(1, 0, |span, _, _| {
+            ends[span.start] = ends[span.start].max(span.end);
+            false
+        });
+        let mut removed = vec![true; len];
+        let mut through = 0;
+        for (i, end) in ends.into_iter().enumerate() {
+            through = through.max(end);
+            removed[self.base[i]] = i < through;
+        }
+        removed
+    }
+
+    /// Takes `shared` and `selected` in ascending order of original line
+    /// number. Row zero marks gaps in `shared` containing a selected line
+    /// that was filtered out. Row one marks selected entries of `shared`.
+    fn positions(shared: &[usize], selected: impl Iterator<Item = usize>) -> [Vec<bool>; 2] {
+        let mut positions = [vec![false; shared.len() + 1], vec![false; shared.len()]];
+        let mut index = 0;
+        for line in selected {
+            while shared.get(index).is_some_and(|&i| i < line) {
+                index += 1;
+            }
+            positions[usize::from(shared.get(index) == Some(&line))][index] = true;
+        }
+        positions
+    }
+
+    /// Returns whether a shortest diff can replace a removed base line
+    /// with a line in the moved range of the draft.
+    fn replaces(&self, removed: &[bool], range: Range<usize>) -> bool {
+        let left = Self::positions(&self.base, (0..removed.len()).filter(|&i| removed[i]));
+        let right = Self::positions(&self.other, range);
+        left.iter().enumerate().any(|(delete, old)| {
+            let Some(first) = old.iter().position(|&b| b) else {
+                return false;
+            };
+            let end = old.iter().rposition(|&b| b).unwrap_or(first) + 1;
+            right.iter().enumerate().any(|(insert, new)| {
+                self.any_span(delete, insert, |span, deletions, insertions| {
+                    (span.start.max(first)..span.end.min(end))
+                        .any(|x| old[x] && new[x + insertions - deletions])
+                })
+            })
+        })
+    }
+
+    /// Does the range of possible source positions for the moved draft
+    /// lines include a removed base line?
+    fn could_replace(
+        base: &[&[u8]],
+        removed: &[bool],
+        draft: &[&[u8]],
+        range: Range<usize>,
+    ) -> bool {
+        if !removed.contains(&true) {
+            return false;
+        }
+        let last: HashMap<_, _> = draft.iter().copied().zip(0..).collect();
+        let mut lines = draft.iter();
+        let mut common = 0;
+        for (&line, &deleted) in base.iter().zip(removed) {
+            if !deleted
+                && last
+                    .get(line)
+                    .is_some_and(|&i| i >= draft.len() - lines.len())
+                && lines.any(|&next| next == line)
+            {
+                common += 1;
+            }
+        }
+        let first = range.start.saturating_sub(draft.len() - common);
+        let end = (range.end + base.len() - common).min(base.len());
+        removed[first..end].contains(&true)
+    }
+
+    fn any_match(
+        &self,
+        left: &[&[u8]],
+        right: &[&[u8]],
+        mut visit: impl FnMut(usize, usize) -> bool,
+    ) -> bool {
+        self.any_span(0, 0, |mut span, deletions, insertions| {
+            span.any(|x| {
+                self.base
+                    .get(x)
+                    .zip(self.other.get(x + insertions - deletions))
+                    .is_some_and(|(&i, &j)| left[i] == right[j] && visit(i, j))
+            })
+        })
+    }
+
+    fn pending_removal(
+        base: &[&[u8]],
+        removed: &[bool],
+        source: &[&[u8]],
+        range: Range<usize>,
+        [rest, before, after, initial]: [&[&[u8]]; 4],
+    ) -> Option<bool> {
+        let deleted: HashSet<_> = base
+            .iter()
+            .zip(removed)
+            .filter_map(|(&line, &absent)| absent.then_some(line))
+            .collect();
+        let carried = after.iter().any(|line| deleted.contains(line));
+        let mark = |lines: &HashSet<&[u8]>| {
+            initial
+                .iter()
+                .map(|line| lines.contains(line))
+                .collect::<Vec<_>>()
+        };
+        if !carried && !Self::could_replace(initial, &mark(&deleted), source, range.clone()) {
+            return Some(false);
+        }
+        let absent = Self::deletions(base, rest)?;
+        let shared: HashSet<_> = base
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &line)| (removed[i] && absent[i]).then_some(line))
+            .collect();
+        if shared.is_empty() {
+            return Some(false);
+        }
+        if carried && after.iter().any(|line| shared.contains(line)) {
+            let added = Self::deletions(after, before)?;
+            if after
+                .iter()
+                .zip(added)
+                .any(|(line, added)| added && shared.contains(line))
+            {
+                return Some(true);
+            }
+        }
+        let original = mark(&shared);
+        if (carried || shared.len() != deleted.len())
+            && !Self::could_replace(initial, &original, source, range.clone())
+        {
+            return Some(false);
+        }
+        Some(Self::new(initial, source)?.replaces(&original, range))
+    }
+
+    fn disputed(
+        base: &[&[u8]],
+        changed: &[&[u8]],
+        source: &[&[u8]],
+        range: Range<usize>,
+        draft: bool,
+        pending: Option<[&[&[u8]]; 4]>,
+    ) -> Option<bool> {
+        if base.len() <= changed.len() {
+            let mut lines = changed.iter();
+            if base.iter().all(|line| lines.any(|next| next == line)) {
+                return Some(false);
+            }
+        }
+        if !draft {
+            return Some(Self::new(base, changed)?.can_drop(range));
+        }
+        let removed = Self::deletions(base, changed)?;
+        if !removed.contains(&true) {
+            return Some(false);
+        }
+        if let Some(files) = pending
+            && Self::pending_removal(base, &removed, source, range.clone(), files)?
+        {
+            return Some(true);
+        }
+        let moved: HashSet<_> = source[range.clone()].iter().copied().collect();
+        let same_text = Self::removes_any(base, &removed, &moved);
+        if !same_text && !Self::could_replace(base, &removed, source, range.clone()) {
+            return Some(false);
+        }
+        let original = Self::new(base, source)?;
+        if original.replaces(&removed, range.clone()) {
+            return Some(true);
+        }
+        if !same_text {
+            return Some(false);
+        }
+        let draft_removed = original.removals(base.len());
+        let mut region = 1;
+        let mut regions = vec![0; base.len()];
+        for i in 0..base.len() {
+            if removed[i] && draft_removed[i] {
+                regions[i] = region;
+            } else {
+                region += 1;
+            }
+        }
+        let mut fixed = vec![true; base.len()];
+        let mut retained = vec![false; base.len()];
+        let mut in_draft = vec![0; source.len()];
+        if original.any_match(base, source, |i, j| {
+            fixed[i] &= !retained[i] && !range.contains(&j);
+            retained[i] = true;
+            in_draft[j] = in_draft[j].max(regions[i]);
+            removed[i] && range.contains(&j)
+        }) {
+            return Some(true);
+        }
+        let mut unmatched = vec![false; base.len()];
+        for &i in &original.base {
+            unmatched[i] = !retained[i];
+        }
+        drop(original);
+        let rest = [&source[..range.start], &source[range.end..]].concat();
+        let absent = Self::deletions(base, &rest)?;
+        let mut shared = HashSet::new();
+        let mut ambiguous = Vec::new();
+        for (i, &line) in base.iter().enumerate() {
+            if removed[i] && absent[i] && moved.contains(line) {
+                if !draft_removed[i] {
+                    return Some(true);
+                }
+                if retained[i] {
+                    ambiguous.push(i);
+                }
+                shared.insert(line);
+            }
+        }
+        if shared.is_empty() {
+            return Some(false);
+        }
+        let remaining = pending.map_or(rest.as_slice(), |files| files[0]);
+        let rebased = remaining != rest;
+        let shifted = |after: &[bool], require_match: bool| {
+            let mut disputed = false;
+            let mut anchored = false;
+            for i in 0..base.len() {
+                if !draft_removed[i] {
+                    if fixed[i] {
+                        disputed = false;
+                        anchored = false;
+                    }
+                    continue;
+                }
+                disputed |= removed[i] && absent[i] && after[i] && moved.contains(base[i]);
+                anchored |= !after[i] && (!require_match || retained[i]);
+                if disputed && anchored {
+                    return true;
+                }
+            }
+            false
+        };
+        if shifted(&absent, false) || (rebased && shifted(&Self::deletions(base, remaining)?, true))
+        {
+            return Some(true);
+        }
+        if unmatched.contains(&true) {
+            let mut from_draft = vec![!rebased; remaining.len()];
+            if rebased {
+                Self::new(&rest, remaining)?.any_match(&rest, remaining, |_, j| {
+                    from_draft[j] = true;
+                    false
+                });
+            }
+            if Self::new(base, remaining)?
+                .any_match(base, remaining, |i, j| unmatched[i] && from_draft[j])
+            {
+                return Some(true);
+            }
+        }
+        if !ambiguous.is_empty() && source != changed {
+            let mut in_target = vec![0; changed.len()];
+            Self::new(base, changed)?.any_match(base, changed, |i, j| {
+                retained[i] = false;
+                in_target[j] = in_target[j].max(regions[i]);
+                false
+            });
+            let survives = |&(line, region): &(&&[u8], usize)| region != 0 && shared.contains(line);
+            if ambiguous.into_iter().any(|i| retained[i])
+                || source
+                    .iter()
+                    .zip(in_draft)
+                    .filter(survives)
+                    .ne(changed.iter().zip(in_target).filter(survives))
+            {
+                return Some(true);
+            }
+        }
+        let inserted = Self::deletions(source, base)?;
+        Some(
+            range
+                .into_iter()
+                .any(|i| inserted[i] && shared.contains(source[i])),
+        )
     }
 }
