@@ -14,7 +14,8 @@ use std::collections::HashSet;
 use origin_os::Platform;
 use origin_shared::api::Annotation;
 use origin_shared::{
-    Acceptance, Base, Principal, Record, RecordId, Statement, StatementId, TargetId, TreeId,
+    Acceptance, Base, ObjectId, Principal, Record, RecordId, Revision, Statement, StatementId,
+    TargetId, TreeId,
 };
 
 use super::Annotations;
@@ -342,21 +343,32 @@ impl<P: Platform> Store<P> {
             .map(|acceptance| acceptance.body().state))
     }
 
-    /// Returns the acceptance `base` leads to, following the revisions below
-    /// it, or `None` if the store lacks a record on the way.
-    fn base_acceptance(&self, mut base: Base) -> Result<Option<Acceptance>, StoreError> {
-        let missing = |error| match error {
-            StoreError::NotFound(_) => Ok(None),
-            error => Err(error),
-        };
+    fn base_acceptance(&self, base: Base) -> Result<Option<Acceptance>, StoreError> {
+        match self.follow_base(base, &mut |id| Err(StoreError::NotFound(id)), |_| {}) {
+            Ok(acceptance) => Ok(Some(acceptance)),
+            Err(StoreError::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Visits the revisions below `base`, starting with `base` itself if it is
+    /// a revision, and returns the acceptance the chain reaches. Calls `fetch`
+    /// for missing records. Fails if a record cannot be fetched or read.
+    pub(crate) fn follow_base<E: From<StoreError>>(
+        &self,
+        mut base: Base,
+        fetch: &mut impl FnMut(ObjectId) -> Result<(), E>,
+        mut visit: impl FnMut(&Revision),
+    ) -> Result<Acceptance, E> {
         loop {
-            base = match base {
-                Base::Acceptance(id) => return self.get(id).map(Some).or_else(missing),
-                Base::Revision(below) => match self.get(below) {
-                    Ok(below) => below.base,
-                    Err(error) => return missing(error),
-                },
-            };
+            match base {
+                Base::Acceptance(id) => return self.get_or_fetch(id, fetch),
+                Base::Revision(id) => {
+                    let revision = self.get_or_fetch(id, fetch)?;
+                    visit(&revision);
+                    base = revision.base;
+                }
+            }
         }
     }
 }
