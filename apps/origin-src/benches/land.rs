@@ -625,7 +625,7 @@ impl Repo {
         };
         let run = || {
             self.store
-                .replay_transfers(base, &revision, onto, || {
+                .replay_transfers(base, &revision, onto, None, || {
                     unreachable!("expected transfer replay")
                 })
                 .expect("replay")
