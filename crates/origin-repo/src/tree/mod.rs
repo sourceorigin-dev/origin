@@ -162,22 +162,24 @@ impl<P: Platform> Snapshots<'_, P> {
         changes: &mut Vec<FileChange>,
     ) -> Result<(), StoreError> {
         let withheld = self.store.withheld_under(dir);
-        let mut names: Vec<&EntryName> =
-            old.iter().chain(new.iter()).map(|(name, _)| name).collect();
-        names.sort_unstable();
-        names.dedup();
-        for name in names {
+        let mut left = old.iter().peekable();
+        let mut right = new.iter().peekable();
+        loop {
+            let name = match (left.peek(), right.peek()) {
+                (Some(&(a, _)), Some(&(b, _))) => a.min(b),
+                (Some(&(a, _)), None) | (None, Some(&(a, _))) => a,
+                (None, None) => break,
+            };
+            let old = left.next_if(|(n, _)| *n == name).map(|(_, e)| *e);
+            let new = right.next_if(|(n, _)| *n == name).map(|(_, e)| *e);
+            if old == new {
+                continue;
+            }
             let path = dir.join(name);
             let readable = |entry: Option<TreeEntry>| {
                 entry.filter(|entry| Store::<P>::readable(withheld, &path, entry))
             };
-            let (old, new) = (
-                readable(old.get(name.as_str()).copied()),
-                readable(new.get(name.as_str()).copied()),
-            );
-            if old == new {
-                continue;
-            }
+            let (old, new) = (readable(old), readable(new));
             let old_file = old.and_then(TreeEntry::file);
             let new_file = new.and_then(TreeEntry::file);
             if old_file.is_some() || new_file.is_some() {
