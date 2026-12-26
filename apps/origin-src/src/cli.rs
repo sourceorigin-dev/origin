@@ -426,8 +426,9 @@ struct AnnotateArgs {
         conflicts_with_all = ["inputs", "definition", "toolchain", "external"]
     )]
     withdraw: bool,
-    /// The files and directories the claim depended on. The claim is promoted
-    /// to revisions on the same target where they are the same.
+    /// Files and directories the claim depended on. Use `origin promote` to
+    /// issue and inspect matching statements. Promoted statements cannot
+    /// satisfy landing requirements.
     #[arg(long, num_args = 1..)]
     inputs: Vec<RepoPath>,
     /// The check's command and configuration, as text or as its hex digest.

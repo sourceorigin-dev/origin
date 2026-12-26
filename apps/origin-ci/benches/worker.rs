@@ -208,7 +208,7 @@ impl Hosted {
 }
 
 /// Answers one `check.requested`: reads the event, checks the revision
-/// out, promotes, runs `true`, issues the statement, and continues the
+/// out, runs `true`, issues the statement, and continues the
 /// landing it was waiting on.
 #[divan::bench(sample_size = 1, sample_count = 200)]
 fn check_requested_to_statement(bencher: Bencher) {
@@ -227,7 +227,7 @@ fn check_requested_to_statement(bencher: Bencher) {
         });
 }
 
-/// Checks a revision alone: checks it out, promotes, runs `true` and issues
+/// Checks a revision alone: checks it out, runs `true` and issues
 /// the statement.
 #[divan::bench(sample_size = 1, sample_count = 200)]
 fn check_to_statement(bencher: Bencher) {

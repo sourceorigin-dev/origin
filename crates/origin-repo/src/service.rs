@@ -1060,9 +1060,9 @@ impl OriginService {
 
     /// Promotes results to `subject`, a revision or an acceptance the caller sees,
     /// from the records they see on the same target with the same input digest.
-    /// Returns the promoted results, statements this node issues: the checks a
-    /// rerun can skip. A promotion claims nothing new, so any signed-in caller may
-    /// ask for one.
+    /// Returns the statements this node issues for inspection. Any signed-in
+    /// caller may request them. Only statements issued directly on the
+    /// candidate can satisfy landing requirements.
     ///
     /// If the subject has any statement, retries the landings waiting for evidence
     /// about it, even when nothing new was promoted: a result put by a call that a
@@ -2271,6 +2271,22 @@ mod tests {
         service
             .resume_waiting()
             .expect("the waiting changes resume");
+        let waiting = service
+            .landings(&Caller::Owner)
+            .expect("waiting candidates");
+        let [pending] = &waiting[..] else {
+            panic!("the second rebase waits")
+        };
+        let RecordId::Revision(rebased) = pending.subject else {
+            panic!()
+        };
+        assert_ne!(rebased, revisions[1]);
+        repo.store
+            .write_all(&[ci_test(rebased, "user:ci").encode()])
+            .expect("new evidence");
+        service
+            .resume_waiting()
+            .expect("resume after the fresh check");
         assert_eq!(
             service
                 .landings(&Caller::Owner)

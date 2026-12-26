@@ -426,7 +426,7 @@ grants = { all = "none", "user:ada" = "write" }
     clone.ok(&["login"]);
     assert_eq!(clone.revision(), head);
     let pushed = clone.ok(&["push"]);
-    assert!(pushed.contains("1 statement"), "{pushed}");
+    assert!(pushed.contains("0 statements"), "{pushed}");
     clone.ok_in(&sibling, &["login"]);
     assert_eq!(
         fs::read_to_string(sibling.join("private/file")).expect("the file was restored"),

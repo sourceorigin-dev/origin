@@ -312,10 +312,17 @@ fn a_waiting_stack_lands_whole_once_it_can() {
         .expect("`issue()` succeeds");
     let landings = repo.land(2);
     assert_eq!(landed(&landings[0]), lower);
-    assert!(
-        matches!(landings[1], Landing::Landed { proposal: ref p, .. } if *p == change(2)),
-        "{landings:?}"
-    );
+    let Landing::Pending(next) = &landings[1] else {
+        panic!("each layer needs its own evidence")
+    };
+    let RecordId::Revision(upper) = next.subject else {
+        panic!()
+    };
+    assert_ne!(upper, lower);
+    repo.annotations()
+        .issue(&ci_test(upper, "user:ci"), None)
+        .expect("issued");
+    assert_eq!(landed(&repo.land(2)[0]), upper);
     assert_eq!(
         Queue::pending(&repo.store).expect("`Queue::pending(&repo.store)` succeeds"),
         []
