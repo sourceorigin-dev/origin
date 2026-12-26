@@ -232,6 +232,7 @@ impl Workspace {
 
         let revision = Revision {
             timestamp: store.now(),
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Acceptance(main),
@@ -493,6 +494,7 @@ impl Workspace {
         if working_copy.files != working_copy.revision.snapshot && working_copy.behind.is_none() {
             let revision = Revision {
                 timestamp: self.store.now(),
+                work: origin_shared::object::work::Work::Snapshot,
                 predecessors: vec![working_copy.id],
                 snapshot: working_copy.files,
                 author: self.config.user(),
@@ -1090,6 +1092,7 @@ impl Workspace {
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
             timestamp: self.store.now(),
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Revision(working_copy.id),
@@ -1235,6 +1238,7 @@ impl Workspace {
         let empty = EncodedObject::attachment(b"");
         let revision = Revision {
             timestamp: self.store.now(),
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: abandoned.base,
@@ -1351,6 +1355,7 @@ impl Workspace {
         }
         let revision = Revision {
             timestamp: self.store.now(),
+            work: origin_shared::object::work::Work::Snapshot,
             predecessors: heads.clone(),
             snapshot,
             author: self.config.user(),
@@ -1978,6 +1983,7 @@ mod tests {
             .expect("the objects are stored");
         let draft = working_copy.revision.clone();
         let revision = |predecessor: RevisionId, snapshot: TreeId| Revision {
+            work: origin_shared::object::work::Work::Snapshot,
             predecessors: vec![predecessor],
             snapshot,
             ..draft.clone()

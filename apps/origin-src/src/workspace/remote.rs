@@ -133,6 +133,7 @@ impl Workspace {
         let empty_description = EncodedObject::attachment(b"");
         let revision = Revision {
             timestamp: store.now(),
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Acceptance(tip.acceptance),

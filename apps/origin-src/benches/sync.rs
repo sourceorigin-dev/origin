@@ -216,6 +216,7 @@ fn revision(base: Base, snapshot: TreeId) -> (EncodedObject, EncodedObject) {
     let description = EncodedObject::attachment(b"bench");
     let revision = Revision {
         timestamp: origin_shared::Timestamp(0),
+        work: origin_shared::object::work::Work::Snapshot,
         change: ChangeId::random().expect("the system has randomness"),
         predecessors: Vec::new(),
         base,
@@ -387,6 +388,7 @@ static HISTORY_SETUP: LazyLock<History> = LazyLock::new(|| {
         let change = ChangeId::from_bytes(bytes);
         let revision = Revision {
             timestamp: origin_shared::Timestamp(0),
+            work: origin_shared::object::work::Work::Snapshot,
             change,
             predecessors: Vec::new(),
             base: Base::Acceptance(tip.acceptance),

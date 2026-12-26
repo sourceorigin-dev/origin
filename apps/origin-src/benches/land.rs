@@ -110,6 +110,7 @@ impl Repo {
         let change = ChangeId::from_bytes(id);
         let revision = Revision {
             timestamp: origin_shared::Timestamp(0),
+            work: origin_shared::object::work::Work::Snapshot,
             change,
             predecessors: Vec::new(),
             base: Base::Acceptance(base),

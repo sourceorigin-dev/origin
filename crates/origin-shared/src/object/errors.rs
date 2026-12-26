@@ -26,6 +26,9 @@ pub enum DecodeError {
     /// The first byte is not an object kind.
     #[error("unknown object kind {0}")]
     UnknownObjectKind(u8),
+    /// The revision carries a newer version of the operation recipe.
+    #[error("unsupported revision recipe version {0}, please update your Origin client")]
+    UnsupportedRecipeVersion(u8),
     /// The object is not of the expected kind.
     #[error("expected a {expected}, found a {actual}")]
     WrongKind {

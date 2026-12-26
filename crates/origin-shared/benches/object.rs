@@ -111,6 +111,7 @@ fn decode_statement(bencher: Bencher<'_, '_>) {
 fn encode_revision(bencher: Bencher<'_, '_>) {
     let revision = Revision {
         timestamp: origin_shared::Timestamp(0),
+        work: origin_shared::object::work::Work::Snapshot,
         change: ChangeId::from_bytes([7; 16]),
         predecessors: vec![id("old")],
         base: Base::Acceptance(id("main")),
