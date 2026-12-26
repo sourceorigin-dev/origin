@@ -739,6 +739,46 @@ invalidates a choice. Duplicate, missing, overlapping or stale choices
 stop the whole plan. Inspect `origin conflicts` again before retrying.
 Use `origin status` for whole-file conflicts.
 
+### Submit edit operations
+
+Run `origin operations > /tmp/edits.json` in a workspace. This saves the
+draft and returns its tree id in `base`. Keep that id and fill in the
+`operations` array. For example, to move lines 4 through 9 into a new
+file, rename another file and insert a module declaration, use this array.
+
+```json
+[
+  {"op":"move","from":"parser.rs","range":{"start":4,"count":6},"to":"syntax.rs","before":1},
+  {"op":"rename","from":"tokens.rs","to":"lexer.rs"},
+  {"op":"replace","path":"lib.rs","range":{"start":1,"count":0},"text":"mod syntax;\n"}
+]
+```
+
+Run `origin apply /tmp/edits.json`. Agents can also call
+`Workspace::apply` with an `OperationPlan`. Operations run in order,
+each on the preceding result. Positions count whole lines starting at
+one. To append, insert before the line past the end. To delete, replace
+a nonempty range with an empty string. A move crosses files and leaves
+the source file in place, even if empty. A rename requires a vacant path.
+Resolve any conflicts first.
+
+A stale tree stops the plan. To carry an edit inside the moved lines,
+use `origin apply --rebase /tmp/edits.json`. The plan must start from
+the recorded revision's tree, one of its predecessors or its base.
+Each file can appear only once. A rename carries the current contents. A move requires the exact
+old prefix and suffix, takes the nonempty text between them and requires
+an unchanged destination. Insertions at either boundary travel with the
+move. A replacement requires an unchanged file. Review the result with
+`origin diff`, especially when repeated lines admit several alignments.
+
+Origin validates the batch before checkout and records one revision for
+the edits. Both kinds of plans produce an `origin.plan` statement whose
+attachment contains the printed digest. Push leaves this statement local
+if the user cannot annotate that kind on the remote. It describes
+provenance and grants no authority to run the plan. The exact operations stay local in
+`.origin/operations`. Pass the digest to `origin apply` to replay the
+plan on a matching input, or share the JSON directly.
+
 ## The landing queue
 
 The service behind every API call, `OriginService`, lives as long as its
