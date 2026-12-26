@@ -5,6 +5,8 @@
 //! diffs skip withheld paths, merges compare them by id, and walks leave
 //! them out.
 
+mod compose;
+
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -31,6 +33,29 @@ pub struct FileChange {
     pub old: Option<TreeEntry>,
     /// The file after, if it exists.
     pub new: Option<TreeEntry>,
+}
+
+impl Origin<'_> {
+    fn merge_text(
+        self,
+        [base, left, right]: [&[u8]; 3],
+        render: Render<'_>,
+        recorded: [&[ConflictHunk]; 3],
+        structural: bool,
+    ) -> TextMerge {
+        let mut text = TextMerge::merge(base, left, right, render, recorded, self);
+        if structural
+            && let [overlap] = text.hunks.as_slice()
+            && overlap.base.count == 0
+            && recorded.iter().all(|side| side.is_empty())
+            && let Some(content) =
+                origin_merge::reconcile(self.path.as_str(), base, [left, right], overlap.base.start)
+        {
+            text.content = Some(content);
+            text.hunks.clear();
+        }
+        text
+    }
 }
 
 impl<P: Platform> Store<P> {
@@ -77,8 +102,11 @@ impl<P: Platform> Store<P> {
 
 impl<P: Platform> Snapshots<'_, P> {
     /// Makes the trees in `objects` available for lookup before they are stored.
+    ///
+    /// # Errors
+    ///
     /// Fails if an object kind or a tree cannot be decoded.
-    pub(crate) fn include(&mut self, objects: &[EncodedObject]) -> Result<(), StoreError> {
+    pub fn include(&mut self, objects: &[EncodedObject]) -> Result<(), StoreError> {
         for object in objects {
             let id = object.id();
             let decode = |source| StoreError::Decode { id, source };
@@ -121,6 +149,16 @@ impl<P: Platform> Snapshots<'_, P> {
             None => Ok(std::borrow::Cow::Owned(Tree::default())),
         };
         let (old, new) = (read(old)?, read(new)?);
+        self.diff_entries(dir, &old, &new, changes)
+    }
+
+    fn diff_entries(
+        &self,
+        dir: &RepoPath,
+        old: &Tree,
+        new: &Tree,
+        changes: &mut Vec<FileChange>,
+    ) -> Result<(), StoreError> {
         let withheld = self.store.withheld_under(dir);
         let mut names: Vec<&EntryName> =
             old.iter().chain(new.iter()).map(|(name, _)| name).collect();
@@ -257,12 +295,7 @@ impl<P: Platform> Store<P> {
         theirs: TreeId,
         on_conflict: OnConflict<'_>,
     ) -> Result<Merge, StoreError> {
-        let mut merge = Merge {
-            tree: ours,
-            objects: Vec::new(),
-            conflicts: Conflicts::default(),
-            locations: HashMap::new(),
-        };
+        let mut merge = Merge::clean(ours);
         let merged = self.merge_dir(
             &RepoPath::root(),
             base,
@@ -456,21 +489,13 @@ impl<P: Platform> Store<P> {
                 entries,
             };
             if entries.iter().all(Option::is_some) {
-                let text = TextMerge::merge(&original, &left, &right, render, recorded, origin);
+                let text = origin.merge_text(
+                    [&original, &left, &right],
+                    render,
+                    recorded,
+                    !matches!(mode, OnConflict::Unknown),
+                );
                 hunks = text.hunks;
-                if let [overlap] = hunks.as_slice()
-                    && !matches!(mode, OnConflict::Unknown)
-                    && overlap.base.count == 0
-                    && recorded.iter().all(|side| side.is_empty())
-                    && let Some(content) = origin_merge::reconcile(
-                        path.as_str(),
-                        &original,
-                        [&left, &right],
-                        overlap.base.start,
-                    )
-                {
-                    return Ok(Some(merge.blob(kind, &content)));
-                }
                 if let Some(content) = text.content {
                     let blob = merge.blob(kind, &content);
                     if recorded.iter().any(|side| !side.is_empty()) {
@@ -1232,6 +1257,39 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn composing_same_base_snapshots_is_order_independent_and_rejects_collisions() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let store = Store::new(dir.path().join(".origin"), Native::default());
+        store.init().expect("initialize");
+        let make = |x: &str, y: &str, files: &[(&str, &str)]| {
+            let text = format!("{x}\ngap\n{y}\n");
+            store
+                .write_all(&[EncodedObject::blob(text.as_bytes())])
+                .expect("code");
+            let mut entries = vec![("src/code", text.as_str())];
+            entries.extend_from_slice(files);
+            build(&store, &entries)
+        };
+        let base = make("x", "y", &[]);
+        let a = make("X", "y", &[("src/a", "a")]);
+        let b = make("x", "Y", &[("other/b", "b")]);
+        let expected = make("X", "Y", &[("src/a", "a"), ("other/b", "b")]);
+        for sides in [[a, b, a], [b, a, base], [a, a, b]] {
+            let merged = store
+                .compose(base, &sides)
+                .expect("compose")
+                .expect("independent");
+            assert_eq!(merged.tree, expected);
+        }
+        for other in [
+            make("Z", "y", &[]),
+            make("x", "y", &[("src/a/nested", "a")]),
+        ] {
+            assert!(store.compose(base, &[a, other]).expect("compose").is_none());
+        }
     }
 
     #[test]
