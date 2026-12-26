@@ -341,3 +341,25 @@ fn poll_events(bencher: Bencher<'_, '_>) {
             .expect("`after(end, &Filter::default(), usize::MAX)` succeeds")
     });
 }
+
+#[divan::bench(args = [1, 100, 1_000], sample_count = 10)]
+fn find_revisions(bencher: Bencher<'_, '_>, count: usize) {
+    let (_dir, store) = store();
+    store.write_all(&records(10_000)).expect("history");
+    let index = Index::open(&store).expect("index");
+    let ids: Vec<_> = index
+        .arrivals()
+        .iter()
+        .filter_map(|record| match record {
+            RecordId::Revision(id) => Some(id.to_hex()),
+            _ => None,
+        })
+        .take(count)
+        .collect();
+    assert_eq!(ids.len(), count);
+    bencher.counter(ItemsCount::new(count)).bench_local(|| {
+        for id in &ids {
+            black_box(index.find_revision(black_box(id)).expect("known revision"));
+        }
+    });
+}

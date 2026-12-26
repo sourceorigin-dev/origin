@@ -430,6 +430,9 @@ impl Index {
     /// Fails if `prefix` isn't hex digits, or if no change or more than one has
     /// an id starting with it.
     pub fn find_change(&self, prefix: &str) -> Result<ChangeId, FindChangeError> {
+        if prefix.len() > 2 * ChangeId::LEN {
+            return ChangeId::find(prefix, std::iter::empty());
+        }
         ChangeId::find(prefix, self.changes.keys().copied())
     }
 
@@ -440,6 +443,15 @@ impl Index {
     /// Fails if `prefix` isn't hex digits, or if no revision or more than one has
     /// an id starting with it.
     pub fn find_revision(&self, prefix: &str) -> Result<RevisionId, FindError<RevisionId>> {
+        if prefix.len() == 2 * RevisionId::LEN
+            && let Ok(id) = prefix.parse::<RevisionId>()
+        {
+            return self
+                .known
+                .contains(&RecordId::Revision(id))
+                .then_some(id)
+                .ok_or_else(|| FindError::NotFound(prefix.to_ascii_lowercase()));
+        }
         let revisions = self.changes.values().flat_map(|change| &change.revisions);
         RevisionId::find(prefix, revisions.copied())
     }
