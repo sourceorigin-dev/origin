@@ -1113,6 +1113,32 @@ collisions stop the batch before checkout. Combine smaller groups or
 resolve the overlap separately. Review and land the resulting change
 through the normal queue. The original changes remain independent.
 
+### Measure merge quality
+
+Use two local Git histories and a built CLI. The replay reads blobs,
+never checks out the source projects and never executes their code.
+
+```sh
+cargo build --release --locked -p origin-src --bin origin
+python3 tools/replay-merges.py target/release/origin /path/to/git 2b8f67cf026274450a444a363100d33b45040298 150
+python3 tools/replay-merges.py target/release/origin /path/to/cargo a6661691ebff138203a4f05fc9d3be064f07d76e 150
+```
+
+The sample takes first-parent two-parent merges with a single merge
+base. Use complete history for all sampled commits and their merge
+bases. It selects distinct, overlapping file edits at the same path,
+with a regular file in the recorded result and UTF-8 text up to 512 KiB
+per input. Renames and file additions are outside the sample. Each
+case runs in isolation from the original directory layout. Origin
+merges twice, then swaps the parents. A change to clean bytes or to
+which files need decisions fails the replay.
+
+Compare exact matches, pending decisions and clean differences with
+`git merge-file` on those inputs. Inspect each difference against the
+recorded merge. Matching an earlier resolution is useful evidence,
+but a maintainer may have added edits during integration. Only the
+project's checks can evaluate the behavior of the merged program.
+
 ## The landing queue
 
 The service behind every API call, `OriginService`, lives as long as its
