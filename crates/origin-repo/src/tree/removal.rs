@@ -228,7 +228,7 @@ impl Merge {
     /// without adding a separate copy at the destination. Include the
     /// merge objects in `snapshots` first. Pass the source and destination
     /// changes from the base to the plan input and to the pending revision,
-    /// then the competing and merged source
+    /// then the base and competing trees, the competing and merged source
     /// entries and the destination with the other revisions' edits.
     ///
     /// # Errors
@@ -240,6 +240,7 @@ impl Merge {
         transfer: &Transfer,
         drafts: [Option<&FileChange>; 2],
         changes: [&FileChange; 2],
+        [base_tree, onto]: [TreeId; 2],
         [current, from, target_entry]: [Option<TreeEntry>; 3],
     ) -> Result<bool, StoreError> {
         let [src, dst] = changes;
@@ -288,7 +289,7 @@ impl Merge {
         } else {
             (input, range, stripped)
         };
-        let stripped = stripped.map(|(bytes, _)| bytes);
+        let (stripped, location) = stripped.unzip();
         let block = &input[range.clone()];
         if (exact || stripped.is_some())
             && FileChange::removes_block(&source, &rest, &input, range) == Some(false)
@@ -310,8 +311,64 @@ impl Merge {
             &other
         };
         let moved = FileChange::lines(block).collect::<Vec<_>>();
+        let competing_removal = || {
+            let lines = FileChange::significant(block);
+            if let Some(span) = location
+                && pending != *destination
+            {
+                let [before, after] =
+                    [pending.as_slice(), destination.as_ref()].map(FileChange::normalized);
+                if Alignment::deletions(&before, &after).is_none_or(|deleted| {
+                    deleted.get(span.clone()).is_none_or(|removed| {
+                        Alignment::removes_any(&before[span], removed, &lines)
+                    })
+                }) {
+                    return Ok(true);
+                }
+            }
+            let present: HashSet<_> = FileChange::lines(target)
+                .map(<[u8]>::trim_ascii_start)
+                .filter(|line| lines.contains(line))
+                .collect();
+            let present_in_target = !present.is_empty();
+            let selected = if present_in_target { present } else { lines };
+            let mut lines: HashMap<_, _> = selected
+                .into_iter()
+                .map(|line| (line, [0usize; 4]))
+                .collect();
+            if present_in_target {
+                let entry = snapshots.entry_at(onto, &dst.path)?;
+                let other;
+                let competing = if entry == target_entry {
+                    target
+                } else {
+                    let Some([bytes]) = store.text_inputs([entry])? else {
+                        return Ok(true);
+                    };
+                    other = bytes;
+                    &other
+                };
+                for (i, bytes) in [base.as_slice(), competing, &pending, &destination]
+                    .into_iter()
+                    .enumerate()
+                {
+                    for line in FileChange::lines(bytes) {
+                        if let Some(count) = lines.get_mut(line.trim_ascii_start()) {
+                            count[i] += 1;
+                        }
+                    }
+                }
+            }
+            let checks = lines
+                .into_iter()
+                .map(|(line, [old, new, proposed, merged])| {
+                    let added = new.saturating_sub(old).min(merged.saturating_sub(proposed));
+                    (Digest::of(line), added)
+                });
+            snapshots.removed_block([base_tree, onto], checks, present_in_target, None)
+        };
         if target == destination.as_ref() {
-            return Ok(true);
+            return Ok(dst.old != dst.new || stripped.is_none() || competing_removal()?);
         }
         let without = if stripped.as_ref() == Some(&base) {
             None
@@ -324,7 +381,13 @@ impl Merge {
                 .merge_text([&base, &before, target], Render::None, [&[]; 3], true)
                 .content
             else {
-                return Ok(true);
+                let (Some(old), Some(new)) = (
+                    FileChange::deleted_range(&base, target),
+                    FileChange::deleted_range(&pending, &destination),
+                ) else {
+                    return Ok(true);
+                };
+                return Ok(base[old] != pending[new] || competing_removal()?);
             };
             Some(text)
         } else {
@@ -347,7 +410,7 @@ impl Merge {
         };
         let [before, after] = [without.as_deref().unwrap_or(target), destination.as_ref()]
             .map(|text| FileChange::lines(text).collect::<Vec<_>>());
-        let Some(_) = Alignment::insertion(&before, &after, &moved) else {
+        let Some(span) = Alignment::insertion(&before, &after, &moved) else {
             let gap = FileChange::lines(&base)
                 .zip(FileChange::lines(&pending))
                 .take_while(|(a, b)| a == b)
@@ -359,7 +422,18 @@ impl Merge {
                     != Some(destination.as_ref()),
             );
         };
-        Ok(without.is_some())
+        if without.is_none() {
+            return Ok(false);
+        }
+        let target_lines = FileChange::lines(target).collect::<Vec<_>>();
+        if Alignment::new(&after, &target_lines).is_some_and(|diff| diff.can_drop(span))
+            && Alignment::deletions(&target_lines, &after).is_some_and(|removed| {
+                !Alignment::removes_any(&target_lines, &removed, &moved.iter().copied().collect())
+            })
+        {
+            return Ok(false);
+        }
+        competing_removal()
     }
 
     fn text<'a, P: Platform>(
@@ -382,7 +456,180 @@ impl Merge {
     }
 }
 
+#[derive(Debug, Default)]
+pub(super) struct Removals {
+    candidates: HashMap<[u8; 2], Vec<usize>>,
+    files: Vec<FileChange>,
+    counts: HashMap<Digest, (usize, Option<usize>)>,
+}
+
+impl Removals {
+    /// Returns the first two bytes of the line digest.
+    fn bucket(line: Digest) -> [u8; 2] {
+        let [a, b, ..] = *line.as_bytes();
+        [a, b]
+    }
+
+    /// Caches possible removal counts for the requested line digests.
+    fn count<P: Platform>(
+        &mut self,
+        store: &Store<P>,
+        lines: &[(Digest, usize)],
+    ) -> Result<(), StoreError> {
+        let mut wanted: HashMap<_, _> = lines
+            .iter()
+            .filter(|(line, _)| !self.counts.contains_key(line))
+            .map(|&(line, _)| (line, (0usize, None)))
+            .collect();
+        let candidates: HashSet<_> = wanted
+            .keys()
+            .filter_map(|&line| self.candidates.get(&Self::bucket(line)))
+            .flatten()
+            .copied()
+            .collect();
+        for index in candidates {
+            let file = &self.files[index];
+            let Some([bytes]) = store.text_inputs([file.old])? else {
+                for count in wanted.values_mut() {
+                    *count = (usize::MAX, None);
+                }
+                break;
+            };
+            let [updated] = store.text_inputs([file.new])?.unwrap_or_default();
+            let [old, new] = [&bytes, &updated].map(|text| FileChange::normalized(text));
+            let (start, tail) = Alignment::common_ends(&old, &new);
+            let old = &old[start..old.len() - tail];
+            let new = &new[start..new.len() - tail];
+            let possible = Alignment::deletion_positions(old, new, false);
+            for (i, line) in old.iter().enumerate() {
+                if possible.as_ref().is_none_or(|indices| indices[i])
+                    && let Some((count, only)) = wanted.get_mut(&Digest::of(line))
+                {
+                    if *count == 0 {
+                        *only = Some(index);
+                    } else if *only != Some(index) {
+                        *only = None;
+                    }
+                    *count += 1;
+                }
+            }
+        }
+        self.counts.extend(wanted);
+        Ok(())
+    }
+}
+
+impl<P: Platform> Snapshots<'_, P> {
+    fn removed_block(
+        &mut self,
+        trees: [TreeId; 2],
+        lines: impl Iterator<Item = (Digest, usize)>,
+        replaced: bool,
+        exclude: Option<&RepoPath>,
+    ) -> Result<bool, StoreError> {
+        if !self.removals.contains_key(&trees) {
+            let removed = self.removed_lines(trees)?;
+            self.removals.insert(trees, removed);
+        }
+        let Some(Some(removed)) = self.removals.get_mut(&trees) else {
+            return Ok(true);
+        };
+        let lines = lines.collect::<Vec<_>>();
+        if !replaced
+            && lines
+                .iter()
+                .any(|&(line, _)| !removed.candidates.contains_key(&Removals::bucket(line)))
+        {
+            return Ok(false);
+        }
+        removed.count(self.store, &lines)?;
+        let missing = |&(line, added): &(Digest, usize)| {
+            let (count, only) = removed.counts[&line];
+            count > added && only.is_none_or(|i| Some(&removed.files[i].path) != exclude)
+        };
+        Ok(if replaced {
+            lines.iter().any(missing)
+        } else {
+            lines.iter().all(missing)
+        })
+    }
+
+    fn removed_lines(&mut self, [base, onto]: [TreeId; 2]) -> Result<Option<Removals>, StoreError> {
+        let mut removed = Removals::default();
+        let changes = self.diff_at(&RepoPath::root(), Some(base), Some(onto))?;
+        let directory = |change: &FileChange| change.path.ancestors().nth(1).unwrap_or_default();
+        let mut added = HashMap::new();
+        for change in &changes {
+            if change.old.is_none()
+                && let Some(entry) = change.new
+            {
+                *added.entry((directory(change), entry)).or_insert(0usize) += 1;
+            }
+        }
+        for change in changes {
+            let Some(entry) = change.old else { continue };
+            if !matches!(entry.kind, EntryKind::File | EntryKind::Executable)
+                || change.new.is_some_and(|new| new.id == entry.id)
+            {
+                continue;
+            }
+            if change.new.is_none()
+                && let Some(count) = added.get_mut(&(directory(&change), entry))
+                && *count > 0
+            {
+                *count -= 1;
+                continue;
+            }
+            let Some(bytes) = self.store.try_blob(entry.id)? else {
+                return Ok(None);
+            };
+            if bytes.contains(&0) {
+                continue;
+            }
+            let [updated] = self.store.text_inputs([change.new])?.unwrap_or_default();
+            if (updated.starts_with(&bytes) && bytes.ends_with(b"\n"))
+                || updated
+                    .strip_suffix(bytes.as_slice())
+                    .is_some_and(|prefix| prefix.ends_with(b"\n"))
+            {
+                continue;
+            }
+            let index = removed.files.len();
+            removed.files.push(change);
+            for line in FileChange::lines(&bytes) {
+                let files = removed
+                    .candidates
+                    .entry(Removals::bucket(Digest::of(line.trim_ascii_start())))
+                    .or_default();
+                if files.last() != Some(&index) {
+                    files.push(index);
+                }
+            }
+        }
+        Ok(Some(removed))
+    }
+}
+
 impl FileChange {
+    /// Returns the moved block’s content lines without leading ASCII whitespace.
+    /// If there are none, returns punctuation-only lines or a single empty
+    /// line for an all-blank block.
+    fn significant(block: &[u8]) -> HashSet<&[u8]> {
+        let mut lines: HashSet<_> = Self::lines(block).map(<[u8]>::trim_ascii_start).collect();
+        if lines.len() > 1 {
+            lines.remove(b"".as_slice());
+        }
+        let content = |line: &&[u8]| !line.iter().all(u8::is_ascii_punctuation);
+        if lines.iter().any(content) {
+            lines.retain(content);
+        }
+        lines
+    }
+
+    fn normalized(text: &[u8]) -> Vec<&[u8]> {
+        Self::lines(text).map(<[u8]>::trim_ascii_start).collect()
+    }
+
     /// Returns this path with both entries set to its value before the change.
     #[must_use]
     pub fn unchanged(&self) -> Self {
@@ -437,6 +684,13 @@ impl FileChange {
     }
 
     fn carried_range(before: &[u8], after: &[u8], count: u64) -> Option<Range<usize>> {
+        let range = Self::deleted_range(before, after)?;
+        (Self::lines(&before[range.clone()]).count() == usize::try_from(count).ok()?)
+            .then_some(range)
+    }
+
+    /// Returns the byte range removed by one deletion of complete lines.
+    fn deleted_range(before: &[u8], after: &[u8]) -> Option<Range<usize>> {
         let size = before.len().checked_sub(after.len())?;
         let newline = |&b: &u8| b == b'\n';
         let start = before
@@ -446,9 +700,9 @@ impl FileChange {
             .map(|(line, _)| line.len())
             .sum::<usize>();
         let end = start + size;
-        (before[end..] == after[start..]
-            && (end == before.len() || before[..end].ends_with(b"\n"))
-            && Self::lines(&before[start..end]).count() == usize::try_from(count).ok()?)
+        (size > 0
+            && before[end..] == after[start..]
+            && (end == before.len() || before[..end].ends_with(b"\n")))
         .then_some(start..end)
     }
 
@@ -761,6 +1015,16 @@ impl Alignment {
     /// Marks each line of `base` that at least one shortest diff to `other`
     /// can delete. Returns `None` if the edit or comparison budget runs out.
     fn deletions(base: &[&[u8]], other: &[&[u8]]) -> Option<Vec<bool>> {
+        Self::deletion_positions(base, other, true)
+    }
+
+    /// Marks possible removals. For counts, marks just one set of positions
+    /// when every shortest diff removes the same multiset of lines.
+    fn deletion_positions(
+        base: &[&[u8]],
+        other: &[&[u8]],
+        all_positions: bool,
+    ) -> Option<Vec<bool>> {
         let right = Self::shared(other, base);
         let mut forward = 0..base.len();
         let mut earliest = Vec::with_capacity(right.len());
@@ -773,7 +1037,7 @@ impl Alignment {
         let mut removed = vec![true; base.len()];
         let mut backward = (0..base.len()).rev();
         for (i, j) in earliest.into_iter().zip(right).rev() {
-            if backward.find(|&k| base[k] == other[j])? == i {
+            if !all_positions || backward.find(|&k| base[k] == other[j])? == i {
                 removed[i] = false;
             }
         }
