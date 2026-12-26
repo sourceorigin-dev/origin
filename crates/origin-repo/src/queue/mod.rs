@@ -243,15 +243,15 @@ impl<'a, P: Platform> Queue<'a, P> {
             }
         }
         let merged = merged.encode();
-        let mut trees = merge.trees;
-        trees.push(description);
+        let mut objects = merge.objects;
+        objects.push(description);
         session.submit(Candidate {
             kept_as: proposal.clone(),
             proposal,
             source: Source::Target(tip.acceptance),
             subject: RecordId::Revision(merged.id().into()),
             state: merge.tree,
-            trees,
+            objects,
             revision: Some(merged),
         })
     }
@@ -331,8 +331,9 @@ impl<'a, P: Platform> Queue<'a, P> {
                 };
                 let mut waiting = PendingFile::decode(&text)
                     .ok_or_else(|| StoreError::Malformed(path.clone()))?;
-                if let Blocked::Conflict { statement, paths } = &mut waiting.pending.blocked {
-                    *paths = Conflicts::listed(store, &store.get(*statement)?)?.paths();
+                if let Blocked::Conflict { statement, .. } = waiting.pending.blocked {
+                    waiting.pending.blocked =
+                        Conflicts::listed(store, &store.get(statement)?)?.blocked(statement);
                 }
                 pending.push(waiting);
             }
@@ -511,10 +512,10 @@ pub enum LandError {
     Abandoned(ChangeId),
     /// The change's head has unresolved conflicts.
     #[error(
-        "change {} has unresolved conflicts, so it cannot land: edit {}, or accept them as they \
-         are with `origin resolve`",
+        "change {} has unresolved conflicts in {}. {}",
         change.short(),
-        paths.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+        paths.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
+        Conflicts::GUIDANCE
     )]
     Unresolved {
         /// The change.

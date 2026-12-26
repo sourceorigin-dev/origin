@@ -385,6 +385,24 @@ fn landings_never_change_what_the_submitter_cannot_write() {
 }
 
 #[test]
+fn denied_landings_do_not_store_merged_content() {
+    let fixture = Fixture::new();
+    let repo = &fixture.repo;
+    repo.change_on_main(2, &[("protected/file", "a\nb\nc\n")]);
+    repo.land(2);
+    repo.change_on_main(3, &[("protected/file", "A\nb\nc\n")]);
+    repo.change_on_main(4, &[("protected/file", "a\nb\nC\n")]);
+    repo.land(3);
+    let change = Proposal::Change(ChangeId::from_bytes([4; 16]));
+    assert_eq!(
+        forbidden(fixture.land(&caller("user:eve"), change)),
+        Forbidden::Write(path("protected/file"))
+    );
+    let merged = EncodedObject::blob(b"A\nb\nC\n");
+    assert!(!repo.store.contains(merged.id()).expect("the store answers"));
+}
+
+#[test]
 fn converging_cannot_smuggle_others_changes() {
     let fixture = Fixture::new();
     let eve = caller("user:eve");
@@ -433,7 +451,7 @@ fn converging_cannot_smuggle_others_changes() {
         .expect("the trees merge");
     let (id, records) =
         Fixture::revision(5, "user:eve", base, vec![ada_head, eve_head], merged.tree);
-    let mut objects = merged.trees.clone();
+    let mut objects = merged.objects.clone();
     objects.extend(records.clone());
     assert_eq!(
         forbidden(fixture.put(&eve, objects)),
@@ -441,7 +459,7 @@ fn converging_cannot_smuggle_others_changes() {
     );
 
     repo.store
-        .write_all(&merged.trees)
+        .write_all(&merged.objects)
         .expect("the objects are stored");
     repo.store
         .write_all(&records)
@@ -622,10 +640,21 @@ fn successors_resolve_no_conflict_their_writer_cannot_write() {
     let readme = Snapshots::new(&repo.store)
         .entry_at(snapshot, &path("README.md"))
         .expect("the snapshot reads");
-    let conflicts = Conflicts::new(vec![crate::conflict::Conflicted {
+    let mut entry = crate::conflict::Conflicted {
+        hunks: Vec::new(),
         path: path("README.md"),
         written: readme.map(|entry| entry.id),
-    }]);
+    };
+    let path_only = Conflicts::new(vec![entry.clone()]);
+    let line = origin_shared::landing::LineRange { start: 1, count: 1 };
+    entry.hunks.push(origin_shared::landing::ConflictHunk {
+        id: origin_shared::Digest::of(b"overlap"),
+        base: line,
+        ours: line,
+        theirs: line,
+        marked: Some(line),
+    });
+    let conflicts = Conflicts::new(vec![entry]);
     let listing = |subject, issuer: &str, supersedes| {
         let (payload, statement) = conflicts.statement(
             origin_shared::Timestamp(0),
@@ -651,6 +680,16 @@ fn successors_resolve_no_conflict_their_writer_cannot_write() {
         .put(&eve, [vec![payload, kept], records].concat())
         .expect("the object is stored");
 
+    let (payload, stripped) = path_only.statement(
+        origin_shared::Timestamp(0),
+        RecordId::Revision(taken),
+        "user:eve".parse().expect("the text parses"),
+        Some(kept_id),
+    );
+    assert_eq!(
+        forbidden(fixture.put(&eve, vec![payload, stripped.encode()])),
+        Forbidden::Resolve(path("README.md"))
+    );
     let (payload, empty) = Conflicts::default().statement(
         origin_shared::Timestamp(0),
         RecordId::Revision(taken),
@@ -697,6 +736,7 @@ fn revisions_add_no_conflict_their_writer_cannot_write() {
     let listing = |subject, issuer: &str| {
         let readme = fixture.at_main("README.md").map(|entry| entry.id);
         let conflicts = Conflicts::new(vec![crate::conflict::Conflicted {
+            hunks: Vec::new(),
             path: path("README.md"),
             written: readme,
         }]);
@@ -737,6 +777,7 @@ fn revisions_add_no_conflict_their_writer_cannot_write() {
         .entry_at(snapshot, &path("README.md"))
         .expect("the snapshot reads");
     let conflicts = Conflicts::new(vec![crate::conflict::Conflicted {
+        hunks: Vec::new(),
         path: path("README.md"),
         written: readme.map(|entry| entry.id),
     }]);
@@ -778,6 +819,7 @@ fn listing(
 ) -> (StatementId, Vec<EncodedObject>) {
     let mut snapshots = Snapshots::new(store);
     let conflicted = paths.iter().map(|&at| crate::conflict::Conflicted {
+        hunks: Vec::new(),
         path: path(at),
         written: snapshots
             .entry_at(snapshot, &path(at))

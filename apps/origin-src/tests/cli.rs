@@ -302,22 +302,21 @@ fn divergence_shows_until_converged() {
         converged.starts_with(&format!("Converged change {change}")),
         "{converged}"
     );
-    assert!(
-        converged.contains("Conflicts: file hold both versions"),
-        "{converged}"
-    );
+    assert!(converged.contains("Conflicts: file."), "{converged}");
     let file = repo.read("file");
     assert!(file.starts_with("<<<<<<< "), "{file}");
     assert!(file.contains("\nright\n=======\nleft\n>>>>>>> "), "{file}");
     let status = repo.ok(&["status"]);
     assert!(!status.contains("divergent"), "{status}");
-    assert!(status.contains("Conflicts: file hold"), "{status}");
+    assert!(status.contains("Conflicts: file."), "{status}");
     assert!(repo.ok(&["evolog"]).contains("    converges "));
 
     repo.ok(&["describe", "Shared work, converged"]);
     let refused = repo.fails(&["land"]);
-    assert!(refused.contains("unresolved conflicts"), "{refused}");
-    assert!(refused.contains("edit file"), "{refused}");
+    assert!(
+        refused.contains("unresolved conflicts in file. Replace the marked blocks"),
+        "{refused}"
+    );
     repo.write("file", "Heading\n=======\nboth\n");
     assert!(!repo.ok(&["status"]).contains("Conflicts"));
     assert!(repo.ok(&["land"]).starts_with("Landed change"));
@@ -347,13 +346,20 @@ fn binary_conflicts_resolve_only_when_accepted() {
 
     repo.write("unrelated", "docs\n");
     assert!(repo.fails(&["land"]).contains("unresolved conflicts"));
+    let dir = tempfile::tempdir().expect("`tempfile::tempdir()` succeeds");
+    let other = dir.path().join("other");
+    repo.workspace(&other, &["--change", &change]);
     let resolved = repo.ok(&["resolve", "image", "unrelated"]);
     assert!(resolved.starts_with("Resolved image\n"), "{resolved}");
-    assert!(resolved.contains("Conflicts: text hold"), "{resolved}");
+    assert!(resolved.contains("Conflicts: text."), "{resolved}");
     let status = repo.ok(&["status"]);
-    assert!(status.contains("\nConflicts: text hold"), "{status}");
+    assert!(status.contains("\nConflicts: text."), "{status}");
     repo.ok(&["resolve", "text"]);
+    repo.write("image", "chosen\0");
     assert!(repo.ok(&["land"]).starts_with("Landed change"));
+    let pulled = repo.ok_in(&other, &["pull"]);
+    assert!(!pulled.contains("Conflicts:"), "{pulled}");
+    assert_eq!(fs::read(other.join("image")).expect("image"), b"chosen\0");
 }
 
 #[test]
@@ -1507,6 +1513,63 @@ fn conflicting_landings_are_flagged_and_wait() {
             .contains(" core.blocked by node:ada\n")
     );
     assert_eq!(repo.ok(&["land", "--status"]), conflict);
+
+    repo.ok(&["pull"]);
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("shared", "updated\n");
+    repo.ok(&["land"]);
+    repo.ok(&["edit", &two]);
+    let nested = repo.ok(&["pull"]);
+    assert!(
+        nested.contains("shared:1 ") && nested.contains("shared:2 "),
+        "{nested}"
+    );
+    assert!(repo.fails(&["land"]).contains("unresolved conflicts"));
+}
+
+#[test]
+fn converge_keeps_edits_outside_new_and_inherited_conflict_blocks() {
+    let repo = Repo::new();
+    repo.write("shared", "base\n");
+    repo.ok(&["land"]);
+    repo.write("shared", "upstream\n");
+    let upstream = repo.change();
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("shared", "local\n");
+    repo.ok(&["describe", "Work"]);
+    let change = repo.change();
+    let dir = tempfile::tempdir().expect("`tempfile::tempdir()` succeeds");
+    let other = dir.path().join("other");
+    repo.workspace(&other, &["--change", &change]);
+    repo.ok(&["land", &upstream]);
+    repo.ok(&["pull"]);
+    let marked = repo.read("shared");
+
+    fs::write(other.join("shared"), "local\nextra\n").expect("`fs::write()` succeeds");
+    repo.ok_in(&other, &["describe", "Work"]);
+    repo.ok_in(&other, &["converge", &change]);
+    assert_eq!(
+        fs::read_to_string(other.join("shared")).expect("`fs::read_to_string()` succeeds"),
+        format!("{marked}extra\n")
+    );
+    assert!(
+        repo.fails_in(&other, &["land"])
+            .contains("unresolved conflicts")
+    );
+
+    let third = dir.path().join("third");
+    repo.workspace(&third, &["--change", &change]);
+    fs::write(other.join("shared"), format!("before\n{marked}extra\n"))
+        .expect("`fs::write()` succeeds");
+    repo.ok_in(&other, &["describe", "Insert before the block"]);
+    fs::write(third.join("shared"), format!("{marked}after\n")).expect("`fs::write()` succeeds");
+    repo.ok_in(&third, &["describe", "Edit after the block"]);
+    let result = repo.ok_in(&third, &["converge", &change]);
+    assert_eq!(
+        fs::read_to_string(third.join("shared")).expect("`fs::read_to_string()` succeeds"),
+        format!("before\n{marked}after\n")
+    );
+    assert!(result.contains("shared:2 "), "{result}");
 }
 
 #[test]
@@ -1558,7 +1621,10 @@ fn converge_labels_the_side_holding_merged_heads() {
     }
     repo.ok(&["converge", &change]);
     let file = repo.read("file");
-    assert!(file.starts_with("<<<<<<< merged heads\n<<<<<<< "), "{file}");
+    assert!(
+        file.starts_with("<<<<<<< merged heads [origin:") && file.contains("]\n<<<<<<< "),
+        "{file}"
+    );
 }
 
 #[test]
@@ -1767,10 +1833,7 @@ fn a_workspace_follows_its_change_once_it_lands_elsewhere() {
 
     fs::write(conflicting.join("shared"), "mine\n").expect("`fs::write()` succeeds");
     let pulled = repo.ok_in(&conflicting, &["pull"]);
-    assert!(
-        pulled.contains("Conflicts: shared hold both versions"),
-        "{pulled}"
-    );
+    assert!(pulled.contains("Conflicts: shared."), "{pulled}");
     let shared =
         fs::read_to_string(conflicting.join("shared")).expect("`fs::read_to_string()` succeeds");
     assert!(
@@ -1783,10 +1846,7 @@ fn a_workspace_follows_its_change_once_it_lands_elsewhere() {
     assert!(repo.ok(&["land"]).contains(" on main #3\n"));
     let pulled = repo.ok_in(&conflicting, &["pull"]);
     assert!(pulled.contains("On top of: main #3\n"), "{pulled}");
-    assert!(
-        pulled.contains("Conflicts: shared hold both versions"),
-        "{pulled}"
-    );
+    assert!(pulled.contains("Conflicts: shared."), "{pulled}");
     assert!(repo.fails_in(&conflicting, &["land"]).contains("shared"));
     fs::write(conflicting.join("shared"), "resolved\n").expect("`fs::write()` succeeds");
     assert!(
@@ -1882,7 +1942,7 @@ fn undoing_a_resolution_restores_the_conflict() {
     assert!(!repo.ok(&["status"]).contains("Conflicts"));
 
     repo.ok(&["undo"]);
-    assert!(repo.ok(&["status"]).contains("Conflicts: image hold"));
+    assert!(repo.ok(&["status"]).contains("Conflicts: image."));
     assert!(repo.fails(&["land"]).contains("unresolved conflicts"));
 }
 
@@ -2231,4 +2291,69 @@ fn revisions_never_follow_one_the_queue_rebased_meanwhile() {
     assert!(error.contains("rebased"), "{error}");
     let status = repo.ok(&["status"]);
     assert!(!status.contains("divergent"), "{status}");
+}
+
+#[test]
+fn landing_combines_adjacent_edits_and_stores_the_result() {
+    let repo = Repo::new();
+    repo.write("shared", "one\r\ntwo\r\nthree");
+    repo.ok(&["land"]);
+    let first = repo.change();
+    repo.write("shared", "ONE\r\ntwo\r\nthree");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("shared", "one\r\nTWO\r\nthree");
+    repo.ok(&["land", &first]);
+    assert!(repo.ok(&["land"]).starts_with("Landed change"));
+    assert_eq!(repo.read("shared"), "ONE\r\nTWO\r\nthree");
+}
+
+#[test]
+fn resolving_one_overlap_keeps_the_other_and_both_sides_clean_edits() {
+    let repo = Repo::new();
+    repo.write("shared", "top\na\nb\nc\nd\ne\nend\n");
+    repo.ok(&["land"]);
+    let first = repo.change();
+    repo.write("shared", "TOP\na\nleft\nc\nleft\ne\nend\n");
+    repo.ok(&["new", "--on", "main"]);
+    let ours = "top\na\nright\nc\nright\ne\nEND\n";
+    repo.write("shared", ours);
+    repo.ok(&["land", &first]);
+    let blocked = repo.ok(&["land"]);
+    assert_eq!(repo.read("shared"), ours);
+    assert_eq!(repo.ok(&["land", "--status"]), blocked);
+    repo.ok(&["pull"]);
+    let marked = repo.read("shared");
+    let (block, second) = marked
+        .strip_prefix("TOP\na\n")
+        .expect("expected marked file layout")
+        .strip_suffix("e\nEND\n")
+        .expect("expected marked file layout")
+        .split_once("\nc\n")
+        .expect("expected marked file layout");
+    let first = format!("{block}\n");
+    let block = first.as_str();
+    assert_ne!(block, second);
+    for text in [block, second] {
+        assert!(text.starts_with("<<<<<<< working copy [origin:"));
+        assert!(text.contains("]\nright\n=======\nleft\n>>>>>>> main #2 [origin:"));
+    }
+    let partial = marked
+        .replacen(block, "first\n", 1)
+        .replace("right\n", "draft\nright\n");
+    repo.write("shared", &partial);
+    let status = repo.ok(&["status"]);
+    assert!(status.contains("shared:5  ours line 5"), "{status}");
+    assert!(!status.contains("shared:3 "), "{status}");
+    assert!(repo.fails(&["land"]).contains("unresolved conflicts"));
+    repo.write("shared", &second.replace('\n', "\r\n"));
+    assert!(repo.ok(&["status"]).contains("shared:1 "));
+    assert!(repo.fails(&["land"]).contains("unresolved conflicts"));
+    repo.write(
+        "shared",
+        &marked
+            .replacen(block, "first\n", 1)
+            .replace(second, "second\n"),
+    );
+    assert!(repo.ok(&["land"]).starts_with("Landed change"));
+    assert_eq!(repo.read("shared"), "TOP\na\nfirst\nc\nsecond\ne\nEND\n");
 }
