@@ -152,6 +152,10 @@ impl Conflicts {
         Blocked::Conflict {
             statement,
             paths: self.paths(),
+            hunks: self
+                .hunks()
+                .map(|(path, hunks)| (path.clone(), hunks.to_vec()))
+                .collect(),
         }
     }
 
