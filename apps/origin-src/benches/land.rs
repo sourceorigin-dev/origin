@@ -315,18 +315,27 @@ impl Repo {
     }
 
     fn file_tree(&self, name: &str, text: &[u8]) -> origin_shared::TreeId {
-        let file = EncodedObject::blob(text);
+        self.files_tree(&[(name, text)])
+    }
+
+    fn files_tree(&self, files: &[(&str, &[u8])]) -> origin_shared::TreeId {
+        let mut objects = Vec::new();
         let mut tree = Tree::default();
-        tree.insert(
-            EntryName::new(name).expect("file name"),
-            TreeEntry {
-                kind: EntryKind::File,
-                id: file.id(),
-            },
-        );
+        for &(name, text) in files {
+            let file = EncodedObject::blob(text);
+            tree.insert(
+                EntryName::new(name).expect("file name"),
+                TreeEntry {
+                    kind: EntryKind::File,
+                    id: file.id(),
+                },
+            );
+            objects.push(file);
+        }
         let tree = tree.encode();
         let id = tree.id().into();
-        self.store.write_all(&[file, tree]).expect("write fixture");
+        objects.push(tree);
+        self.store.write_all(&objects).expect("write fixture");
         id
     }
 }
@@ -528,6 +537,104 @@ impl Repo {
     }
 }
 
+#[divan::bench(args=[1,100,10000],sample_count=50)]
+fn recorded_rename(bencher: Bencher<'_, '_>, count: usize) {
+    use origin_shared::object::work::Step;
+    let repo = Repo::new("[]");
+    let text = Repo::sections(count, "base");
+    let changed = Repo::sections(count, "changed");
+    let base = repo.file_tree("old", text.as_bytes());
+    let onto = repo.file_tree("old", changed.as_bytes());
+    let expected = repo.file_tree("new", changed.as_bytes());
+    let snapshot = repo.file_tree("new", text.as_bytes());
+    repo.bench_transfer(
+        bencher,
+        [base, snapshot, onto, expected],
+        Step::Rename(Repo::paths()),
+    );
+}
+
+#[divan::bench(args=[(10,"edit"),(10,"grow"),(10,"shrink"),(10,"indent"),(1000,"edit"),(1000,"grow"),(1000,"shrink"),(1000,"indent")],sample_count=50)]
+fn recorded_block(bencher: Bencher<'_, '_>, (count, change): (usize, &str)) {
+    use origin_shared::object::work::{Step, Transfer};
+    let repo = Repo::new("[]");
+    let body = Repo::sections(count, "    value");
+    let updated = match change {
+        "grow" => format!("    extra\n{body}"),
+        "shrink" => body.replacen("    value\n", "", 1),
+        "indent" => body.replace("    value", "        value"),
+        _ => body.replacen("value", "fixed", 1),
+    };
+    let source = |text| repo.file_tree("old", format!("head\nstart\n{text}end\ntail\n").as_bytes());
+    let moved = |text| {
+        repo.files_tree(&[
+            ("old", b"head\ntail\n"),
+            ("new", format!("start\n{text}end\n").as_bytes()),
+        ])
+    };
+    let trees = [
+        source(&body),
+        moved(&body),
+        source(&updated),
+        moved(&updated),
+    ];
+    let step = Step::Move(Transfer {
+        paths: Repo::paths(),
+        original: None,
+        start: 2,
+        count: (count * 2 + 2) as u64,
+        before: 1,
+        replaced: 0,
+        output: Some(origin_shared::object::work::Span {
+            start: 1,
+            count: (count * 2 + 2) as u64,
+        }),
+    });
+    repo.bench_transfer(bencher, trees, step);
+}
+
+impl Repo {
+    fn paths() -> origin_shared::object::work::Paths {
+        origin_shared::object::work::Paths {
+            from: origin_shared::RepoPath::new("old").expect("path"),
+            to: origin_shared::RepoPath::new("new").expect("path"),
+        }
+    }
+
+    fn bench_transfer(
+        &self,
+        bencher: Bencher<'_, '_>,
+        [base, snapshot, onto, expected]: [origin_shared::TreeId; 4],
+        step: origin_shared::object::work::Step,
+    ) {
+        use origin_shared::object::work::{Recipe, Work};
+        let revision = Revision {
+            timestamp: origin_shared::Timestamp(0),
+            work: Work::Plan(Box::new(Recipe {
+                input: base,
+                digest: origin_shared::Digest::of(b"plan"),
+                steps: vec![step],
+            })),
+            change: ChangeId::from_bytes([1; 16]),
+            predecessors: Vec::new(),
+            base: Base::Acceptance(self.tip()),
+            deps: Vec::new(),
+            snapshot,
+            description: EncodedObject::blob(b"").id().into(),
+            author: "user:bench".parse().expect("user"),
+        };
+        let run = || {
+            self.store
+                .replay_transfers(base, &revision, onto, || {
+                    unreachable!("expected transfer replay")
+                })
+                .expect("replay")
+        };
+        assert_eq!(run().tree, expected);
+        bencher.bench_local(run);
+    }
+}
+
 #[divan::bench(args=[500, 1000, 2500], sample_count=10, sample_size=1)]
 fn draft_move_across_reorder(bencher: Bencher<'_, '_>, count: usize) {
     let mut text = String::new();
@@ -660,6 +767,7 @@ impl Repo {
             count,
             before: 1,
             replaced: 0,
+            output: None,
         };
         let run = || {
             self.store
