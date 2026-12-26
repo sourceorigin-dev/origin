@@ -657,6 +657,7 @@ impl<P: Platform> Store<P> {
 pub struct Snapshots<'a, P> {
     store: &'a Store<P>,
     trees: HashMap<TreeId, Tree>,
+    removals: HashMap<[TreeId; 2], Option<removal::Removals>>,
 }
 
 impl<'a, P: Platform> Snapshots<'a, P> {
@@ -665,6 +666,7 @@ impl<'a, P: Platform> Snapshots<'a, P> {
         Self {
             store,
             trees: HashMap::new(),
+            removals: HashMap::new(),
         }
     }
 
