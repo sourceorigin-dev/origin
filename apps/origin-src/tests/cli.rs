@@ -2607,18 +2607,80 @@ impl Repo {
 
 #[test]
 fn renaming_an_edited_file_cannot_undo_a_concurrent_deletion() {
+    for directory in [false, true] {
+        let repo = Repo::new();
+        repo.write("src", "original\n");
+        repo.ok(&["land"]);
+        let deletion = repo.change();
+        fs::remove_file(repo.path("src")).expect("delete source");
+        if directory {
+            repo.write("src/inside", "replacement\n");
+        }
+        repo.ok(&["new", "--on", "main"]);
+        let rename = repo.change();
+        repo.write("src", "edited\n");
+        repo.apply_operations(serde_json::json!([{"op":"rename","from":"src","to":"dst"}]));
+        repo.ok(&["new", "--on", "main"]);
+        let error = repo.fails(&["combine", &deletion, &rename]);
+        if !directory {
+            assert!(error.contains("competing transfer and deletion at src"));
+        }
+        repo.ok(&["land", &deletion]);
+        assert!(repo.ok(&["land", &rename]).contains("conflicts in dst"));
+    }
+}
+
+#[test]
+fn inserting_beside_a_move_keeps_the_line_in_the_source_in_either_order() {
+    for move_first in [false, true] {
+        let repo = Repo::new();
+        repo.write("a", "header\nmoved\n");
+        repo.ok(&["land"]);
+        let mover = repo.change();
+        repo.apply_operations(serde_json::json!([{"op":"move","from":"a","range":{"start":2,"count":1},"to":"b","before":1}]));
+        repo.ok(&["new", "--on", "main"]);
+        let appender = repo.change();
+        repo.write("a", "header\nmoved\nadded\n");
+        let order = if move_first {
+            [mover, appender]
+        } else {
+            [appender, mover]
+        };
+        for change in order {
+            repo.ok(&["land", &change]);
+        }
+        repo.ok(&["new", "--on", "main"]);
+        assert_eq!(repo.read("a"), "header\nadded\n");
+        assert_eq!(repo.read("b"), "moved\n");
+    }
+}
+
+#[test]
+fn a_move_waiting_for_checks_still_conflicts_with_a_later_deletion() {
     let repo = Repo::new();
-    repo.write("src", "original\n");
+    repo.write("src", "one\ntwo\nthree\nfour\n");
     repo.ok(&["land"]);
-    let deletion = repo.change();
-    fs::remove_file(repo.path("src")).expect("delete source");
+    let mover = repo.change();
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"src","range":{"start":2,"count":1},"to":"dst","before":1}
+    ]));
+    repo.require_tests();
+    for src in [
+        "one\nTWO\nthree\nfour\n",
+        "one\nTWO\nfour\n",
+        "one\nthree\nTWO\nfour\n",
+    ] {
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("src", src);
+        repo.ok(&["annotate", "@", "ci.test", "--pass"]);
+        repo.ok(&["land"]);
+        repo.ok(&["edit", &mover]);
+        assert!(repo.ok(&["land"]).contains("waits for ci.test"));
+        assert_eq!(repo.read("dst"), "TWO\n");
+    }
     repo.ok(&["new", "--on", "main"]);
-    let rename = repo.change();
-    repo.write("src", "edited\n");
-    repo.apply_operations(serde_json::json!([{"op":"rename","from":"src","to":"dst"}]));
-    repo.ok(&["new", "--on", "main"]);
-    assert!(
-        repo.fails(&["combine", &deletion, &rename])
-            .contains("competing transfer and deletion at src")
-    );
+    repo.write("src", "one\nthree\nfour\n");
+    repo.ok(&["annotate", "@", "ci.test", "--pass"]);
+    assert!(repo.ok(&["land"]).contains("on main #5"));
+    assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
 }
