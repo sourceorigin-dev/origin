@@ -842,6 +842,57 @@ The submitted JSON stays local in
 `.origin/operations`. Pass the digest to `origin apply` to replay the
 plan on a matching input, or share the JSON directly.
 
+### Combine work in a batch
+
+Start a fresh workspace on the common input tree. Run
+`origin combine <revision> <revision> ...` with the agents' revision
+ids or change ids. Origin checks the bases and unresolved conflicts,
+reads independent differences in parallel for large batches, groups
+them by path and builds the output directories once. Input order and
+repeated ids do not affect the result. The printed digest identifies
+the sorted set of revisions. The result records each changed file as a
+write. It also retains transfers with their original positions so later
+batches can detect competing destinations. Origin checks transfers
+against other changes in the batch even if a draft edited either path.
+The result retains a transfer only if both input paths match the common
+base. Otherwise only the writes remain.
+Replay verifies transfers first and uses writes for the remaining paths.
+
+This command requires full read access. Identical edits coalesce.
+Two moves with the same original positions must still agree on
+both resulting files. After a rebase, one move may remove a different
+copy of a line or insert it in a different place. Combining those
+moves stops before checkout. When the results agree, Origin still
+checks each move's original source against competing deletions.
+If a manual edit and a recorded move add the same line at the same
+spot, the batch stops before removing a second copy from the source.
+An identical line elsewhere in the destination does not replace it.
+If another revision removes the same text without the transfer, the
+batch stops for review, even if that revision also edits other lines
+in the source file. A move can also conflict if its author edited
+the deleted lines before moving them. If a draft both rewrites and
+relocates a block within its file before the recorded move, Origin can
+mistake the block for new text and miss a competing deletion.
+
+If the target still contains every source line in order, Origin can
+rule out a deletion in one pass, even after a large insertion.
+Origin skips comparing the draft with the base in detail when the
+deleted lines share no text with the moved lines and are too far away
+to align with them. For each detailed comparison, Origin sets aside
+lines that occur in only one file. When all remaining lines of the
+new file occur in order in the old file, Origin can check individual
+deletions by matching forward and backward. If a full
+comparison needs more than 2,048 insertions and deletions or exceeds its
+comparison budget, Origin asks for a decision. The same limits apply
+on pull and landing.
+
+Two versions of one regular file can merge by text or structure.
+Three distinct versions of a file, distinct transfers sharing an
+endpoint, incompatible edits or file/directory
+collisions stop the batch before checkout. Combine smaller groups or
+resolve the overlap separately. Review and land the resulting change
+through the normal queue. The original changes remain independent.
+
 ## The landing queue
 
 The service behind every API call, `OriginService`, lives as long as its
