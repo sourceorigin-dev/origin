@@ -2656,6 +2656,31 @@ fn inserting_beside_a_move_keeps_the_line_in_the_source_in_either_order() {
 }
 
 #[test]
+fn merging_another_file_cannot_restore_deleted_lines_via_a_move() {
+    let repo = Repo::new();
+    repo.write("parser", "header\nbody\nfooter\n");
+    repo.write("notes", "one\ntwo\nthree\n");
+    repo.ok(&["land"]);
+    let first = repo.change();
+    repo.write("parser", "header\nfooter\n");
+    repo.write("notes", "ONE\ntwo\nthree\n");
+    repo.ok(&["new", "--on", "main"]);
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"parser","range":{"start":2,"count":1},"to":"syntax","before":1},
+        {"op":"replace","path":"notes","range":{"start":3,"count":1},"text":"three!\n"},
+        {"op":"replace","path":"notes","range":{"start":3,"count":1},"text":"THREE\n"}
+    ]));
+    repo.ok(&["land", &first]);
+    assert!(repo.ok(&["land"]).contains("conflicts in syntax"));
+    repo.ok(&["pull"]);
+    assert_eq!(repo.read("notes"), "ONE\ntwo\nTHREE\n");
+    assert!(
+        repo.fails(&["land"])
+            .contains("unresolved conflicts in syntax")
+    );
+}
+
+#[test]
 fn a_move_waiting_for_checks_still_conflicts_with_a_later_deletion() {
     let repo = Repo::new();
     repo.write("src", "one\ntwo\nthree\nfour\n");
@@ -2683,4 +2708,145 @@ fn a_move_waiting_for_checks_still_conflicts_with_a_later_deletion() {
     repo.ok(&["annotate", "@", "ci.test", "--pass"]);
     assert!(repo.ok(&["land"]).contains("on main #5"));
     assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
+}
+
+#[test]
+fn a_move_follows_both_renames_and_still_disputes_a_deletion() {
+    let repo = Repo::new();
+    repo.write("src", "one\ntwo\nthree\n");
+    repo.write("dst", "two\nexisting\n");
+    repo.ok(&["land"]);
+    let mover = repo.change();
+    repo.write("dst", "existing\n");
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"src","range":{"start":2,"count":1},"to":"dst","before":1}
+    ]));
+    repo.ok(&["new", "--on", "main"]);
+    repo.apply_operations(serde_json::json!([
+        {"op":"rename","from":"src","to":"source"},
+        {"op":"rename","from":"dst","to":"destination"}
+    ]));
+    repo.ok(&["land"]);
+    repo.ok(&["edit", &mover]);
+    assert!(!repo.ok(&["pull"]).contains("Conflicts"));
+    assert_eq!(repo.read("source"), "one\nthree\n");
+    assert_eq!(repo.read("destination"), "two\nexisting\n");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("source", "one\nthree\n");
+    repo.ok(&["land"]);
+    assert!(
+        repo.ok(&["land", &mover])
+            .contains("conflicts in destination")
+    );
+}
+
+#[test]
+fn a_move_follows_a_rename_even_when_its_source_tree_is_unchanged() {
+    let repo = Repo::new();
+    repo.write("lib/src", "start\nend\n");
+    repo.ok(&["land"]);
+    let mover = repo.change();
+    repo.write("lib/src", "start\ncall();\nend\n");
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"lib/src","range":{"start":2,"count":1},"to":"dst","before":1}
+    ]));
+    repo.ok(&["new", "--on", "main"]);
+    repo.apply_operations(serde_json::json!([
+        {"op":"rename","from":"lib/src","to":"lib/renamed"}
+    ]));
+    repo.ok(&["land"]);
+    repo.ok(&["edit", &mover]);
+    assert!(!repo.ok(&["pull"]).contains("Conflicts:"));
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("lib/renamed", "start\ncall();\nend\n");
+    repo.ok(&["land"]);
+    repo.ok(&["edit", &mover]);
+    assert!(!repo.ok(&["pull"]).contains("Conflicts:"));
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("lib/renamed", "start\nend\n");
+    repo.ok(&["land"]);
+    assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
+}
+
+#[test]
+fn disputing_one_transfer_still_carries_edits_through_another() {
+    let repo = Repo::new();
+    repo.write("parser", "header\nbody\n");
+    repo.write("name", "initial\n");
+    repo.write("image", "base\0");
+    repo.ok(&["land"]);
+    let parent = repo.change();
+    repo.write("image", "ours\0");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("image", "theirs\0");
+    repo.ok(&["land"]);
+    repo.ok(&["edit", &parent]);
+    assert!(repo.ok(&["pull"]).contains("Conflicts: image"));
+    repo.ok(&["new", "child"]);
+    let child = repo.change();
+    repo.ok(&["resolve", "image"]);
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"parser","range":{"start":2,"count":1},"to":"syntax","before":1},
+        {"op":"rename","from":"name","to":"lib/name"}
+    ]));
+    repo.ok(&["edit", &parent]);
+    repo.ok(&["resolve", "image"]);
+    repo.write("parser", "header\n");
+    repo.write("name", "changed\n");
+    repo.ok(&["land"]);
+    repo.ok(&["edit", &child]);
+    repo.ok(&["pull"]);
+    assert_eq!(repo.read("lib/name"), "changed\n");
+    assert!(!repo.path("name").exists());
+    assert!(
+        repo.fails(&["land"])
+            .contains("unresolved conflicts in syntax")
+    );
+}
+
+#[test]
+fn recorded_transfers_carry_edits_through_pull_and_direct_landing() {
+    for (pull, beside) in [(true, ""), (false, ""), (true, "helper\nend\n")] {
+        let repo = Repo::new();
+        repo.write("parser", "header\nstart\noriginal\nend\nfooter\n");
+        repo.write("name", "initial\n");
+        repo.ok(&["land"]);
+        let first = repo.change();
+        repo.write(
+            "parser",
+            &format!("header\nstart\nfixed\nend\n{beside}footer\n"),
+        );
+        repo.write("name", "changed\n");
+        repo.ok(&["new", "--on", "main"]);
+        repo.apply_operations(serde_json::json!([
+            {"op":"move","from":"parser","range":{"start":2,"count":3},"to":"lib/syntax","before":1},
+            {"op":"rename","from":"name","to":"lib/name"}
+        ]));
+        repo.ok(&["describe", "move parser"]);
+        if !pull {
+            let mover = repo.change();
+            repo.ok(&["new", "--on", "main"]);
+            repo.write("other", "unrelated\n");
+            let other = repo.change();
+            repo.ok(&["new", "--on", "main"]);
+            repo.ok(&["combine", &mover, &other]);
+        }
+        repo.ok(&["land", &first]);
+        if pull {
+            repo.ok(&["pull"]);
+            if !beside.is_empty() {
+                assert!(repo.read("parser").contains(beside));
+                assert!(!repo.read("lib/syntax").contains(beside));
+                assert!(repo.fails(&["land"]).contains("unresolved"));
+                continue;
+            }
+        }
+        repo.ok(&["land"]);
+        assert_eq!(repo.read("parser"), "header\nfooter\n");
+        assert_eq!(repo.read("lib/syntax"), "start\nfixed\nend\n");
+        assert_eq!(repo.read("lib/name"), "changed\n");
+        if !pull {
+            assert_eq!(repo.read("other"), "unrelated\n");
+        }
+    }
 }
