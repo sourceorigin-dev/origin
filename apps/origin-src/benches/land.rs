@@ -528,6 +528,154 @@ impl Repo {
     }
 }
 
+#[divan::bench(args=[500, 1000, 2500], sample_count=10, sample_size=1)]
+fn draft_move_across_reorder(bencher: Bencher<'_, '_>, count: usize) {
+    let mut text = String::new();
+    for i in 0..count {
+        writeln!(text, "fn f{i}() {{\n    body({i});\n}}\n").expect("function");
+    }
+    let split = text.find(&format!("fn f{}()", count / 10)).expect("split");
+    let end = text.rfind("fn ").expect("last function");
+    let reordered = [&text[split..end], &text[..split], &text[end..]].concat();
+    let draft = format!("{text}fn extra() {{}}\n");
+    Repo::new("[]").bench_draft_move(
+        bencher,
+        [draft, text, reordered],
+        2 * count as u64 + 1,
+        100,
+        "",
+        None,
+    );
+}
+
+#[divan::bench(consts = [false, true], args=[1000, 10000, 50000], sample_count=10, sample_size=1)]
+fn draft_move_past_deletion<const SWAP: bool>(bencher: Bencher<'_, '_>, lines: usize) {
+    let repeated = "x\n".repeat(lines);
+    let target = format!("a\nb\n{repeated}");
+    let base = format!("removed\n{target}");
+    let first = if SWAP { "b\na" } else { "a\nb" };
+    let draft = format!(
+        "removed\n{first}\n{repeated}{}new\n",
+        "x\n".repeat(lines / 25)
+    );
+    let start = draft.lines().count() as u64;
+    Repo::new("[]").bench_draft_move(bencher, [draft, base, target], start, 1, "", None);
+}
+
+#[divan::bench(args=[20_000, 50_000, 200_000], sample_count=10, sample_size=1)]
+fn draft_move_after_rebase(bencher: Bencher<'_, '_>, lines: usize) {
+    let repeated = "x\n".repeat(lines);
+    let added = "x\n".repeat(lines / 100);
+    let initial = format!("start\n    call();\nend\nobsolete\n{repeated}");
+    let draft = format!("start\ncall();\nend\n{repeated}");
+    let base = format!("{initial}{added}");
+    let target = base.replace("obsolete\n", "");
+    Repo::new("[]").bench_draft_move(
+        bencher,
+        [draft, base, target],
+        2,
+        1,
+        "existing\n",
+        Some((&initial, &added)),
+    );
+}
+
+#[divan::bench(args=[2000, 3200], sample_count=10, sample_size=1)]
+fn draft_move_into_existing_file(bencher: Bencher<'_, '_>, lines: usize) {
+    let repeated = "x\n".repeat(lines);
+    let initial = format!("head\n{repeated}keep\nx\nremoved\n");
+    let draft = format!("HEAD\n{repeated}keep\nx\nremoved\n");
+    let added = "footer\n";
+    let base = format!("{initial}{added}");
+    let target = base.replace("removed\n", "");
+    Repo::new("[]").bench_draft_move(
+        bencher,
+        [draft, base, target],
+        2,
+        lines as u64,
+        &"x\n".repeat(3000),
+        Some((&initial, added)),
+    );
+}
+
+impl Repo {
+    fn bench_draft_move(
+        &self,
+        bencher: Bencher<'_, '_>,
+        [draft, base, target]: [String; 3],
+        start: u64,
+        count: u64,
+        destination: &str,
+        rebase: Option<(&str, &str)>,
+    ) {
+        use origin_shared::RepoPath;
+        use origin_shared::object::work::{Paths, Recipe, Transfer};
+        let moved = start..start + count;
+        let mut remaining = String::new();
+        let mut inserted = String::new();
+        for (n, line) in (1..).zip(draft.split_inclusive('\n')) {
+            if moved.contains(&n) {
+                inserted.push_str(line);
+            } else {
+                remaining.push_str(line);
+            }
+        }
+        inserted.push_str(destination);
+        let (initial, added) = rebase.unwrap_or_default();
+        remaining.push_str(added);
+        let files = [
+            draft,
+            base,
+            target,
+            remaining,
+            inserted,
+            destination.to_owned(),
+            initial.to_owned(),
+        ]
+        .map(|s| EncodedObject::blob(s.as_bytes()));
+        self.store.write_all(&files).expect("files");
+        let [input, base, target, remaining, inserted, old, initial] = files.map(|file| {
+            Some(TreeEntry {
+                kind: EntryKind::File,
+                id: file.id(),
+            })
+        });
+        let src = origin_src::tree::FileChange {
+            path: RepoPath::new("src").expect("path"),
+            old: base,
+            new: remaining,
+        };
+        let dst = origin_src::tree::FileChange {
+            path: RepoPath::new("dst").expect("path"),
+            old: old.filter(|_| !destination.is_empty()),
+            new: inserted,
+        };
+        let transfer = Transfer {
+            original: None,
+            paths: Paths {
+                from: Recipe::key(&src.path),
+                to: Recipe::key(&dst.path),
+            },
+            start,
+            count,
+            before: 1,
+        };
+        let run = || {
+            self.store
+                .removes_lines(
+                    input,
+                    base,
+                    target,
+                    &transfer,
+                    Some((&src, &dst, rebase.and(initial))),
+                )
+                .expect("check move")
+        };
+        assert!(!run());
+        bencher.bench_local(run);
+    }
+}
+
 #[divan::bench(args=[1,10,100,1000],sample_count=20)]
 fn compose_agents(bencher: Bencher<'_, '_>, count: usize) {
     let repo = Repo::new("[]");
