@@ -4,6 +4,8 @@
 #![expect(clippy::expect_used, reason = "Test helpers fail by panicking.")]
 
 mod common;
+#[path = "common/operations.rs"]
+mod operations;
 
 use std::fs;
 use std::io::Write;
@@ -2594,17 +2596,6 @@ fn independent_repositories_replay_the_same_decisions_and_tree() {
     assert_eq!(result, apply(&two, &choices));
 }
 
-impl Repo {
-    fn apply_operations(&self, operations: serde_json::Value) {
-        let mut plan: serde_json::Value =
-            serde_json::from_str(&self.ok(&["operations"])).expect("plan");
-        plan["operations"] = operations;
-        let file = self.config().join("plan.json");
-        fs::write(&file, plan.to_string()).expect("write plan");
-        self.ok(&["apply", file.to_str().expect("path")]);
-    }
-}
-
 #[test]
 fn renaming_an_edited_file_cannot_undo_a_concurrent_deletion() {
     for directory in [false, true] {
@@ -2712,32 +2703,44 @@ fn a_move_waiting_for_checks_still_conflicts_with_a_later_deletion() {
 
 #[test]
 fn a_move_follows_both_renames_and_still_disputes_a_deletion() {
-    let repo = Repo::new();
-    repo.write("src", "one\ntwo\nthree\n");
-    repo.write("dst", "two\nexisting\n");
-    repo.ok(&["land"]);
-    let mover = repo.change();
-    repo.write("dst", "existing\n");
-    repo.apply_operations(serde_json::json!([
-        {"op":"move","from":"src","range":{"start":2,"count":1},"to":"dst","before":1}
-    ]));
-    repo.ok(&["new", "--on", "main"]);
-    repo.apply_operations(serde_json::json!([
-        {"op":"rename","from":"src","to":"source"},
-        {"op":"rename","from":"dst","to":"destination"}
-    ]));
-    repo.ok(&["land"]);
-    repo.ok(&["edit", &mover]);
-    assert!(!repo.ok(&["pull"]).contains("Conflicts"));
-    assert_eq!(repo.read("source"), "one\nthree\n");
-    assert_eq!(repo.read("destination"), "two\nexisting\n");
-    repo.ok(&["new", "--on", "main"]);
-    repo.write("source", "one\nthree\n");
-    repo.ok(&["land"]);
-    assert!(
-        repo.ok(&["land", &mover])
-            .contains("conflicts in destination")
-    );
+    for obsolete in ["", "obsolete\n"] {
+        let repo = Repo::new();
+        repo.write("src", "one\ntwo\nnext\nthree\n");
+        repo.write("dst", &format!("start\n{obsolete}two\nnext\nexisting\n"));
+        repo.ok(&["land"]);
+        let mover = repo.change();
+        repo.write("dst", "start\nexisting\n");
+        repo.apply_operations(serde_json::json!([
+            {"op":"move","from":"src","range":{"start":2,"count":2},"to":"dst","before":2}
+        ]));
+        repo.ok(&["new", "--on", "main"]);
+        repo.apply_operations(serde_json::json!([
+            {"op":"rename","from":"src","to":"source"},
+            {"op":"rename","from":"dst","to":"destination"}
+        ]));
+        repo.ok(&["land"]);
+        repo.ok(&["edit", &mover]);
+        assert!(!repo.ok(&["pull"]).contains("Conflicts"));
+        assert_eq!(repo.read("source"), "one\nthree\n");
+        assert_eq!(repo.read("destination"), "start\ntwo\nnext\nexisting\n");
+        repo.ok(&["new", "--on", "main"]);
+        if obsolete.is_empty() {
+            let competing = repo.change();
+            repo.write("destination", "two\ntwo\nstart\nnext\nexisting\n");
+            repo.ok(&["new", "--on", "main"]);
+            assert!(
+                repo.fails(&["combine", &mover, &competing])
+                    .contains("competing move and insertion at destination")
+            );
+        }
+        repo.write("source", "one\nthree\n");
+        repo.write("destination", "start\ntwo\nnext\nexisting\n");
+        repo.ok(&["land"]);
+        assert!(
+            repo.ok(&["land", &mover])
+                .contains("conflicts in destination")
+        );
+    }
 }
 
 #[test]
@@ -2766,6 +2769,600 @@ fn a_move_follows_a_rename_even_when_its_source_tree_is_unchanged() {
     repo.write("lib/renamed", "start\nend\n");
     repo.ok(&["land"]);
     assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
+}
+
+#[test]
+fn a_rebased_move_keeps_the_original_location_of_the_moved_line() {
+    for (call, duplicate) in [("    call();\n", ""), ("call();\n", "call();\n")] {
+        let repo = Repo::new();
+        repo.write("src", &format!("init\nsetup\nstart\n{call}end\n"));
+        repo.ok(&["land"]);
+        let mover = repo.change();
+        repo.write("src", "init\nsetup\nstart\ncall();\nend\n");
+        repo.apply_operations(serde_json::json!([
+            {"op":"move","from":"src","range":{"start":4,"count":1},"to":"dst","before":1}
+        ]));
+        let copy = format!("init\nsetup\nstart\n{duplicate}end\n");
+        for prefix in ["init\nsetup\n", ""] {
+            repo.ok(&["new", "--on", "main"]);
+            repo.write("src", &format!("{prefix}start\n{call}end\n{copy}"));
+            repo.ok(&["land"]);
+            repo.ok(&["edit", &mover]);
+            assert!(!repo.ok(&["pull"]).contains("Conflicts:"));
+            assert_eq!(repo.read("src"), format!("{prefix}start\nend\n{copy}"));
+        }
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("src", &format!("start\nend\n{copy}"));
+        repo.ok(&["land"]);
+        assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
+    }
+}
+
+#[test]
+fn a_reordered_helper_or_an_extra_copy_cannot_hide_a_deletion_at_the_source() {
+    for (base, draft, before, merged) in [
+        (
+            "helper\nobsolete\ncall\nend\n",
+            "helper\nend\nextra\ncall\nend\n",
+            2,
+            "helper\ncall\nend\nextra\ncall\nend\n",
+        ),
+        (
+            "helper\ncall\nend\na\nb\nc\nd\n",
+            "a\nb\nc\nd\nhelper\nend\n",
+            6,
+            "a\nb\nc\nd\nhelper\ncall\nend\n",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.write("src", "start\ncall\nend\n");
+        repo.write("dst", base);
+        repo.ok(&["land"]);
+        let mover = repo.change();
+        repo.write("dst", draft);
+        repo.write("notes", "move call into helper\n");
+        repo.apply_operations(serde_json::json!([
+            {"op":"move","from":"src","range":{"start":2,"count":1},"to":"dst","before":before}
+        ]));
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("src", "start\nend\n");
+        repo.write("dst", merged);
+        repo.ok(&["land"]);
+        assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
+    }
+}
+
+#[test]
+fn carrying_an_edit_does_not_clear_a_competing_deletion() {
+    let repo = Repo::new();
+    for path in ["a", "b", "dst"] {
+        repo.write(path, "start\ncall(1)\nend\n");
+    }
+    repo.ok(&["land"]);
+    let mover = repo.change();
+    repo.write("dst", "");
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"a","range":{"start":1,"count":3},"to":"dst","before":1}
+    ]));
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("a", "start\ncall(2)\nend\n");
+    repo.write("b", "");
+    repo.ok(&["land"]);
+    assert!(repo.ok(&["land", &mover]).contains("conflicts in a"));
+}
+
+#[test]
+fn editing_or_reordering_a_landed_move_cannot_hide_a_second_move() {
+    let helper = "helper\n";
+    let public = "pub helper\n";
+    let other = "unrelated\n1\n2\n3\n4\n";
+    let decoy = "decoy\ncall\n";
+    let both = format!("{other}{decoy}");
+    let edited = ("call", "old", "");
+    let same = ("call", "call", "");
+    for ((ours, theirs, extra), pending_dst, suffix, final_prefix, dst) in [
+        (edited, helper, "", helper, "dst"),
+        (edited, helper, other, &format!("{other}{helper}"), "dst"),
+        (edited, helper, other, &format!("{helper}{other}"), "dst"),
+        (
+            edited,
+            helper,
+            other,
+            &format!("{helper}setup\n{other}"),
+            "dst",
+        ),
+        (same, helper, decoy, &format!("{decoy}{helper}"), "dst"),
+        (
+            same,
+            helper,
+            &both,
+            &format!("{decoy}{other}{helper}"),
+            "dst",
+        ),
+        (edited, public, other, &format!("{other}{public}"), "dst"),
+        (
+            same,
+            public,
+            &both,
+            &format!("pub {decoy}{other}{public}"),
+            "dst",
+        ),
+        (edited, helper, "", helper, "renamed"),
+        (("    call", "call", ""), helper, "", helper, "dst"),
+        (("    call", "call", decoy), helper, "", helper, "dst"),
+    ] {
+        let repo = Repo::new();
+        repo.write("a", &format!("a\n{ours}\n"));
+        repo.write("b", &format!("b\n{theirs}\n"));
+        repo.write("dst", &format!("{pending_dst}call\n"));
+        repo.ok(&["land"]);
+        let pending = repo.change();
+        let movement = |from: &str, to: &str| {
+            serde_json::json!({
+                "op":"move","from":from,"range":{"start":2,"count":1},"to":to,"before":2
+            })
+        };
+        repo.write("dst", &format!("{pending_dst}{extra}"));
+        repo.apply_operations(vec![movement("a", "dst")].into());
+        repo.ok(&["new", "--on", "main"]);
+        if dst != "dst" {
+            repo.apply_operations(serde_json::json!([{"op":"rename","from":"dst","to":dst}]));
+            repo.ok(&["land"]);
+        }
+        repo.write(dst, &format!("{helper}{suffix}"));
+        repo.apply_operations(vec![movement("b", dst)].into());
+        repo.ok(&["land"]);
+        repo.write(dst, &format!("{final_prefix}call\n"));
+        repo.ok(&["land"]);
+        assert!(repo.ok(&["land", &pending]).contains("conflicts in a"));
+    }
+}
+
+#[test]
+fn a_move_from_another_target_still_counts_after_a_temporary_name_is_reused() {
+    let repo = Repo::new();
+    repo.write("a", "a\ncall\n");
+    repo.write("b", "b\nold\n");
+    repo.write("x", "x\nflush\n");
+    repo.write("dst", "helper\ncall\n");
+    repo.write("aux", "aux\n");
+    repo.ok(&["land"]);
+    let pending = repo.change();
+    repo.write("dst", "helper\n");
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"a","range":{"start":2,"count":1},"to":"dst","before":2},
+        {"op":"move","from":"x","range":{"start":2,"count":1},"to":"aux","before":2}
+    ]));
+    let rename = |from: &str, to: &str| {
+        repo.apply_operations(serde_json::json!([{"op":"rename","from":from,"to":to}]));
+        repo.ok(&["land"]);
+    };
+    repo.ok(&["new", "--on", "main"]);
+    rename("dst", "tmp");
+    repo.ok(&["target", "new", "feature", "--from", "main"]);
+    repo.ok(&["new", "--on", "feature"]);
+    repo.write("tmp", "helper\n");
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"b","range":{"start":2,"count":1},"to":"tmp","before":2}
+    ]));
+    repo.ok(&["land", "--onto", "feature"]);
+    repo.ok(&["new", "--on", "main"]);
+    rename("tmp", "dst");
+    repo.ok(&["land", "--from", "feature", "--onto", "main"]);
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("dst", "helper\ncall\nextra\n");
+    repo.ok(&["land"]);
+    rename("aux", "tmp");
+    assert!(repo.ok(&["land", &pending]).contains("conflicts in a"));
+}
+
+#[test]
+fn independent_moves_can_share_a_return_line_after_one_is_edited() {
+    let cleanup_moved =
+        "end\nhelper_b\nupdated()\nErr(())\nend\nhelper_c\ncleanup()\nOk(())\nend\n";
+    let cleanup_kept = "cleanup()\nend\nhelper_b\nupdated()\nOk(())\nend\nhelper_c\nOk(())\nend\n";
+    for (placeholder, before, rest) in [("", 6, cleanup_moved), ("todo\nOk(())\n", 8, cleanup_kept)]
+    {
+        let repo = Repo::new();
+        repo.write("a", "a\nfirst()\nOk(())\nend\n");
+        repo.write("b", "b\nsecond()\nOk(())\nend\n");
+        let dst = "cleanup()\nend\nhelper_b\nend\nhelper_c\nOk(())\nend\n";
+        repo.write("dst", &format!("header\nhelper_a\n{placeholder}{dst}"));
+        repo.ok(&["land"]);
+        let pending = repo.change();
+        let move_body = |from: &str, before: usize| {
+            repo.apply_operations(serde_json::json!([
+                {"op":"move","from":from,"range":{"start":2,"count":2},"to":"dst","before":before}
+            ]));
+        };
+        repo.write("dst", &format!("helper_a\n{dst}extra\n"));
+        move_body("a", 2);
+        repo.ok(&["new", "--on", "main"]);
+        move_body("b", before);
+        repo.ok(&["land"]);
+        repo.write("dst", &format!("header\nhelper_a\n{placeholder}{rest}"));
+        repo.ok(&["land"]);
+        assert!(repo.ok(&["land", &pending]).contains("on main #4"));
+        repo.ok(&["new", "--on", "main"]);
+        assert_eq!(
+            repo.read("dst"),
+            format!("helper_a\nfirst()\nOk(())\n{rest}extra\n")
+        );
+    }
+}
+
+#[test]
+fn matching_line_numbers_can_refer_to_different_calls() {
+    let repo = Repo::new();
+    repo.write("src", "first\ncall\nend\nsecond\ncall\nfinish\n");
+    repo.write("dst", "helper\nend\n");
+    repo.ok(&["land"]);
+    let peer = Repo::clone(repo.user(), repo.root().to_str().expect("UTF-8 path"), &[]);
+    let move_fifth = |repo: &Repo| {
+        repo.apply_operations(serde_json::json!([
+            {"op":"move","from":"src","range":{"start":5,"count":1},"to":"dst","before":2}
+        ]));
+    };
+    let second = repo.change();
+    repo.write("notes", "moving the second call\n");
+    move_fifth(&repo);
+    peer.write("notes", "moving the second call\n");
+    move_fifth(&peer);
+    repo.ok(&["target", "new", "feature", "--from", "main"]);
+    repo.ok(&["new", "--on", "feature"]);
+    repo.write(
+        "src",
+        "new\nsetup\ndone\nfirst\ncall\nend\nsecond\nfinish\n",
+    );
+    move_fifth(&repo);
+    repo.ok(&["land", "--onto", "feature"]);
+    repo.write("version", "2\n");
+    repo.ok(&["land", "--onto", "feature"]);
+    repo.ok(&["land", "--from", "feature", "--onto", "main"]);
+    assert!(peer.ok(&["pull"]).contains("Conflicts:"));
+    assert!(repo.ok(&["land", &second]).contains("conflicts in dst"));
+}
+
+#[test]
+fn two_moves_to_the_same_spot_must_agree_on_the_source() {
+    let repo = Repo::new();
+    repo.write("a", "header\nstart\ncall\nend\n");
+    repo.write("b", "header\nstart\n    call\nend\n");
+    repo.write("dst", "obsolete\ncall\n\nend\nextra\nprepare\n");
+    repo.ok(&["land"]);
+    let move_call = |from: &str, before: u64, count: u64| {
+        let change = repo.change();
+        repo.apply_operations(serde_json::json!([
+            {"op":"move","from":from,"range":{"start":3,"count":count},"to":"dst","before":before}
+        ]));
+        repo.ok(&["new", "--on", "main"]);
+        change
+    };
+    repo.write("dst", "extra\nprepare\n");
+    let first = move_call("a", 1, 1);
+    repo.write("dst", "obsolete\nend\nextra\nprepare\n");
+    repo.write("a", "header\nstart\ncall\n\nend\n");
+    let replaced = move_call("a", 2, 2);
+    let manual = repo.change();
+    repo.write("b", "header\nstart\nend\n");
+    repo.write("dst", "obsolete\ncall\n\nend\nextra\nchanged\n");
+    repo.ok(&["new", "--on", "main"]);
+    assert!(
+        repo.fails(&["combine", &replaced, &manual])
+            .contains("competing move and insertion at dst")
+    );
+    repo.write("dst", "extra\nprepare\ncall\n");
+    repo.write("b", "header\nstart\ncall\nend\n");
+    let other = move_call("b", 1, 1);
+    repo.write("dst", "extra\nprepare\n");
+    repo.write("a", "updated\nstart\ncall\nend\n");
+    let same = move_call("a", 1, 1);
+    repo.write("dst", &format!("prefix\n{}", repo.read("dst")));
+    repo.ok(&["land"]);
+    for change in [&first, &other, &same] {
+        repo.ok(&["edit", change]);
+        assert!(!repo.ok(&["pull"]).contains("Conflicts:"));
+        repo.ok(&["new", "--on", "main"]);
+    }
+    repo.ok(&["land", &first]);
+    assert!(repo.ok(&["land", &other]).contains("conflicts in b"));
+    assert!(repo.ok(&["land", &same]).contains("on main #4"));
+    repo.ok(&["new", "--on", "main"]);
+    assert_eq!(repo.read("a"), "updated\nstart\nend\n");
+    assert_eq!(repo.read("b"), "header\nstart\n    call\nend\n");
+    assert_eq!(repo.read("dst"), "prefix\ncall\nextra\nprepare\n");
+}
+
+#[test]
+fn a_rebased_move_checks_the_copy_it_now_removes() {
+    for (header, footer, competing_move) in [
+        ("h", "", None),
+        ("H", "f\n", None),
+        ("h", "", Some("")),
+        ("h", "", Some("extra\n")),
+    ] {
+        let repo = Repo::new();
+        repo.write("src", "h\na\ncall\nb\nd\ncall\nc\n");
+        repo.write("dst", "helper\n");
+        repo.ok(&["land"]);
+        let mover = repo.change();
+        repo.write("src", &format!("{header}\na\ncall\nb\nd\ncall\nc\n"));
+        let move_call = || {
+            repo.apply_operations(serde_json::json!([
+                {"op":"move","from":"src","range":{"start":3,"count":1},"to":"dst","before":1}
+            ]));
+        };
+        move_call();
+        for body in [
+            "a\nb\ncall\nb\nd\nc\n",
+            "a\nb\ncall\nc\n",
+            "a\ncall\nb\nd\ncall\nc\n",
+        ] {
+            repo.ok(&["new", "--on", "main"]);
+            repo.write("src", &format!("h\n{body}{footer}"));
+            repo.ok(&["land"]);
+            repo.ok(&["edit", &mover]);
+            assert!(!repo.ok(&["pull"]).contains("Conflicts:"));
+        }
+        assert_eq!(
+            repo.read("src"),
+            format!("{header}\na\ncall\nb\nd\nc\n{footer}")
+        );
+        repo.ok(&["new", "--on", "main"]);
+        if let Some(extra) = competing_move {
+            let other = repo.change();
+            repo.write("dst", &format!("helper\n{extra}"));
+            move_call();
+            repo.ok(&["new", "--on", "main"]);
+            assert!(
+                repo.fails(&["combine", &mover, &other])
+                    .contains("competing transfers")
+            );
+            repo.ok(&["land", &mover]);
+            assert!(repo.ok(&["land", &other]).contains("conflicts in src"));
+            continue;
+        }
+        repo.write("src", "h\na\ncall\nb\nd\nc\nf\n");
+        repo.ok(&["land"]);
+        assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
+    }
+}
+
+#[test]
+fn a_rebased_move_allows_both_sides_to_delete_an_unrelated_block() {
+    let repo = Repo::new();
+    repo.write("src", "a\nmove\n}\nc\n}\nobsolete\n}\ne\n}\nextra\n}\n");
+    repo.ok(&["land"]);
+    let mover = repo.change();
+    repo.write("src", "a\nmove\n}\nc\n}\ne\n}\nextra\n}\n");
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"src","range":{"start":2,"count":2},"to":"dst","before":1}
+    ]));
+    for src in [
+        "A\nmove\n}\nc\n}\nobsolete\n}\ne\n}\nextra\n}\n",
+        "}\nA\nmove\n}\nc\n}\ne\n}\n",
+        "A\nmove\n}\nc\n}\ne\n}\n",
+    ] {
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("src", src);
+        repo.ok(&["land"]);
+        repo.ok(&["edit", &mover]);
+        assert!(!repo.ok(&["pull"]).contains("Conflicts:"));
+    }
+    assert!(repo.ok(&["land"]).contains("on main #5"));
+    assert_eq!(repo.read("src"), "A\nc\n}\ne\n}\n");
+    assert_eq!(repo.read("dst"), "move\n}\n");
+}
+
+#[test]
+fn a_move_cannot_reuse_a_shifted_gap_between_identical_lines() {
+    let repo = Repo::new();
+    repo.write("src", "a\nb\nc\n");
+    repo.write("dst", "b\ny\n");
+    repo.ok(&["land"]);
+    let mover = repo.change();
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"src","range":{"start":2,"count":1},"to":"dst","before":2}
+    ]));
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("dst", "z\nb\ny\n");
+    repo.ok(&["land"]);
+    repo.ok(&["edit", &mover]);
+    repo.ok(&["pull"]);
+    assert_eq!(repo.read("dst"), "z\nb\nb\ny\n");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("src", "a\nB\nc\n");
+    repo.ok(&["land"]);
+    assert!(repo.ok(&["land", &mover]).contains("conflicts in"));
+}
+
+#[test]
+fn moving_a_block_cannot_switch_which_copy_the_draft_deleted() {
+    for (base, draft, start, count, rebase, target) in [
+        (
+            "call\ny\nz\nq\nf\n{\ncall\n}\nc\nd\ncall\nend\n",
+            "f\n{\n}\nc\nd\ncall\ny\nz\nq\n{\n}\nend\n",
+            3,
+            8,
+            None,
+            "call\ny\nz\nq\nf\n{\n}\nc\nd\ncall\nend\n",
+        ),
+        (
+            "p\ncall\ny\nz\nq\nstart\ncall\nend\nc\nd\ncall\np\nq\n",
+            "start\nc\nd\ncall\ny\nz\nend\np\nq\n",
+            2,
+            5,
+            Some("p\ncall\ny\nz\nq\nstart\ncall\nend\nc\nd\ncall\n"),
+            "p\ncall\ny\nz\nq\nstart\nend\nc\nd\ncall\n",
+        ),
+        (
+            "call\np\nq\nr\n---\nstart\ncall\nend\np\nq\nr\ntail\n",
+            "start\ncall\nend\np\nq\nr\ntail\n",
+            2,
+            1,
+            Some("call\np\nq\nr\n---\nstart\ncall\nend\ntail\n"),
+            "call\np\nq\nr\n---\nstart\nend\ntail\n",
+        ),
+        (
+            "call\ny\nz\np\n---\nstart\ncall\nend\n",
+            "start\ncall\ny\nz\nend\np\n",
+            2,
+            3,
+            None,
+            "call\ny\nz\np\n---\nstart\nend\n",
+        ),
+        (
+            "call\ny\np\nstart\ncall\nend\nc\nd\ncall\n",
+            "start\nc\nd\ncall\ny\np\nend\n",
+            2,
+            5,
+            None,
+            "call\ny\np\nstart\nend\nc\nd\ncall\n",
+        ),
+        (
+            "a\nx\nx\nx\n}\nb\nx\n}\nz\nx\nx\nx\n",
+            "a\nx\n}\nhelper\nx\n}\nb\nx\n}\nz\ny\nw\nx\n",
+            7,
+            3,
+            None,
+            "a\nx\n}\nb\nx\n}\nz\nx\nx\n",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.write("src", base);
+        repo.ok(&["land"]);
+        let mover = repo.change();
+        repo.write("src", draft);
+        repo.apply_operations(serde_json::json!([
+            {"op":"move","from":"src","range":{"start":start,"count":count},"to":"dst","before":1}
+        ]));
+        for src in rebase.into_iter().chain([target]) {
+            repo.ok(&["new", "--on", "main"]);
+            repo.write("src", src);
+            repo.ok(&["land"]);
+            repo.ok(&["edit", &mover]);
+            if src != target {
+                assert!(!repo.ok(&["pull"]).contains("Conflicts:"));
+            }
+        }
+        assert!(repo.ok(&["land"]).contains("conflicts in dst"));
+    }
+}
+
+#[test]
+fn moving_lines_from_a_draft_still_disputes_a_deletion() {
+    for (base, draft, start, target) in [
+        ("a\nb\nc\nd\n", "a\nB\nc\nD\n", 2, "a\nc\nd\n"),
+        ("a\nb\nc\nd\n", "a\nb\nb\nd\n", 3, "a\nc\nd\n"),
+        ("a\nb\nc\nd\n", "a\nb\nb\nc\nd\n", 2, "a\nc\nd\n"),
+        ("a\nb\na\na\n", "a\nb\nb\na\nb\n", 1, "a\nb\n"),
+        ("a\nb\n", "a\nb\nb\n", 2, "replacement\0"),
+        ("a\r\nb", "a\r\nb\r\n", 2, "a\r\n"),
+    ] {
+        let repo = Repo::new();
+        repo.write("src", base);
+        repo.ok(&["land"]);
+        let deletion = repo.change();
+        repo.write("src", target);
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("src", draft);
+        repo.apply_operations(serde_json::json!([
+            {"op":"move","from":"src","range":{"start":start,"count":1},"to":"dst","before":1}
+        ]));
+        repo.ok(&["land", &deletion]);
+        assert!(repo.ok(&["land"]).contains("conflicts in dst"));
+        assert!(repo.ok(&["pull"]).contains("Conflicts: dst"));
+    }
+}
+
+#[test]
+fn a_combined_move_cannot_restore_an_ambiguous_deletion() {
+    for (original, draft, edited, remaining, start, count) in [
+        (
+            "one\ntwo\nthree\n",
+            None,
+            "ONE\ntwo\nthree\n",
+            "ONE\nthree\n",
+            2,
+            1,
+        ),
+        (
+            "x\ny\nx\nq\nz\n",
+            None,
+            "x\ny\nx\nq\nZ\n",
+            "x\nq\nz\n",
+            1,
+            2,
+        ),
+        (
+            "a\nx\nb\nx\nc\n",
+            None,
+            "a\nx\nb\nX\nc\n",
+            "a\nb\nx\nc\n",
+            2,
+            1,
+        ),
+        (
+            "one\ntwo\nthree\ntwo\nfour\n",
+            None,
+            "two\ntwo\nthree\nTWO\nfour\n",
+            "one\nthree\ntwo\nfour\n",
+            2,
+            1,
+        ),
+        (
+            "a\n\nmoved\n\nb\nc\nd\n",
+            None,
+            "a\n\nmoved\n\nb\nc\nD\n",
+            "a\n\nb\n\nc\nd\n",
+            2,
+            2,
+        ),
+        (
+            "a\nb\nc\nd\n",
+            Some("a\nc\nb\nd\n"),
+            "A\nc\nb\nd\n",
+            "a\nc\nd\n",
+            3,
+            1,
+        ),
+        (
+            "a\n\nb\nc\n",
+            Some("a\n\n\nb\nc\n"),
+            "A\n\n\nb\nc\n",
+            "a\n\nc\n",
+            3,
+            2,
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.write("src", original);
+        repo.ok(&["land"]);
+        let parent = repo.change();
+        if let Some(text) = draft {
+            repo.write("src", text);
+        }
+        repo.write("notes", "independent draft\n");
+        repo.write("dst", "draft destination\n");
+        repo.ok(&["record"]);
+        repo.ok(&["new", "mover"]);
+        let mover = repo.change();
+        repo.apply_operations(serde_json::json!([
+            {"op":"move","from":"src","range":{"start":start,"count":count},"to":"dst","before":1}
+        ]));
+        repo.ok(&["edit", &parent]);
+        repo.ok(&["new", "editor"]);
+        let editor = repo.change();
+        repo.write("src", edited);
+        repo.ok(&["new", "--on", "main"]);
+        let deletion = repo.change();
+        repo.write("src", remaining);
+        repo.ok(&["edit", &parent]);
+        repo.ok(&["combine", &mover, &editor]);
+        repo.ok(&["land", &deletion]);
+        assert!(repo.ok(&["land"]).contains("conflicts in dst"));
+        assert!(repo.ok(&["pull"]).contains("Conflicts: dst"));
+    }
 }
 
 #[test]
