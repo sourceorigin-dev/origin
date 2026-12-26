@@ -9,7 +9,7 @@ use crate::{Digest, RepoPath, TreeId};
 pub enum Work {
     /// No recorded operations.
     Snapshot,
-    /// Edits from the input tree to this revision's snapshot.
+    /// Recorded edits relative to the plan's original input tree.
     Plan(Box<Recipe>),
 }
 
@@ -51,6 +51,14 @@ fields!(Recipe {
 });
 
 impl Recipe {
+    /// Returns whether the plan moves lines or renames a file.
+    #[must_use]
+    pub fn has_transfers(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|s| matches!(s, Step::Move(_) | Step::Rename(_)))
+    }
+
     /// Returns the key for a repository-relative path.
     #[must_use]
     pub fn key(path: &RepoPath) -> Digest {
