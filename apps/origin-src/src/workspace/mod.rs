@@ -25,10 +25,12 @@ mod access;
 mod annotate;
 mod land;
 mod ops;
+mod plan;
 mod registry;
 mod remote;
 
 pub use annotate::{Annotated, Payload};
+pub use plan::Decision;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -471,12 +473,23 @@ impl Workspace {
     /// files as a draft unless the working copy is behind its change.
     /// Propagates snapshot and save errors.
     fn record(&mut self) -> Result<WorkingCopy, WorkspaceError> {
+        let copy = self.snapshot_for_edit()?;
+        self.record_snapshot(copy)
+    }
+
+    fn snapshot_for_edit(&mut self) -> Result<WorkingCopy, WorkspaceError> {
         if self.refreshes_access()? {
             self.refresh_access()?;
         } else if let Some(paths) = self.pending_access.take() {
             self.apply_paths(&paths, false)?;
         }
-        let mut working_copy = self.snapshot()?;
+        self.snapshot()
+    }
+
+    fn record_snapshot(
+        &mut self,
+        mut working_copy: WorkingCopy,
+    ) -> Result<WorkingCopy, WorkspaceError> {
         if working_copy.files != working_copy.revision.snapshot && working_copy.behind.is_none() {
             let revision = Revision {
                 timestamp: self.store.now(),

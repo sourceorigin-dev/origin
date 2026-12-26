@@ -1798,6 +1798,13 @@ impl<'a> Sync<'a> {
     ) -> Result<Statements, SyncError> {
         let mut waiting = self.about(index, changes, shared)?;
         waiting.retain(|(_, statement)| statement.issuer == self.user);
+        let optional_plan =
+            |s: &Statement| s.kind == Kind::PLAN && s.verdict.is_none() && s.supersedes.is_none();
+        if waiting.iter().any(|(_, s)| optional_plan(s))
+            && !self.remote.whoami()?.may_annotate(&Kind::PLAN)
+        {
+            waiting.retain(|(_, s)| !optional_plan(s));
+        }
         let mut ordered = Vec::new();
         let mut asked: HashSet<ChangeId> = changes.iter().copied().collect();
         loop {

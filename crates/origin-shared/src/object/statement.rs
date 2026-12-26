@@ -252,6 +252,9 @@ impl Kind {
     /// The change has more than one head.
     pub const DIVERGENT: Self = Self(Cow::Borrowed("core.divergent"));
 
+    /// The digest of the plan that produced the revision.
+    pub const PLAN: Self = Self(Cow::Borrowed("origin.plan"));
+
     /// Whether the kind is reserved for origin itself: it starts with
     /// `core.`.
     #[must_use]
