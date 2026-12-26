@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use origin_os::Platform;
 use origin_shared::access::{Level, PathAccess};
-use origin_shared::landing::ConflictHunk;
+use origin_shared::landing::{ConflictHunk, Projection};
 use origin_shared::{
     Base, Digest, EncodedObject, EntryKind, EntryName, InputSource, Inputs, ObjectId, Record,
     RecordId, RepoPath, Tree, TreeEntry, TreeId,
@@ -225,6 +225,7 @@ enum OnConflict<'l> {
     KeepOurs,
     /// Mark each unresolved text overlap with these labels.
     Mark([&'l str; 2], [&'l Conflicts; 3]),
+    Project(Projection),
     /// `Store::UNKNOWN`, an entry neither side can have.
     Unknown,
 }
@@ -264,6 +265,33 @@ impl<P: Platform> Store<P> {
         conflicts: [&Conflicts; 3],
     ) -> Result<Merge, StoreError> {
         self.merge_with(base, ours, theirs, OnConflict::Mark(labels, conflicts))
+    }
+
+    /// Merges `ours` and `theirs` against `base` without markers. Keeps our
+    /// text at each unresolved text overlap and records its range,
+    /// source revision and target acceptance.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a required tree or file cannot be read.
+    pub fn project(
+        &self,
+        base: TreeId,
+        ours: TreeId,
+        theirs: TreeId,
+        source: origin_shared::RevisionId,
+        target: origin_shared::AcceptanceId,
+    ) -> Result<Merge, StoreError> {
+        self.merge_with(
+            Some(base),
+            ours,
+            theirs,
+            OnConflict::Project(Projection {
+                source,
+                target,
+                span: None,
+            }),
+        )
     }
 
     /// The entry a merge of merge bases leaves where they conflict. Its id
@@ -489,6 +517,7 @@ impl<P: Platform> Store<P> {
                 Render::Markers(labels),
                 conflicts.map(|side| side.at(&path)),
             ),
+            OnConflict::Project(p) => (Render::Project(p), [&[][..]; 3]),
             _ => (Render::None, [&[][..]; 3]),
         };
         let mut written = match mode {
@@ -527,7 +556,9 @@ impl<P: Platform> Store<P> {
                         return Ok(written);
                     }
                 }
-            } else if matches!(mode, OnConflict::KeepOurs | OnConflict::Mark(..)) {
+            } else if matches!(mode, OnConflict::KeepOurs | OnConflict::Mark(..))
+                || matches!(render, Render::Project(_)) && ours.is_some()
+            {
                 let id = origin.id(0);
                 let mut marked = Vec::new();
                 if let Render::Markers(labels) = render {
@@ -542,7 +573,21 @@ impl<P: Platform> Store<P> {
                     ours: span(&left),
                     theirs: span(&right),
                     marked: (!marked.is_empty()).then(|| span(&marked)),
+                    projection: match render {
+                        Render::Project(p) => Some(Projection {
+                            span: Some(span(&left)),
+                            ..p
+                        }),
+                        _ => None,
+                    },
                 });
+            }
+            if matches!(render, Render::Project(_))
+                && [&original, &left, &right]
+                    .iter()
+                    .any(|bytes| str::from_utf8(bytes).is_err())
+            {
+                hunks.clear();
             }
         }
         merge.conflicts.push_unsorted(Conflicted {

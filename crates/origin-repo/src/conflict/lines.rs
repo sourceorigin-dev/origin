@@ -217,6 +217,7 @@ impl<'a> Lines<'a> {
 pub(crate) enum Render<'a> {
     None,
     Markers([&'a str; 2]),
+    Project(origin_shared::landing::Projection),
 }
 
 /// The merged bytes, when available, and any unresolved overlaps.
@@ -281,9 +282,22 @@ impl TextMerge {
             let mut conflict = |content: &mut Vec<u8>, parts: [Range<usize>; 3]| {
                 let [base, ours, theirs] = [0, 1, 2].map(|i| texts[i].range(&parts[i]));
                 let id = origin.id(hunks.len());
+                let mut projection = None;
                 let start = || line + Conflicts::lines(&content[offset..]).count();
                 let marked = match render {
                     Render::None => None,
+                    Render::Project(mut pending) => {
+                        let start = start();
+                        pending.span = Some(LineRange {
+                            start,
+                            count: ours.count,
+                        });
+                        projection = Some(pending);
+                        Self::append(content, &sides[0][parts[1].clone()]);
+                        line = start + ours.count;
+                        offset = content.len();
+                        None
+                    }
                     Render::Markers(labels) => {
                         let start = start();
                         let count = ours.count + theirs.count + 3;
@@ -301,6 +315,7 @@ impl TextMerge {
                 };
                 hunks.push(ConflictHunk {
                     id,
+                    projection,
                     base,
                     ours,
                     theirs,

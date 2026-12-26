@@ -287,6 +287,7 @@ fn crossing_blocks_merge_as_one_without_absorbing_the_next_block() {
     };
     let blocks = [0..3, 1..5, 3..6, 6..8].map(|span| ConflictHunk {
         id: origin.id(span.start),
+        projection: None,
         base: (0..1).into(),
         ours: (0..1).into(),
         theirs: (0..1).into(),
@@ -325,6 +326,7 @@ fn identical_conflicts_keep_their_ids_through_reordering_and_partial_edits() {
         let source = (i..i + 1).into();
         entry.hunks.push(ConflictHunk {
             id,
+            projection: None,
             base: source,
             ours: source,
             theirs: source,

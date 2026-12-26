@@ -1403,8 +1403,14 @@ impl Workspace {
             Conflicts::GUIDANCE
         );
         for (path, hunks) in conflicts.hunks() {
+            if hunks
+                .iter()
+                .any(|h| h.projection.is_some_and(|p| p.span.is_none()))
+            {
+                println!("    {path}  provisional ranges unavailable, inspect the entire file");
+            }
             for hunk in hunks {
-                if let Some(block) = hunk.marked {
+                if let Some(block) = hunk.marked.or_else(|| hunk.projection?.span) {
                     println!(
                         "    {path}:{}  ours {}, theirs {}, base {}",
                         block.start, hunk.ours, hunk.theirs, hunk.base
@@ -1709,6 +1715,9 @@ pub enum WorkspaceError {
     /// The remote did not identify this caller.
     #[error("login needs an authenticated remote token")]
     Anonymous,
+    /// A structured pull requires a current, conflict-free revision.
+    #[error("structured pull requires a current, conflict-free change based directly on a target")]
+    StructuredPull,
     /// `init` found an existing repository.
     #[error("{} already has a repository", .0.display())]
     AlreadyInitialized(PathBuf),

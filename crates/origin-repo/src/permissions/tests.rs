@@ -655,6 +655,7 @@ fn successors_resolve_no_conflict_their_writer_cannot_write() {
         ours: line,
         theirs: line,
         marked: Some(line),
+        projection: None,
     });
     let conflicts = Conflicts::new(vec![entry]);
     let listing = |subject, issuer: &str, supersedes| {
