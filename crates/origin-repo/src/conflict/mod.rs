@@ -31,7 +31,7 @@ use crate::annotations::Claim;
 use crate::store::{Store, StoreError};
 use crate::tree::{Merge, Snapshots};
 
-pub(crate) use identity::Origin;
+pub(crate) use identity::{Locations, Origin};
 pub(crate) use lines::{Render, TextMerge};
 
 /// A path a merge left conflicted, and the entry it wrote there.
@@ -490,9 +490,16 @@ impl Conflicts {
                     conflicted.written,
                     entry.and_then(origin_shared::TreeEntry::file),
                 )
-                && let (Some(before), Some(after)) = (store.try_blob(old)?, store.try_blob(new.id)?)
             {
-                conflicted.relocate(&before, &after, matching);
+                if let Some(locations) = merge.and_then(|(m, _)| m.locations.get(&new.id)) {
+                    locations.carry(&mut conflicted.hunks);
+                } else if let (Some(before), Some(after)) =
+                    (store.try_blob(old)?, store.try_blob(new.id)?)
+                {
+                    conflicted.relocate(&before, &after, matching);
+                } else {
+                    continue;
+                }
                 if !conflicted.hunks.is_empty() {
                     conflicted.written = Some(new.id);
                     remaining.push(conflicted);
