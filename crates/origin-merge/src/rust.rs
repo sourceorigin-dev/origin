@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use unicode_normalization::UnicodeNormalization;
@@ -40,6 +40,33 @@ impl Rust {
             .then_some(fields)
     }
 
+    fn changed_group(base: &str, merged: &str) -> Option<[TokenStream; 2]> {
+        let mut header = Vec::new();
+        let old = base.parse::<TokenStream>().ok()?;
+        let new = merged.parse::<TokenStream>().ok()?;
+        if old.clone().into_iter().count() != new.clone().into_iter().count() {
+            return None;
+        }
+        for (a, b) in old.into_iter().zip(new) {
+            match (&a, &b) {
+                (TokenTree::Group(left), TokenTree::Group(right))
+                    if left.delimiter() == Delimiter::Brace
+                        && right.delimiter() == Delimiter::Brace =>
+                {
+                    if left.stream().into_iter().count() != right.stream().into_iter().count() {
+                        return Some(
+                            [a, b].map(|body| header.iter().cloned().chain([body]).collect()),
+                        );
+                    }
+                    header.clear();
+                }
+                (TokenTree::Punct(p), _) if p.as_char() == ';' => header.clear(),
+                _ => header.push(a),
+            }
+        }
+        None
+    }
+
     fn key(ident: &syn::Ident) -> String {
         ident.unraw().to_string().nfc().collect()
     }
@@ -63,7 +90,7 @@ impl Driver for Rust {
         {
             return None;
         }
-        let [before, after] = [base.parse().ok()?, merged.parse().ok()?];
+        let [before, after] = Self::changed_group(base, merged)?;
         let [before, after] = [Self::fields(before)?, Self::fields(after)?];
         let mut added = BTreeSet::new();
         for line in additions.into_iter().flat_map(str::lines) {

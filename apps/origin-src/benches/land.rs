@@ -499,6 +499,11 @@ fn rust_fields(bencher: Bencher<'_, '_>, count: usize) {
     Repo::merge_fields(bencher, count, 0);
 }
 
+#[divan::bench(args=[10,100,1000],sample_count=50)]
+fn rust_surrounding_items(bencher: Bencher<'_, '_>, items: usize) {
+    Repo::merge_fields(bencher, 1, items);
+}
+
 impl Repo {
     fn merge_fields(bencher: Bencher<'_, '_>, count: usize, items: usize) {
         let repo = Repo::new("[]");

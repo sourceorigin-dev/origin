@@ -228,8 +228,8 @@ overlap or any other edit leaves the line merge in charge.
 
 Each input side can be up to 512 KiB. Origin uses a pinned Rust lexer
 and parser with a budget of 128 tokens per parsed fragment, including
-nested groups. The file must contain only that struct.
-Documentation on existing fields is allowed. Inserting a field between
+nested groups. For fields the surrounding file stays
+outside that budget. Documentation on existing fields is allowed. Inserting a field between
 a doc comment and its field still conflicts. No
 installed editor, compiler, external plugin or previous resolution
 changes the result. Run checks on the actual candidate. Adding fields
