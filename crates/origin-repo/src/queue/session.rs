@@ -11,6 +11,7 @@ use std::slice;
 
 use origin_os::{LockedFile, Platform};
 use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
+use origin_shared::object::work::Work;
 use origin_shared::policy::Requirement;
 use origin_shared::{
     AcceptanceBody, AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, Record, RecordId,
@@ -143,9 +144,22 @@ impl<P: Platform> Session<'_, '_, P> {
             Base::Acceptance(id) => self.store().get(id)?.body().state,
             Base::Revision(id) => self.store().get(id)?.snapshot,
         };
-        let merge = self
-            .store()
-            .merge(Some(base), revision.snapshot, self.state)?;
+        let fallback = || {
+            self.store()
+                .merge(Some(base), revision.snapshot, self.state)
+        };
+        let reads_all = self.queue.paths.reads_all();
+        let merge = if base != self.state && reads_all {
+            self.store().replay_transfers(
+                base,
+                &revision,
+                self.state,
+                Some(self.tip.acceptance),
+                fallback,
+            )?
+        } else {
+            fallback()?
+        };
         if !merge.conflicts.is_empty() {
             return self.block(stack.clone(), RecordId::Revision(id), &merge.conflicts);
         }
@@ -169,7 +183,12 @@ impl<P: Platform> Session<'_, '_, P> {
         let _publishing = self.publishing(revision.change, id)?;
         let rebased = Revision {
             timestamp: self.store().now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: if reads_all {
+                self.store()
+                    .rebased_work(&revision.work, self.state, &merge)?
+            } else {
+                Work::Snapshot
+            },
             predecessors: vec![id],
             base: tip,
             snapshot: merge.tree,

@@ -837,7 +837,7 @@ impl FileChange {
             .and_then(|tail| tail.strip_suffix(suffix))
             == Some(block)
         {
-            let start = Self::lines(prefix).count();
+            let start = usize::try_from(before).ok()? - 1;
             return Some(start..start + Self::lines(block).count());
         }
         let mut expected = Self::lines(prefix).collect::<Vec<_>>();

@@ -544,8 +544,10 @@ impl<P: Platform> Store<P> {
                 };
                 let recorded = RecordedMove {
                     source: file,
+                    destination: files.remove(&t.paths.to),
                     transfer: t,
                     base: other.base,
+                    snapshot: other.snapshot,
                 };
                 for &destination in destinations {
                     moves.entry(destination).or_default().push(recorded.clone());
@@ -589,7 +591,9 @@ impl<P: Platform> Store<P> {
         let mut originals = BTreeMap::new();
         if recipe.steps.iter().any(|s| matches!(s, Step::Move(_))) {
             drafts = self.transfer_inputs(base, recipe)?;
-            accepted = self.accepted_moves(tip, revision, [base, onto])?;
+            if tip.is_some() && self.may_share_move(onto, recipe, &changes, &drafts)? {
+                accepted = self.accepted_moves(tip, revision, [base, onto])?;
+            }
             if !drafts.is_empty()
                 && let Some((_, prior)) = self.plan_input(revision, recipe)?
             {
@@ -817,7 +821,19 @@ impl<P: Platform> Store<P> {
                 continue;
             }
             let inputs = [transfer.paths.from, transfer.paths.to].map(|key| drafts.get(&key));
-            let disputed_move = if !others.is_empty() {
+            let overlap = RecordedMove::overlaps(
+                &others,
+                &mut snapshots,
+                &result,
+                transfer,
+                [
+                    inputs[0].map_or(source.old, |file| file.new),
+                    inputs[1].map_or(destination.old, |file| file.new),
+                    target,
+                ],
+                [&source, &destination],
+            )?;
+            let disputed_move = if overlap {
                 true
             } else if installed && current != source.old && target == destination.old {
                 if let Some(draft) = inputs[1] {
