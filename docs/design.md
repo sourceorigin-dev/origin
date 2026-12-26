@@ -204,6 +204,14 @@ side may have deleted a line that the other changed. Origin keeps both
 alternatives in that case too. A change to the executable bit travels
 with the file.
 
+When one side renames a regular file within a directory and the other
+edits it, Origin carries the edit to the new name. The original blob
+must occur once in the base directory and once, with the same mode,
+under a vacant name on the renaming side. Origin skips this inference
+in directories with withheld paths and when merging recorded conflicts.
+A delete and an unrelated addition with identical contents can look
+like a rename. Review the destination before landing.
+
 The line merge does not track moves. When the diff shows a move as a
 deletion and an insertion, deleting the same line on the other side
 leaves the insertion in place. Repeated lines can also admit several
