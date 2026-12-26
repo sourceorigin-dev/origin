@@ -1112,27 +1112,14 @@ impl<'a> Sync<'a> {
                 let revisions = inventory.revisions.iter().map(|&id| ObjectId::from(id));
                 revisions.chain(inventory.statements.iter().map(|&id| id.into()))
             });
-            let held = self.store.batch();
-            let skip = HashSet::new();
-            let mut wanted = Wanted::new(self.store, &held, &skip);
-            for id in ids {
-                wanted.want(id)?;
-            }
-            let records = self.closure(wanted)?;
-            held.commit()?;
-            let received = Self::revised(&records)?;
-            self.remember_published(received.iter().copied().collect::<HashSet<_>>())?;
+            let (received, statements) = self.fetch_records(ids)?;
+            fetched.statements += statements;
             for change in received {
                 fetched.revisions += 1;
                 if asked.insert(change) {
                     next.push(change);
                 }
             }
-            fetched.statements += records
-                .iter()
-                .filter(|record| record.kind().ok() == Some(ObjectKind::Statement))
-                .count();
-            self.write(records)?;
         }
         if !asked.is_empty() {
             let mut annotations = Annotations::open(self.store)?;
@@ -1141,6 +1128,48 @@ impl<'a> Sync<'a> {
             }
         }
         Ok(fetched)
+    }
+
+    /// Fetches history record `id` and the changes it brings without following
+    /// another target. Holds the shared collection lock while writing records.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the remote or the store fails.
+    pub fn need_record(&self, id: ObjectId) -> Result<(), SyncError> {
+        let (changes, _) = {
+            let _held = self.store.hold_objects()?;
+            self.fetch_records([id])?
+        };
+        if !changes.is_empty() {
+            self.fetch_changes(&changes)?;
+        }
+        Ok(())
+    }
+
+    /// Fetches missing records and their dependencies under the caller's
+    /// collection lock. Returns one change ID per new revision and the number
+    /// of new statements. Fails if the remote or the store fails.
+    fn fetch_records(
+        &self,
+        ids: impl IntoIterator<Item = ObjectId>,
+    ) -> Result<(Vec<ChangeId>, usize), SyncError> {
+        let held = self.store.batch();
+        let skip = HashSet::new();
+        let mut wanted = Wanted::new(self.store, &held, &skip);
+        for id in ids {
+            wanted.want(id)?;
+        }
+        let records = self.closure(wanted)?;
+        held.commit()?;
+        let received = Self::revised(&records)?;
+        self.remember_published(received.iter().copied().collect::<HashSet<_>>())?;
+        let statements = records
+            .iter()
+            .filter(|record| record.kind().ok() == Some(ObjectKind::Statement))
+            .count();
+        self.write(records)?;
+        Ok((received, statements))
     }
 
     /// Writes fetched `records` in [`Sync::layers`], each durable before the next.

@@ -64,7 +64,7 @@ use crate::remote::{Remote, RemoteError, RemoteUrl};
 use crate::service::{Caller, Node, OriginService, ServiceError};
 use crate::store::{Store, StoreError};
 use crate::sync::SyncError;
-use crate::tree::FileChange;
+use crate::tree::{FileChange, Merge};
 use crate::worktree::{CloneSource, SnapshotError, StatCache, Worktree};
 
 /// A working copy and its repository.
@@ -1261,7 +1261,9 @@ impl Workspace {
     }
 
     /// Merges two snapshots and their conflicts against `base`, writes the
-    /// resulting objects and returns the merged tree ID and unresolved conflicts.
+    /// resulting objects and returns the merge with its unresolved conflicts.
+    /// Pass the left revision and right acceptance as `replay` to follow
+    /// recorded transfers from a clean, unchanged left snapshot.
     /// An inherited block stays a unit even when one side accepted it after
     /// editing it. Only an intact copy of that version inherits the resolution.
     /// Fails if a required object cannot be read, decoded or written.
@@ -1270,9 +1272,10 @@ impl Workspace {
         base: Option<TreeId>,
         inherited: &Conflicts,
         share_resolutions: bool,
+        replay: Option<(&Revision, AcceptanceId)>,
         sides: [(TreeId, Conflicts); 2],
         labels: [&str; 2],
-    ) -> Result<(TreeId, Conflicts), WorkspaceError> {
+    ) -> Result<Merge, WorkspaceError> {
         let [(ours, left), (theirs, right)] = sides;
         let prepare = |tree, conflicts: &Conflicts| -> Result<_, WorkspaceError> {
             let mut accepted = inherited.clone().after_edit(&self.store, tree)?;
@@ -1282,9 +1285,17 @@ impl Workspace {
         };
         let (a, accepted_left) = prepare(ours, &left)?;
         let (b, accepted_right) = prepare(theirs, &right)?;
-        let merge = self
-            .store
-            .merge_marked(base, ours, theirs, labels, [inherited, &a, &b])?;
+        let fallback = || {
+            self.store
+                .merge_marked(base, ours, theirs, labels, [inherited, &a, &b])
+        };
+        let mut merge = match (base, replay) {
+            (Some(tree), Some((revision, target))) => {
+                self.store
+                    .replay_transfers(tree, revision, theirs, Some(target), fallback)?
+            }
+            _ => fallback()?,
+        };
         self.write(std::slice::from_ref(&merge.objects))?;
         let shared = if share_resolutions {
             inherited
@@ -1298,7 +1309,8 @@ impl Workspace {
                 conflicts.remove(&accepted.intact(&self.store, merge.tree)?);
             }
         }
-        Ok((merge.tree, conflicts.with(merge.conflicts)))
+        merge.conflicts = conflicts.with(merge.conflicts);
+        Ok(merge)
     }
 
     /// `origin converge <change>`: ends a change's divergence with a revision that
@@ -1345,13 +1357,15 @@ impl Workspace {
                 "merged heads".to_owned()
             };
             let theirs = self.conflicts(&mut working_copy.index, head, &revision)?;
-            (snapshot, conflicts) = self.merge_work(
+            let merge = self.merge_work(
                 base,
                 &inherited,
                 share_resolutions,
+                None,
                 [(snapshot, conflicts), (revision.snapshot, theirs)],
                 [&ours, &head.short()],
             )?;
+            (snapshot, conflicts) = (merge.tree, merge.conflicts);
         }
         let revision = Revision {
             timestamp: self.store.now(),
