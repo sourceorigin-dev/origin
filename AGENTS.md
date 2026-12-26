@@ -18,6 +18,8 @@ review bots read and write at the same time, written in Rust.
   endpoint is one line of its `endpoints!` macro, over the `origin-shared`
   types; no reqwest type is exposed. `snapshot.rs` writes a fetched snapshot
   to a directory, for `Repo::export` and the checkouts of `origin-ci`.
+- `crates/origin-merge`: bounded structural merge drivers. Each driver
+  validates a candidate assembled from the original insertions.
 - `crates/origin-repo`: storage, the record index, permissions, policy,
   annotations and the landing queue. `OriginService` (`service.rs`) is
   the one API over a repository. Each call takes a `Caller`.

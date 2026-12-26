@@ -204,6 +204,37 @@ side may have deleted a line that the other changed. Origin keeps both
 alternatives in that case too. A change to the executable bit travels
 with the file.
 
+The `origin-merge` crate isolates structural drivers. Its default `rust`
+feature enables Rust. The `experimental` group is empty. A build without
+drivers keeps text conflicts. Use the same feature set on clients and servers
+to reproduce clean merges. Adding a driver means registering a validator
+for an extension. It receives the base, insertion offset, two additions in
+byte order and the full candidate. Only the common code assembles bytes.
+A driver must decline unsupported syntax and limit parse work.
+When combining several common ancestors into a merge base, Origin
+leaves text conflicts unresolved. Structural drivers run only on the
+changes being merged.
+
+A built-in Rust driver can reconcile a single conflicting insertion in
+a `.rs` file. It accepts distinct, complete fields in a named struct.
+Each added field needs a name other than `_`, must occupy its own
+line and must end with a comma.
+Origin compares names in Unicode NFC.
+
+Each side's group stays byte-for-byte intact. The groups appear in
+lexicographic byte order, even when the sides swap places. Two names
+that collide, unsupported attributes, a parse failure, a recorded
+overlap or any other edit leaves the line merge in charge.
+
+Each input side can be up to 512 KiB. Origin uses a pinned Rust lexer
+and parser with a budget of 128 tokens per parsed fragment, including
+nested groups. The file must contain only that struct.
+Documentation on existing fields is allowed. Inserting a field between
+a doc comment and its field still conflicts. No
+installed editor, compiler, external plugin or previous resolution
+changes the result. Run checks on the actual candidate. Adding fields
+can break constructors and affect layout even when the syntax is valid.
+
 When one side renames a regular file within a directory and the other
 edits it, Origin carries the edit to the new name. The original blob
 must occur once in the base directory and once, with the same mode,
@@ -2089,6 +2120,7 @@ The **swarm scenario** is a skill run from T3 Code:
 - A `Watch` trait (inotify, FSEvents) instead of polling, if polling ever
   shows up in profiles.
 - Webhooks, as a plugin.
+- More structural drivers for declarations, imports and other languages.
 - Batching several changes per acceptance, and speculative merge trains.
 - Set reconciliation (Negentropy-style) for sync.
 - Remotes on plain storage, such as S3 with conditional writes.
