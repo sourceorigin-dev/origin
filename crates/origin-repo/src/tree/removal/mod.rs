@@ -1,5 +1,9 @@
 //! Check recorded moves against competing deletions, including ambiguous matches.
 
+mod recorded;
+
+pub(super) use recorded::RecordedMove;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
@@ -661,6 +665,48 @@ impl FileChange {
         Self::lines(text).map(<[u8]>::trim_ascii_start).collect()
     }
 
+    /// Could the insertion restore a line removed from the destination draft?
+    pub(super) fn replaces_lines<P: Platform>(
+        &self,
+        store: &Store<P>,
+        source: &Self,
+        drafts: [Option<&Self>; 2],
+        transfer: &Transfer,
+    ) -> Result<bool, StoreError> {
+        if self.old == self.new {
+            return Ok(true);
+        }
+        let [from, Some(to)] = drafts else {
+            return Ok(false);
+        };
+        let original = from.map_or(source.old, |file| file.new);
+        let Some([input, base, prior, pending]) =
+            store.text_inputs([original, self.old, to.new, self.new])?
+        else {
+            return Ok(true);
+        };
+        let Some((span, _)) = source.removal(transfer, &input) else {
+            return Ok(true);
+        };
+        let block = &input[span];
+        let Some((_, range)) = Self::without_move(&prior, &pending, block, transfer.before) else {
+            return Ok(true);
+        };
+        let [after, before] = [&pending, &base].map(|text| Self::normalized(text));
+        let lines = Self::significant(block);
+        let draft = Self::normalized(&prior);
+        if Alignment::deletions(&before, &draft)
+            .is_none_or(|deleted| Alignment::removes_any(&before, &deleted, &lines))
+        {
+            return Ok(true);
+        }
+        Ok(Alignment::new(&after, &before).is_none_or(|diff| {
+            diff.any_match(&after, &before, |i, _| {
+                range.contains(&i) && lines.contains(after[i])
+            })
+        }))
+    }
+
     /// Returns this path with both entries set to its value before the change.
     #[must_use]
     pub fn unchanged(&self) -> Self {
@@ -854,6 +900,14 @@ impl Alignment {
                 .iter()
                 .any(|line| moved.contains(line))
         })
+    }
+
+    /// Maps `span` in `expected` to a contiguous range in `actual` if every
+    /// shortest diff agrees on its position. Returns `None` for an empty
+    /// or invalid span, a split or deleted range, ambiguity or budget exhaustion.
+    fn relocate(expected: &[&[u8]], actual: &[&[u8]], span: Range<usize>) -> Option<Range<usize>> {
+        let len = span.len();
+        Self::bounds(expected, actual, span).filter(|mapped| mapped.len() == len)
     }
 
     /// Returns the range covering all matches in `actual` if every shortest

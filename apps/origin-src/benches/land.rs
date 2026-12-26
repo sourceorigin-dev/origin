@@ -559,7 +559,7 @@ fn recorded_rename(bencher: Bencher<'_, '_>, count: usize) {
     };
     let run = || {
         repo.store
-            .replay_transfers(base, &revision, onto, || {
+            .replay_transfers(base, &revision, onto, None, || {
                 unreachable!("expected rename replay")
             })
             .expect("rename")

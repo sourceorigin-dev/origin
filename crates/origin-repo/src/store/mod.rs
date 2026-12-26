@@ -696,6 +696,22 @@ impl<P: Platform> Store<P> {
             .decode_as()
             .map_err(|source| StoreError::Decode { id, source })
     }
+
+    /// Reads `id`, calling `fetch` once if it is missing. Fails if the fetch
+    /// fails or the record cannot be read.
+    pub(crate) fn get_or_fetch<I: TypedId, E: From<StoreError>>(
+        &self,
+        id: I,
+        fetch: &mut impl FnMut(ObjectId) -> Result<(), E>,
+    ) -> Result<I::Record, E> {
+        match self.get(id) {
+            Err(StoreError::NotFound(missing)) => {
+                fetch(missing)?;
+                Ok(self.get(id)?)
+            }
+            result => result.map_err(E::from),
+        }
+    }
 }
 
 /// A group of objects written durably together. None of them is durable
