@@ -6,6 +6,7 @@
 //! them out.
 
 mod compose;
+mod removal;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
