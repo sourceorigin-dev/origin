@@ -487,6 +487,82 @@ fn rust_additions_preserve_bytes_and_fall_back_on_uncertainty() {
             );
         }
     }
+    for (before, after, a, b, clean) in [
+        (
+            "fn f() {}\n",
+            "type Count = u32;\n",
+            "fn g() {}\n",
+            "pub fn h() {}\n",
+            true,
+        ),
+        (
+            "",
+            "struct S;\n",
+            "use std::io::Read;\n",
+            "use std::fmt::Write;\n",
+            true,
+        ),
+        (
+            "",
+            "struct S;\n",
+            "use std::io::Write;\n",
+            "use std::fmt::Write;\n",
+            false,
+        ),
+        (
+            "",
+            "struct S;\n",
+            "use std::io::*;\n",
+            "use std::fmt::Write;\n",
+            false,
+        ),
+        (
+            "",
+            "struct S;\n",
+            "enum Mode { On }\n",
+            "struct Config;\n",
+            true,
+        ),
+        ("", "struct S;\n", "fn S() {}\n", "fn b() {}\n", false),
+        (
+            "",
+            "struct S;\n",
+            "fn café() {}\n",
+            "fn cafe\u{301}() {}\n",
+            false,
+        ),
+        (
+            "/// existing\n",
+            "fn f() {}\n",
+            "fn a() {}\n",
+            "fn b() {}\n",
+            false,
+        ),
+        (
+            "struct S;\nimpl S {\n",
+            "}\n",
+            "fn a(&self) {}\n",
+            "fn b(&self) {}\n",
+            true,
+        ),
+        (
+            "impl S {\n",
+            "fn a() {}\n}\n",
+            "fn a(&self) {}\n",
+            "fn b() {}\n",
+            false,
+        ),
+        (
+            "impl T for S {\n",
+            "}\n",
+            "fn a() {}\n",
+            "fn b() {}\n",
+            false,
+        ),
+        ("fn outer() {\n", "}\n", "fn a() {}\n", "fn b() {}\n", false),
+    ] {
+        verify("s.rs", before, after, a, b, clean);
+    }
     let prefix = "fn f() { let _ = 1; }\n".repeat(100);
     verify(
         "s.rs",
