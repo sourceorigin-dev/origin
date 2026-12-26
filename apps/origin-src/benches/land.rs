@@ -408,6 +408,8 @@ fn carry_merged(bencher: Bencher<'_, '_>, reuse: bool) {
 
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[path = "../tests/common/operations.rs"]
+mod operations;
 
 #[divan::bench(args=[1,100,500],sample_count=12,sample_size=1)]
 fn replay_decisions(bencher: Bencher<'_, '_>, count: usize) {
@@ -565,6 +567,54 @@ fn recorded_rename(bencher: Bencher<'_, '_>, count: usize) {
             .expect("rename")
     };
     assert_eq!(run().tree, expected);
+    bencher.bench_local(run);
+}
+
+#[divan::bench(args=[0, 30, 100, 300], sample_count=10, sample_size=1)]
+fn replay_moves_sharing_a_line(bencher: Bencher<'_, '_>, count: usize) {
+    let repo = common::Repo::new();
+    let mut dst = String::from("header\n");
+    for i in 0..2000 {
+        writeln!(dst, "line {i}").expect("line");
+    }
+    repo.write("dst", &format!("{dst}end\n"));
+    for i in 0..=count {
+        repo.write(
+            &format!("src{i}"),
+            &format!("head\nmoved {i}\nshared();\nend\n"),
+        );
+    }
+    repo.ok(&["land"]);
+    let insert = |i: usize, before: usize| {
+        repo.apply_operations(serde_json::json!([{
+            "op":"move", "from":format!("src{i}"), "range":{"start":2, "count":2},
+            "to":"dst", "before":before
+        }]));
+    };
+    insert(count, 2);
+    let store = Store::new(repo.path(".origin"), Native::default());
+    let id: origin_shared::RevisionId = repo.revision().parse().expect("revision ID");
+    let pending = store.get(id).expect("pending");
+    let base = store.base_snapshot(pending.base).expect("base");
+    for i in 0..count {
+        repo.ok(&["new", "--on", "main"]);
+        insert(i, 2002 + 2 * i);
+        repo.ok(&["land"]);
+    }
+    let tip = store
+        .head(&TargetName::MAIN)
+        .expect("read head")
+        .expect("main")
+        .acceptance;
+    let onto = store.get(tip).expect("acceptance").body().state;
+    let run = || {
+        store
+            .replay_transfers(base, &pending, onto, Some(tip), || {
+                store.merge(Some(base), pending.snapshot, onto)
+            })
+            .expect("replay")
+    };
+    assert!(run().conflicts.is_empty());
     bencher.bench_local(run);
 }
 
