@@ -6,7 +6,10 @@ use std::ops::Range;
 use origin_shared::object::work::{Recipe, Step, Transfer, Work};
 use origin_shared::{Digest, RepoPath, Revision, RevisionId, TreeId};
 
-use super::{FileChange, Platform, Store, StoreError, TreeEntry};
+use super::{
+    EncodedObject, EntryKind, FileChange, Merge, Origin, Platform, Render, Snapshots, Store,
+    StoreError, TreeEntry,
+};
 
 impl<P: Platform> Store<P> {
     /// Finds the predecessor whose snapshot supplied the plan input, following
@@ -220,11 +223,299 @@ impl<P: Platform> Store<P> {
     }
 }
 
+impl Merge {
+    /// Returns whether the merge may have removed lines from the source
+    /// without adding a separate copy at the destination. Include the
+    /// merge objects in `snapshots` first. Pass the source and destination
+    /// changes from the base to the plan input and to the pending revision,
+    /// then the competing and merged source
+    /// entries and the destination with the other revisions' edits.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a required tree or blob cannot be read or decoded.
+    pub fn move_needs_review<P: Platform>(
+        &self,
+        snapshots: &mut Snapshots<'_, P>,
+        transfer: &Transfer,
+        drafts: [Option<&FileChange>; 2],
+        changes: [&FileChange; 2],
+        [current, from, target_entry]: [Option<TreeEntry>; 3],
+    ) -> Result<bool, StoreError> {
+        let [src, dst] = changes;
+        let store = snapshots.store;
+        let [original, prior] = [0, 1].map(|i| drafts[i].map_or(changes[i].old, |file| file.new));
+        let Some([source]) = store.text_inputs([current])? else {
+            return Ok(true);
+        };
+        let Some(rest) = self.text(store, from)? else {
+            return Ok(true);
+        };
+        let mut remaining = FileChange::lines(&rest);
+        if FileChange::lines(&source).all(|line| remaining.any(|other| other == line)) {
+            return Ok(false);
+        }
+        let Some([input]) = store.text_inputs([original])? else {
+            return Ok(true);
+        };
+        let Some([base, pending]) = store.text_inputs([dst.old, dst.new])? else {
+            return Ok(true);
+        };
+        let Some((range, exact)) = src.removal(transfer, &input) else {
+            return Ok(true);
+        };
+        let draft;
+        let prior_bytes = if dst.old == prior {
+            &base
+        } else {
+            let Some([bytes]) = store.text_inputs([prior])? else {
+                return Ok(true);
+            };
+            draft = bytes;
+            &draft
+        };
+        let strip =
+            |block: &[u8]| FileChange::without_move(prior_bytes, &pending, block, transfer.before);
+        let stripped = strip(&input[range.clone()]);
+        let (input, range, stripped) = if stripped.is_none()
+            && original != src.old
+            && let Some([updated, remaining]) = store.text_inputs([src.old, src.new])?
+            && let Some(span) = FileChange::carried_range(&updated, &remaining, transfer.count)
+            && let Some(restored) = strip(&updated[span.clone()])
+            && restored.0 == base
+        {
+            (updated, span, Some(restored))
+        } else {
+            (input, range, stripped)
+        };
+        let stripped = stripped.map(|(bytes, _)| bytes);
+        let block = &input[range.clone()];
+        if (exact || stripped.is_some())
+            && FileChange::removes_block(&source, &rest, &input, range) == Some(false)
+        {
+            return Ok(false);
+        }
+        let to = snapshots.entry_at(self.tree, &dst.path)?;
+        let Some(destination) = self.text(store, to)? else {
+            return Ok(true);
+        };
+        let other;
+        let target = if target_entry == to {
+            destination.as_ref()
+        } else {
+            let Some([bytes]) = store.text_inputs([target_entry])? else {
+                return Ok(true);
+            };
+            other = bytes;
+            &other
+        };
+        let moved = FileChange::lines(block).collect::<Vec<_>>();
+        if target == destination.as_ref() {
+            return Ok(true);
+        }
+        let without = if stripped.as_ref() == Some(&base) {
+            None
+        } else if let Some(before) = stripped {
+            let origin = Origin {
+                path: &dst.path,
+                entries: [dst.old, prior, target_entry],
+            };
+            let Some(text) = origin
+                .merge_text([&base, &before, target], Render::None, [&[]; 3], true)
+                .content
+            else {
+                return Ok(true);
+            };
+            Some(text)
+        } else {
+            let [old, new] =
+                [&base, &pending].map(|text| FileChange::lines(text).collect::<Vec<_>>());
+            if Alignment::insertion(&old, &new, &moved).is_none() {
+                return Ok(true);
+            }
+            if !exact
+                && !store
+                    .text_inputs([src.old, src.new])?
+                    .is_some_and(|[old, new]| {
+                        FileChange::carried_range(&old, &new, transfer.count)
+                            .is_some_and(|span| old[span] == *block)
+                    })
+            {
+                return Ok(true);
+            }
+            None
+        };
+        let [before, after] = [without.as_deref().unwrap_or(target), destination.as_ref()]
+            .map(|text| FileChange::lines(text).collect::<Vec<_>>());
+        let Some(_) = Alignment::insertion(&before, &after, &moved) else {
+            let gap = FileChange::lines(&base)
+                .zip(FileChange::lines(&pending))
+                .take_while(|(a, b)| a == b)
+                .count()
+                + 1;
+            return Ok(
+                origin_merge::reconcile(dst.path.as_str(), &base, [&pending, target], gap)
+                    .as_deref()
+                    != Some(destination.as_ref()),
+            );
+        };
+        Ok(without.is_some())
+    }
+
+    fn text<'a, P: Platform>(
+        &'a self,
+        store: &Store<P>,
+        file: Option<TreeEntry>,
+    ) -> Result<Option<std::borrow::Cow<'a, [u8]>>, StoreError> {
+        if let Some(TreeEntry {
+            id,
+            kind: EntryKind::File | EntryKind::Executable,
+        }) = file
+            && let Some(object) = self.objects.iter().find(|o| o.id() == id)
+        {
+            return object
+                .blob_content()
+                .map(|bytes| (!bytes.contains(&0)).then_some(bytes.into()))
+                .map_err(|source| StoreError::Decode { id, source });
+        }
+        Ok(store.text_inputs([file])?.map(|[bytes]| bytes.into()))
+    }
+}
+
 impl FileChange {
+    /// Returns this path with both entries set to its value before the change.
+    #[must_use]
+    pub fn unchanged(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            old: self.old,
+            new: self.old,
+        }
+    }
+
+    pub(super) fn offset(text: &[u8], line: u64) -> Option<usize> {
+        let n = usize::try_from(line.checked_sub(1)?).ok()?;
+        if n == 0 {
+            return Some(0);
+        }
+        text.iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'\n')
+            .nth(n - 1)
+            .map(|(i, _)| i + 1)
+    }
+
+    pub(super) fn removal(
+        &self,
+        transfer: &Transfer,
+        original: &[u8],
+    ) -> Option<(Range<usize>, bool)> {
+        let range = Self::block(transfer, original)?;
+        let remaining = [&original[..range.start], &original[range.end..]].concat();
+        Some((range, self.new?.id == EncodedObject::blob(&remaining).id()))
+    }
+
     fn line_range(transfer: &Transfer, len: usize) -> Option<Range<usize>> {
         let start = usize::try_from(transfer.start.checked_sub(1)?).ok()?;
         let end = start.checked_add(usize::try_from(transfer.count).ok()?)?;
         (start < end && end <= len).then_some(start..end)
+    }
+
+    fn block(transfer: &Transfer, original: &[u8]) -> Option<Range<usize>> {
+        let start = Self::offset(original, transfer.start)?;
+        let finish = transfer.start.checked_add(transfer.count)?;
+        let end = Self::offset(original, finish).or_else(|| {
+            (!original.ends_with(b"\n")
+                && original.split_inclusive(|&b| b == b'\n').count()
+                    == usize::try_from(finish - 1).ok()?)
+            .then_some(original.len())
+        })?;
+        if start >= end || original.contains(&0) {
+            return None;
+        }
+        Some(start..end)
+    }
+
+    fn carried_range(before: &[u8], after: &[u8], count: u64) -> Option<Range<usize>> {
+        let size = before.len().checked_sub(after.len())?;
+        let newline = |&b: &u8| b == b'\n';
+        let start = before
+            .split_inclusive(newline)
+            .zip(after.split_inclusive(newline))
+            .take_while(|(a, b)| a == b)
+            .map(|(line, _)| line.len())
+            .sum::<usize>();
+        let end = start + size;
+        (before[end..] == after[start..]
+            && (end == before.len() || before[..end].ends_with(b"\n"))
+            && Self::lines(&before[start..end]).count() == usize::try_from(count).ok()?)
+        .then_some(start..end)
+    }
+
+    fn removes_block(
+        before: &[u8],
+        after: &[u8],
+        input: &[u8],
+        range: Range<usize>,
+    ) -> Option<bool> {
+        let before = Self::lines(before).collect::<Vec<_>>();
+        let after = Self::lines(after).collect::<Vec<_>>();
+        let removed = Alignment::deletions(&before, &after)?;
+        let block: HashSet<_> = Self::lines(&input[range.clone()]).collect();
+        if Alignment::removes_any(&before, &removed, &block) {
+            return Some(true);
+        }
+        let start = Self::lines(&input[..range.start]).count();
+        let end = start + Self::lines(&input[range]).count();
+        let draft = Self::lines(input).collect::<Vec<_>>();
+        Some(Alignment::new(&before, &draft)?.replaces(&removed, start..end))
+    }
+
+    /// Returns the pending destination without the move and the line range
+    /// it occupied, or `None` if the range is uncertain.
+    fn without_move(
+        prior: &[u8],
+        pending: &[u8],
+        block: &[u8],
+        before: u64,
+    ) -> Option<(Vec<u8>, Range<usize>)> {
+        let mapped = Self::move_bounds(prior, pending, block, before)?;
+        if mapped.len() != Self::lines(block).count() {
+            return None;
+        }
+        let mut lines = pending.split_inclusive(|&b| b == b'\n');
+        let offset: usize = lines.by_ref().take(mapped.start).map(<[u8]>::len).sum();
+        let size: usize = lines.take(mapped.len()).map(<[u8]>::len).sum();
+        Some((
+            [&pending[..offset], &pending[offset + size..]].concat(),
+            mapped,
+        ))
+    }
+
+    /// Smallest range covering every possible location of the inserted lines.
+    fn move_bounds(
+        prior: &[u8],
+        pending: &[u8],
+        block: &[u8],
+        before: u64,
+    ) -> Option<Range<usize>> {
+        let gap = Self::offset(prior, before)?;
+        let (prefix, suffix) = prior.split_at(gap);
+        if pending
+            .strip_prefix(prefix)
+            .and_then(|tail| tail.strip_suffix(suffix))
+            == Some(block)
+        {
+            let start = Self::lines(prefix).count();
+            return Some(start..start + Self::lines(block).count());
+        }
+        let mut expected = Self::lines(prefix).collect::<Vec<_>>();
+        let start = expected.len();
+        expected.extend(Self::lines(block));
+        let span = start..expected.len();
+        expected.extend(Self::lines(suffix));
+        let actual = Self::lines(pending).collect::<Vec<_>>();
+        Alignment::bounds(&expected, &actual, span)
     }
 
     fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -278,6 +569,39 @@ impl Alignment {
                 .iter()
                 .any(|line| moved.contains(line))
         })
+    }
+
+    /// Returns the range covering all matches in `actual` if every shortest
+    /// diff preserves `span`. Returns `None` for an empty or invalid span
+    /// or if the alignment exceeds its budget.
+    fn bounds(expected: &[&[u8]], actual: &[&[u8]], span: Range<usize>) -> Option<Range<usize>> {
+        let diff = Self::new(expected, actual)?;
+        if diff
+            .removals(expected.len())
+            .get(span.clone())?
+            .contains(&true)
+        {
+            return None;
+        }
+        diff.matches_in(expected, actual, span)
+    }
+
+    fn matches_in(
+        &self,
+        expected: &[&[u8]],
+        actual: &[&[u8]],
+        span: Range<usize>,
+    ) -> Option<Range<usize>> {
+        let mut first = actual.len();
+        let mut end = 0;
+        self.any_match(expected, actual, |i, j| {
+            if span.contains(&i) {
+                first = first.min(j);
+                end = end.max(j + 1);
+            }
+            false
+        });
+        (first < end).then_some(first..end)
     }
 
     fn insertion(before: &[&[u8]], after: &[&[u8]], block: &[&[u8]]) -> Option<Range<usize>> {
