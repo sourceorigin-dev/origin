@@ -23,6 +23,7 @@ origin init                         # a repository with the targets `policy` and
 origin describe "Add retries"       # say what the current change is for
 origin new "Parse the config"       # finish it, and start the next change on top
 origin status | diff | show [<change>]
+origin show --operations [<rev>] [--json]  # inspect recorded steps and inferred transfers
 origin log [<target>]               # your changes, then the target's acceptances
 origin evolog <change>              # every revision of a change
 origin edit <change>                # switch the working copy to another change
