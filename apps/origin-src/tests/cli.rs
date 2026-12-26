@@ -2593,3 +2593,32 @@ fn independent_repositories_replay_the_same_decisions_and_tree() {
     choices.reverse();
     assert_eq!(result, apply(&two, &choices));
 }
+
+impl Repo {
+    fn apply_operations(&self, operations: serde_json::Value) {
+        let mut plan: serde_json::Value =
+            serde_json::from_str(&self.ok(&["operations"])).expect("plan");
+        plan["operations"] = operations;
+        let file = self.config().join("plan.json");
+        fs::write(&file, plan.to_string()).expect("write plan");
+        self.ok(&["apply", file.to_str().expect("path")]);
+    }
+}
+
+#[test]
+fn renaming_an_edited_file_cannot_undo_a_concurrent_deletion() {
+    let repo = Repo::new();
+    repo.write("src", "original\n");
+    repo.ok(&["land"]);
+    let deletion = repo.change();
+    fs::remove_file(repo.path("src")).expect("delete source");
+    repo.ok(&["new", "--on", "main"]);
+    let rename = repo.change();
+    repo.write("src", "edited\n");
+    repo.apply_operations(serde_json::json!([{"op":"rename","from":"src","to":"dst"}]));
+    repo.ok(&["new", "--on", "main"]);
+    assert!(
+        repo.fails(&["combine", &deletion, &rename])
+            .contains("competing transfer and deletion at src")
+    );
+}
