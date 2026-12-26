@@ -5464,14 +5464,14 @@
           },
           {
             "type": "object",
-            "description": "Edits from the input tree to this revision's snapshot.",
+            "description": "Recorded edits relative to the plan's original input tree.",
             "required": [
               "plan"
             ],
             "properties": {
               "plan": {
                 "$ref": "#/components/schemas/Recipe",
-                "description": "Edits from the input tree to this revision's snapshot."
+                "description": "Recorded edits relative to the plan's original input tree."
               }
             }
           }

@@ -7,6 +7,7 @@
 
 mod compose;
 mod removal;
+mod replay;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -204,6 +205,7 @@ pub struct Merge {
     pub objects: Vec<EncodedObject>,
     /// The paths the merge could not combine, with what it left at each.
     pub conflicts: Conflicts,
+    renamed: HashMap<Digest, RepoPath>,
     pub(crate) locations: HashMap<ObjectId, Locations>,
 }
 
@@ -319,26 +321,24 @@ impl<P: Platform> Store<P> {
         Ok(merge)
     }
 
-    fn follow_renames<'a>(
+    fn exact_renames<'a>(
         base: &'a Tree,
-        sides: [&'a Tree; 2],
-    ) -> HashMap<&'a EntryName, Option<TreeEntry>> {
-        let mut result = HashMap::new();
-        for [renamed, edited] in [sides, [sides[1], sides[0]]] {
-            let mut candidates = HashMap::new();
-            for (name, original) in base {
-                if matches!(original.kind, EntryKind::File | EntryKind::Executable)
-                    && renamed.get(name.as_str()).is_none()
-                    && let Some(&changed) = edited.get(name.as_str())
-                    && changed != *original
-                    && matches!(changed.kind, EntryKind::File | EntryKind::Executable)
-                {
-                    candidates.insert(original.id, (name, changed, None));
-                }
+        renamed: &'a Tree,
+        edited: &Tree,
+        select: impl Fn(&TreeEntry, &TreeEntry) -> bool,
+    ) -> impl Iterator<Item = (&'a EntryName, &'a EntryName, TreeEntry)> {
+        let mut candidates = HashMap::new();
+        for (name, original) in base {
+            if matches!(original.kind, EntryKind::File | EntryKind::Executable)
+                && renamed.get(name.as_str()).is_none()
+                && let Some(&changed) = edited.get(name.as_str())
+                && select(original, &changed)
+                && matches!(changed.kind, EntryKind::File | EntryKind::Executable)
+            {
+                candidates.insert(original.id, (name, changed, None));
             }
-            if candidates.is_empty() {
-                continue;
-            }
+        }
+        if !candidates.is_empty() {
             for (name, original) in base {
                 if candidates
                     .get(&original.id)
@@ -360,11 +360,31 @@ impl<P: Platform> Store<P> {
                     }
                 }
             }
-            for (source, changed, destination) in candidates.into_values() {
-                if let Some(destination) = destination {
-                    result.insert(source, None);
-                    result.insert(destination, Some(changed));
+        }
+        candidates
+            .into_values()
+            .filter_map(|(source, changed, destination)| Some((source, destination?, changed)))
+    }
+
+    fn follow_renames<'a>(
+        base: &'a Tree,
+        sides: [&'a Tree; 2],
+        dir: &RepoPath,
+        paths: &mut HashMap<Digest, RepoPath>,
+    ) -> HashMap<&'a EntryName, Option<TreeEntry>> {
+        let mut result = HashMap::new();
+        for [renamed, edited] in [sides, [sides[1], sides[0]]] {
+            for (source, destination, changed) in
+                Self::exact_renames(base, renamed, edited, PartialEq::ne)
+            {
+                if sides[1].get(source.as_str()).is_none() {
+                    paths.insert(
+                        origin_shared::object::work::Recipe::key(&dir.join(source)),
+                        dir.join(destination),
+                    );
                 }
+                result.insert(source, None);
+                result.insert(destination, Some(changed));
             }
         }
         result
@@ -405,7 +425,7 @@ impl<P: Platform> Store<P> {
         let renames = if withheld.is_none()
             && !matches!(on_conflict, OnConflict::Mark(_,sides) if sides.iter().any(|side| !side.is_empty()))
         {
-            Self::follow_renames(&base, [&ours, &theirs])
+            Self::follow_renames(&base, [&ours, &theirs], dir, &mut merge.renamed)
         } else {
             HashMap::new()
         };

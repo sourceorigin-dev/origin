@@ -520,6 +520,37 @@ impl Removals {
 }
 
 impl<P: Platform> Snapshots<'_, P> {
+    /// Returns whether another file may have lost a moved line that the
+    /// destination draft also removed. Fails if a required tree or blob cannot be read.
+    pub(super) fn competing_replacement(
+        &mut self,
+        trees: [TreeId; 2],
+        transfer: &Transfer,
+        source: &FileChange,
+        draft: &FileChange,
+    ) -> Result<bool, StoreError> {
+        let Some([input, base, prior]) =
+            self.store.text_inputs([source.old, draft.old, draft.new])?
+        else {
+            return Ok(true);
+        };
+        let Some(span) = FileChange::block(transfer, &input) else {
+            return Ok(true);
+        };
+        let moved = FileChange::significant(&input[span]);
+        let [before, after] = [&base, &prior].map(|text| FileChange::normalized(text));
+        let Some(removed) = Alignment::deletions(&before, &after) else {
+            return Ok(true);
+        };
+        let mut lines = before
+            .into_iter()
+            .zip(removed)
+            .filter(|(line, gone)| *gone && moved.contains(line))
+            .map(|(line, _)| (Digest::of(line), 0))
+            .peekable();
+        Ok(lines.peek().is_some() && self.removed_block(trees, lines, true, Some(&source.path))?)
+    }
+
     fn removed_block(
         &mut self,
         trees: [TreeId; 2],

@@ -87,6 +87,7 @@ impl Merge {
             tree,
             objects: Vec::new(),
             conflicts: Conflicts::default(),
+            renamed: HashMap::new(),
             locations: HashMap::new(),
         }
     }
