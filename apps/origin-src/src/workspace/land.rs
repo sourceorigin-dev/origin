@@ -274,11 +274,18 @@ impl Workspace {
     /// Fails like [`Workspace::fetch`], or if the working copy cannot be
     /// snapshotted, a file was edited during the move, or the records cannot be
     /// read or written.
-    pub fn pull(&mut self) -> Result<(), WorkspaceError> {
+    pub fn pull(&mut self, structured: bool) -> Result<(), WorkspaceError> {
         if self.remote()?.is_some() {
             self.fetch(&[], &[])?;
         }
         let mut working_copy = self.save_draft()?;
+        if structured
+            && (working_copy.behind.is_some()
+                || !working_copy.conflicts.is_empty()
+                || !matches!(working_copy.revision.base, Base::Acceptance(_)))
+        {
+            return Err(WorkspaceError::StructuredPull);
+        }
         if self.follow(&mut working_copy)? {
             return Ok(());
         }
@@ -296,7 +303,7 @@ impl Workspace {
             return Ok(());
         }
         let files = self.base_tree(working_copy.revision.base)?;
-        self.rebase_onto_tip(&mut working_copy, files, &target)
+        self.rebase_onto_tip(&mut working_copy, files, &target, structured)
     }
 
     /// Starts a change with `description` on the tip of `target`, carrying over the
@@ -411,7 +418,7 @@ impl Workspace {
             return Ok(false);
         };
         let target = self.target_name(landing.body().target)?;
-        self.rebase_onto_tip(working_copy, below.snapshot, &target)?;
+        self.rebase_onto_tip(working_copy, below.snapshot, &target, false)?;
         Ok(true)
     }
 
@@ -463,6 +470,7 @@ impl Workspace {
         working_copy: &mut WorkingCopy,
         base: TreeId,
         onto: &TargetName,
+        structured: bool,
     ) -> Result<(), WorkspaceError> {
         let tip = self
             .store
@@ -493,13 +501,29 @@ impl Workspace {
         }
         let inherited = self.base_conflicts(&mut working_copy.index, current.base)?;
         let tip_label = format!("{onto} #{}", tip.seq);
-        let merge = self.merge_edits(
-            working_copy,
-            base,
-            &inherited,
-            (state, Some(tip.acceptance)),
-            &tip_label,
-        )?;
+        let merge = if structured {
+            let merge =
+                self.store
+                    .replay_transfers(base, current, state, Some(tip.acceptance), || {
+                        self.store.project(
+                            base,
+                            working_copy.files,
+                            state,
+                            working_copy.id,
+                            tip.acceptance,
+                        )
+                    })?;
+            self.write(std::slice::from_ref(&merge.objects))?;
+            merge
+        } else {
+            self.merge_edits(
+                working_copy,
+                base,
+                &inherited,
+                (state, Some(tip.acceptance)),
+                &tip_label,
+            )?
+        };
         let revision = Revision {
             timestamp: self.store.now(),
             work: if merge.conflicts.is_empty()

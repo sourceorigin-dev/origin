@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use origin_shared::landing::ConflictHunk;
+use origin_shared::landing::{ConflictHunk, Projection};
 use origin_shared::object::work::{Choice, Recipe, Step, Work};
 use origin_shared::{
     Digest, EncodedObject, EntryKind, EntryName, Record, RecordId, RepoPath, Revision, RevisionId,
@@ -34,6 +34,9 @@ pub struct Decision {
     /// Replacement text. An empty string deletes the block. Nonempty text must end
     /// in a newline unless the block ends the file. NUL is invalid.
     pub replacement: Option<String>,
+    /// Original base, local and target text for a structured pull.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<[String; 3]>,
 }
 
 struct Edit {
@@ -43,7 +46,36 @@ struct Edit {
 }
 
 impl Workspace {
+    fn inputs(&self, path: &RepoPath, project: Projection) -> Result<[(Vec<u8>, Vec<usize>); 3]> {
+        self.need(&[
+            RecordId::Revision(project.source),
+            RecordId::Acceptance(project.target),
+        ])?;
+        let source = self.store.get(project.source)?;
+        let trees = [
+            self.base_tree(source.base)?,
+            source.snapshot,
+            self.store.get(project.target)?.body().state,
+        ];
+        let mut inputs = [(vec![], vec![]), (vec![], vec![]), (vec![], vec![])];
+        for (input, tree) in inputs.iter_mut().zip(trees) {
+            let bytes = if Snapshots::new(&self.store).entry_at(tree, path)?.is_some() {
+                Self::editable(&self.store, tree, path)?.1
+            } else {
+                Vec::new()
+            };
+            let offsets = Self::offsets(&bytes);
+            *input = (bytes, offsets);
+        }
+        Ok(inputs)
+    }
+
     fn location(hunk: &ConflictHunk) -> Result<origin_shared::landing::LineRange> {
+        if let Some(project) = hunk.projection {
+            return project
+                .span
+                .context("provisional ranges unavailable, resolve the path explicitly");
+        }
         hunk.marked
             .filter(|span| span.count >= 2)
             .context("ambiguous conflict boundaries, repair the tags or resolve the path")
@@ -72,7 +104,14 @@ impl Workspace {
         let paths = self.visit_conflicts(|decision, line, bytes| {
             shown.insert(decision.path.clone());
             println!("{}:{line}  conflict {}", decision.path, decision.id.short());
-            Self::show_text(&String::from_utf8_lossy(bytes));
+            if let Some(inputs) = decision.inputs {
+                for (label, text) in ["Base", "Ours", "Theirs"].into_iter().zip(inputs) {
+                    println!("  {label}");
+                    Self::show_text(&text);
+                }
+            } else {
+                Self::show_text(&String::from_utf8_lossy(bytes));
+            }
         })?;
         if paths.is_empty() {
             println!("No unresolved conflicts.");
@@ -111,8 +150,18 @@ impl Workspace {
         let copy = self.snapshot()?;
         let copy = self.following(copy)?;
         for (path, hunks) in copy.conflicts.hunks() {
+            if hunks
+                .iter()
+                .any(|h| h.projection.is_some_and(|p| p.span.is_none()))
+            {
+                eprintln!(
+                    "provisional ranges unavailable, inspect the file and run `origin resolve {path}`"
+                );
+                continue;
+            }
             let (_, bytes) = Self::editable(&self.store, copy.files, path)?;
             let offsets = Self::offsets(&bytes);
+            let mut cached = None;
             for hunk in hunks {
                 let span = match Self::location(hunk) {
                     Ok(span) => span,
@@ -122,11 +171,29 @@ impl Workspace {
                     }
                 };
                 let range = Self::block(&offsets, span)?;
+                let inputs = if let Some(p) = hunk.projection {
+                    if !matches!(&cached, Some((source,target,_)) if (*source,*target)==(p.source,p.target))
+                    {
+                        cached = Some((p.source, p.target, self.inputs(path, p)?));
+                    }
+                    let mut parts = [String::new(), String::new(), String::new()];
+                    for ((part, (data, positions)), span) in parts
+                        .iter_mut()
+                        .zip(&cached.as_ref().context("missing inputs")?.2)
+                        .zip([hunk.base, hunk.ours, hunk.theirs])
+                    {
+                        str::from_utf8(&data[Self::block(positions, span)?])?.clone_into(part);
+                    }
+                    Some(parts)
+                } else {
+                    None
+                };
                 let decision = Decision {
                     path: path.clone(),
                     id: hunk.id,
                     expected: Digest::of(&bytes[range.clone()]),
                     replacement: None,
+                    inputs,
                 };
                 visit(decision, span.start, &bytes[range]);
             }
@@ -425,6 +492,7 @@ impl Workspace {
     }
 
     /// Applies decisions from a JSON file, a saved digest or `rev:<revision>`.
+    /// Supply every decision in each selected structured file.
     /// Returns the plan id. Takes the shared collection lock.
     ///
     /// # Errors
@@ -445,6 +513,9 @@ impl Workspace {
                 )
             };
         decisions.retain(|d| d.replacement.is_some());
+        for decision in &mut decisions {
+            decision.inputs = None;
+        }
         decisions.sort_by_key(|d| d.id);
         ensure!(!decisions.is_empty(), "no replacements selected");
         let encoded = serde_json::to_vec(&decisions)?;
@@ -475,6 +546,7 @@ impl Workspace {
                 "duplicate conflict id"
             );
         }
+        let mut accepted = Vec::new();
         let mut tree = input;
         for (path, hunks) in conflicts.hunks() {
             let mut selected = Vec::new();
@@ -490,6 +562,13 @@ impl Workspace {
             }
             if selected.is_empty() {
                 continue;
+            }
+            if hunks.iter().any(|h| h.projection.is_some()) {
+                ensure!(
+                    selected.len() == hunks.len(),
+                    "select every structured conflict in {path}"
+                );
+                accepted.push(path.clone());
             }
             let (mut entry, bytes) = Self::editable(&self.store, tree, path)?;
             let offsets = Self::offsets(&bytes);
@@ -531,8 +610,10 @@ impl Workspace {
             tree = self.set_file(tree, path, Some(entry))?;
         }
         ensure!(pending.is_empty(), "unknown or already resolved conflict");
-        ensure!(tree != input, "unchanged plan");
-        let conflicts = conflicts.clone().after_edit(&self.store, tree)?;
+        ensure!(tree != input || !accepted.is_empty(), "unchanged plan");
+        let mut conflicts = conflicts.clone();
+        conflicts.resolve(&accepted);
+        let conflicts = conflicts.after_edit(&self.store, tree)?;
         Ok(Edit {
             tree,
             steps,

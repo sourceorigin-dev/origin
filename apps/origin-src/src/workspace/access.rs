@@ -323,7 +323,7 @@ impl Workspace {
                 .adopt(self.revision, &self.config.local_user(), &author)?;
         self.update_access(&rights)?;
         if let Some(copy) = adoption {
-            self.write(&[copy.statements, copy.revisions])?;
+            self.write(&[copy.payloads, copy.statements, copy.revisions])?;
             let mut annotations = crate::annotations::Annotations::open(&self.store)?;
             for change in copy.changes {
                 annotations.flag_divergence(change, self.node_principal())?;

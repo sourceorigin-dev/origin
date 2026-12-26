@@ -29,6 +29,7 @@ use origin_shared::{
 };
 
 use crate::annotations::Annotations;
+use crate::conflict::Conflicts;
 use crate::index::Index;
 use crate::permissions::{Effects, Forbidden};
 pub use crate::policy::Unverified;
@@ -413,6 +414,7 @@ impl Transfer {
 pub(crate) struct Adoption {
     pub head: RevisionId,
     pub changes: Vec<ChangeId>,
+    pub payloads: Vec<EncodedObject>,
     pub statements: Vec<EncodedObject>,
     pub revisions: Vec<EncodedObject>,
 }
@@ -1580,6 +1582,7 @@ impl<'a> Sync<'a> {
         {
             return Err(SyncError::NotPrivate);
         }
+        let mut payloads = Vec::new();
         let mut statements = Vec::new();
         let mut copied = HashMap::new();
         for (id, mut statement) in ordered {
@@ -1608,6 +1611,13 @@ impl<'a> Sync<'a> {
                 _ => return Err(SyncError::NotPrivate),
             };
             statement.supersedes = statement.supersedes.map(|id| copied[&id]);
+            if statement.kind == Kind::CONFLICT
+                && let Some(payload) =
+                    Conflicts::listed(self.store, &statement)?.remap_sources(&ids)
+            {
+                statement.payload = Some(payload.id().into());
+                payloads.push(payload);
+            }
             let encoded = statement.encode();
             copied.insert(id, encoded.id().into());
             statements.push(encoded);
@@ -1616,6 +1626,7 @@ impl<'a> Sync<'a> {
         Ok(Some(Adoption {
             head: ids[&head],
             changes: fresh.into_values().collect(),
+            payloads,
             statements,
             revisions,
         }))
