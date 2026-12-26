@@ -1993,7 +1993,7 @@ fn undo_keeps_the_recovered_description_and_later_edits() {
     repo.write(".origin/workspace", &before);
     repo.write(
         ".origin/moving",
-        &format!("{tree} {tree} {saved} command\n"),
+        &format!("{tree} {tree} {saved} {saved} command\n"),
     );
     repo.write("notes", "after the crash\n");
 
@@ -3526,4 +3526,71 @@ fn structured_pull_requires_explicit_choices_even_for_unchanged_bytes() {
     assert!(repo.fails(&["land"]).contains("unresolved"));
     repo.ok(&["resolve", "shared"]);
     repo.ok(&["land"]);
+}
+
+#[test]
+fn one_resolution_rewrites_only_the_selected_chain_and_checks_the_tip_first() {
+    for stale in [false, true] {
+        let repo = Repo::new();
+        repo.write("file", "base\n");
+        repo.ok(&["land"]);
+        let incoming = repo.change();
+        repo.write("file", "incoming\n");
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("file", "local\n");
+        repo.ok(&["land", &incoming]);
+        repo.ok(&["pull"]);
+        let bottom = repo.change();
+        let original = repo.read("file");
+        let mut plan: serde_json::Value =
+            serde_json::from_str(&repo.ok(&["conflicts", "--json"])).expect("plan");
+        plan[0]["replacement"] = "chosen\n".into();
+        let file = repo.config().join("stack.json");
+        fs::write(&file, plan.to_string()).expect("write plan");
+        repo.ok(&["new", "sibling"]);
+        let sibling = repo.change();
+        repo.ok(&["edit", &bottom]);
+        repo.ok(&["new", "middle"]);
+        let middle = repo.change();
+        repo.write("extra", "middle\n");
+        repo.ok(&["new", "top"]);
+        let top = repo.change();
+        if stale {
+            repo.write("file", &original.replace("local\n", "drift\n"));
+        }
+        repo.write("top", "tip\n");
+        repo.ok(&["edit", &bottom]);
+        let mut args = [
+            "resolve",
+            "--plan",
+            file.to_str().expect("path"),
+            "--through",
+            top.as_str(),
+        ];
+        if stale {
+            assert!(repo.fails(&args).contains("cannot reuse choices"));
+            assert_eq!(repo.read("file"), original);
+            let peer = repo.config().join("peer");
+            repo.workspace(&peer, &["--change", &bottom]);
+            repo.ok_in(&peer, &["describe", "another edit"]);
+            args[4] = "@";
+            assert!(repo.fails(&args).contains("current unlanded head"));
+            assert_eq!(repo.read("file"), original);
+        } else {
+            repo.ok(&args);
+            assert_eq!(repo.read("file"), "chosen\n");
+            repo.ok(&["edit", &top]);
+            assert_eq!(repo.read("file"), "chosen\n");
+            assert_eq!(repo.read("top"), "tip\n");
+            assert_eq!(repo.read("extra"), "middle\n");
+            assert_eq!(repo.ok(&["conflicts"]).trim(), "No unresolved conflicts.");
+        }
+        repo.ok(&["edit", &middle]);
+        assert_eq!(
+            repo.read("file"),
+            if stale { &original } else { "chosen\n" }
+        );
+        repo.ok(&["edit", &sibling]);
+        assert_eq!(repo.read("file"), original);
+    }
 }

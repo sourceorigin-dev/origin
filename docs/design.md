@@ -826,6 +826,32 @@ invalidates a choice. Duplicate, missing, overlapping or stale choices
 stop the whole plan. Inspect `origin conflicts` again before retrying.
 Use `origin status` for whole-file conflicts.
 
+### Reuse a resolution up a stack
+
+From the lowest conflicted change, run
+`origin resolve --plan choices.json --through <tip>`. A digest or
+`rev:<revision-id>` works too. Pick the top change or revision explicitly.
+Origin follows its bases back to this exact revision, leaving siblings alone.
+First record any local edits. Each selected block must still have the same
+ID, path and digest in every layer. A mismatch stops the command before
+it publishes any resolutions. Each layer must be an unlanded, unique head.
+
+Origin records a successor for each layer, rebasing each child onto the
+resolved parent. The checkout stays on the lower change. Use `origin edit`
+to inspect the tip. Other workspaces stay on their previous revisions.
+On `pull`, a clean workspace on a rebased child follows its unique head
+before checking whether the parent landed.
+Each new candidate needs its own checks when it lands.
+
+If a crash interrupts publication before the last successor is stored,
+recovery restores the original checkout. Once the last successor is
+stored, recovery finishes the move and the conflicts may already be resolved.
+After a write failure, retry the same plan from the original bottom
+revision with the original tip revision ID. Origin reuses an unlanded
+successor only if its revision (apart from the timestamp) and remaining
+conflicts match the requested result exactly. A different edit or a
+divergent head stops the retry.
+
 ### Submit edit operations
 
 Run `origin operations > /tmp/edits.json` in a workspace. This saves the
@@ -1932,9 +1958,9 @@ copy and its change stay where they were, so the command can run again.
 Every move of the working copy is logged in the op log, in an entry made durable
 together with the `workspace` file that names the new revision. Before a move
 changes files or publishes a revision, Origin writes `moving` with the old
-and new trees and the new revision ID. If a crash cuts the move short, the next
-command to open the workspace finishes it, or takes it back if the revision
-wasn't written. Recovery logs a completed move as a separate operation so
+and new trees, the new revision ID and the last revision to publish.
+If a crash cuts the move short, the next command to open the workspace
+finishes it, or takes it back if that last revision wasn't written. Recovery logs a completed move as a separate operation so
 undoing the next command preserves the recovered revision and later edits.
 
 `origin workspace new [--change X] [path]` creates a workspace that shares
@@ -1976,7 +2002,7 @@ revision needs, then the revision, then `workspace`.
 Checkouts are crash-safe:
 - Before changing files or publishing a working-copy revision, Origin
   durably writes a `moving` marker. It records the old and new trees and
-  the target revision. Saving a draft or changing a description leaves
+  the target revision and the last revision to publish. Saving a draft or changing a description leaves
   the files in place, so both trees are the same. Recovery follows the
   published revision with its original timestamp.
 - The checked-out files are made durable before the workspace pointer moves.
@@ -2033,9 +2059,9 @@ its store and op log:
 - Every move of the working copy is logged in the op log, in an entry made
   durable together with the `workspace` file that names the new revision. A
   move that changes files or publishes a revision first writes `moving`,
-  which names the old and new trees and the target revision. If a crash cuts the
-  move short, the next command to open the workspace finishes it, or takes it
-  back if the revision wasn't written (`Workspace::finish_move`).
+  which names the old and new trees, the target revision and the last
+  revision to publish. The next command finishes an interrupted move or
+  takes it back if the last revision wasn't written (`Workspace::finish_move`).
 
 Code that differs between platforms lives behind traits in
 `crates/origin-os`:
@@ -2360,7 +2386,7 @@ origin edit <change>                # move the working copy
 origin status | diff | show [<change>] | log [<target>] | evolog [<change>]
 origin converge <change>            # merge divergent heads
 origin conflicts [--json]           # inspect conflicts or export a plan
-origin resolve --plan <file-or-id>  # apply exact decisions
+origin resolve --plan <file-or-id> [--through <tip>]  # apply exact decisions
 origin resolve <path>...            # accept conflicted files as they are
 origin operations                   # record a draft and export an empty edit plan
 origin apply <file-or-id> [--rebase]

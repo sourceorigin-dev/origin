@@ -302,8 +302,7 @@ impl Workspace {
             println!("The working copy is on the tip of `{target}`.");
             return Ok(());
         }
-        let files = self.base_tree(working_copy.revision.base)?;
-        self.rebase_onto_tip(&mut working_copy, files, &target, structured)
+        self.rebase_onto_tip(&mut working_copy, &target, structured)
     }
 
     /// Starts a change with `description` on the tip of `target`, carrying over the
@@ -395,6 +394,20 @@ impl Workspace {
     /// edits made since, or rebases it onto the tip once the change below it
     /// landed. Returns whether it moved.
     fn follow(&mut self, working_copy: &mut WorkingCopy) -> Result<bool, WorkspaceError> {
+        let original = working_copy.id;
+        if working_copy.behind.is_none()
+            && matches!(working_copy.revision.base, Base::Revision(_))
+            && let [head] = working_copy.index.heads(working_copy.revision.change)[..]
+            && head != working_copy.id
+        {
+            let successor = self.store.get(head)?;
+            if successor.base != working_copy.revision.base {
+                self.need(&[RecordId::Revision(head)])?;
+                let conflicts = self.conflicts(&mut working_copy.index, head, &successor)?;
+                self.move_to(working_copy, head, &successor, &[], &conflicts)?;
+                *working_copy = self.snapshot()?;
+            }
+        }
         match &working_copy.behind {
             Some(Behind::Landed { target, .. }) => {
                 let base = working_copy.revision.snapshot;
@@ -408,17 +421,17 @@ impl Workspace {
             None => {}
         }
         let Base::Revision(below) = working_copy.revision.base else {
-            return Ok(false);
+            return Ok(working_copy.id != original);
         };
         let below: Revision = self.store.get(below)?;
         let [head] = working_copy.index.heads(below.change)[..] else {
-            return Ok(false);
+            return Ok(working_copy.id != original);
         };
         let Some(landing) = self.store.landing(head, &self.store.get(head)?)? else {
-            return Ok(false);
+            return Ok(working_copy.id != original);
         };
         let target = self.target_name(landing.body().target)?;
-        self.rebase_onto_tip(working_copy, below.snapshot, &target, false)?;
+        self.rebase_onto_tip(working_copy, &target, false)?;
         Ok(true)
     }
 
@@ -464,11 +477,10 @@ impl Workspace {
         )
     }
 
-    /// Rebases the working copy, made on `base`, onto the tip of `onto`.
-    pub(super) fn rebase_onto_tip(
+    /// Fetches the working copy's base if needed and rebases onto the tip of `onto`.
+    fn rebase_onto_tip(
         &mut self,
         working_copy: &mut WorkingCopy,
-        base: TreeId,
         onto: &TargetName,
         structured: bool,
     ) -> Result<(), WorkspaceError> {
@@ -479,6 +491,7 @@ impl Workspace {
         self.need(&[RecordId::Acceptance(tip.acceptance)])?;
         let state = self.store.get(tip.acceptance)?.body().state;
         let current = &working_copy.revision;
+        let base = self.base_tree(current.base)?;
         self.need_move_input(current)?;
         if let Some(remote) = self.remote()? {
             let sync = self.sync(remote);

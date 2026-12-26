@@ -235,6 +235,9 @@ enum WorkspaceCommand {
         /// JSON resolution plan, saved digest or `rev:<revision>` with the exact choices to reuse.
         #[arg(long, conflicts_with = "paths")]
         plan: Option<String>,
+        /// Apply the same exact choices up the stack through this change or revision.
+        #[arg(long, requires = "plan", value_name = "TIP")]
+        through: Option<String>,
         /// The files, as paths from the root of the repository.
         #[arg(required_unless_present = "plan")]
         paths: Vec<RepoPath>,
@@ -725,8 +728,12 @@ impl WorkspaceCommand {
             Self::Conflicts { json: true } => {
                 println!("{}", serde_json::to_string_pretty(&workspace.decisions()?)?);
             }
-            Self::Resolve { paths, plan } => match plan {
-                Some(plan) => println!("{}", workspace.apply_decisions(&plan)?),
+            Self::Resolve {
+                paths,
+                plan,
+                through,
+            } => match plan {
+                Some(plan) => println!("{}", workspace.apply_decisions(&plan, through.as_deref())?),
                 None => workspace.resolve(&paths)?,
             },
             Self::Edit { change } => workspace.edit(&change)?,
