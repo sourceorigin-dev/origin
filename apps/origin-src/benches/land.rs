@@ -810,3 +810,42 @@ fn rust_methods(bencher: Bencher<'_, '_>, count: usize) {
     assert!(run().conflicts.is_empty());
     bencher.bench_local(run);
 }
+
+#[divan::bench(args=[1,10,100,1000],sample_count=10,sample_size=1)]
+fn compose_existing(bencher: Bencher<'_, '_>, count: usize) {
+    let repo = Repo::new("[]");
+    let [old, new] = [b"old", b"new"].map(|v| EncodedObject::blob(v));
+    let entry = |file: &EncodedObject| TreeEntry {
+        kind: EntryKind::File,
+        id: file.id(),
+    };
+    let name = |i| EntryName::new(format!("file-{i}")).expect("file name");
+    let mut tree = Tree::default();
+    for i in 0..1000 {
+        tree.insert(name(i), entry(&old));
+    }
+    let base = tree.encode();
+    let mut objects = vec![base.clone(), old.clone(), new.clone()];
+    let sides: Vec<_> = (0..count)
+        .map(|i| {
+            tree.insert(name(i), entry(&new));
+            let next = tree.encode();
+            tree.insert(name(i), entry(&old));
+            let id = next.id().into();
+            objects.push(next);
+            id
+        })
+        .collect();
+    repo.store.write_all(&objects).expect("snapshots");
+    for i in 0..count {
+        tree.insert(name(i), entry(&new));
+    }
+    let run = || {
+        repo.store
+            .compose(base.id().into(), &sides)
+            .expect("compose")
+            .expect("independent")
+    };
+    assert_eq!(run().tree, tree.encode().id().into());
+    bencher.counter(ItemsCount::new(count)).bench_local(run);
+}
