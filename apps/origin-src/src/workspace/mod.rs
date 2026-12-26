@@ -131,6 +131,8 @@ struct Moving {
     /// The revision the move goes to. If it's new, it is only written once its
     /// files are checked out.
     revision: RevisionId,
+    /// Last revision the command must publish before recovery can finish the move.
+    through: RevisionId,
     why: Why,
 }
 
@@ -142,17 +144,19 @@ impl Moving {
             from: self.to,
             to: self.from,
             revision,
+            through: revision,
             why: self.why,
         }
     }
 
-    /// Parses `<from> <to> <revision> <why>`, as written.
+    /// Parses `<from> <to> <revision> <through> <why>`. Returns `None` for invalid input.
     fn parse(bytes: &[u8]) -> Option<Self> {
-        let mut fields = str::from_utf8(bytes).ok()?.trim_end().splitn(4, ' ');
+        let mut fields = str::from_utf8(bytes).ok()?.trim_end().splitn(5, ' ');
         Some(Self {
             from: fields.next()?.parse().ok()?,
             to: fields.next()?.parse().ok()?,
             revision: fields.next()?.parse().ok()?,
+            through: fields.next()?.parse().ok()?,
             why: Why::parse(fields.next()?)?,
         })
     }
@@ -164,9 +168,10 @@ impl fmt::Display for Moving {
             from,
             to,
             revision,
+            through,
             why,
         } = self;
-        writeln!(f, "{from} {to} {revision} {why}")
+        writeln!(f, "{from} {to} {revision} {through} {why}")
     }
 }
 
@@ -314,10 +319,10 @@ impl Workspace {
 
     /// Finishes the move that `moving` records, if a crash cut it short. It only
     /// touches the files the move changes whose content still matches one side of
-    /// the move. If the move's revision was written, it takes those files to the
-    /// revision and points the working copy at it. Otherwise, it takes the files
-    /// back. Files that match neither side, because they were edited since, stay as
-    /// they are. If `moving` cannot be parsed, or the move cannot be finished,
+    /// the move. If `moving.through` was written, recovery checks out `moving.to`
+    /// and points the working copy at `moving.revision`. Otherwise it restores
+    /// `moving.from`. Files that match neither side stay as they are.
+    /// If `moving` cannot be parsed, or the move cannot be finished,
     /// every file stays as it is, so a lasting error doesn't fail every command. If
     /// `moving` cannot be read, it is kept and reported.
     fn finish_move(&mut self) -> Result<(), WorkspaceError> {
@@ -343,7 +348,7 @@ impl Workspace {
             );
             return Ok(());
         };
-        let written = self.store.contains(moving.revision.into())?;
+        let written = self.store.contains(moving.through.into())?;
         let (from, to) = if written {
             (moving.from, moving.to)
         } else {
@@ -360,7 +365,7 @@ impl Workspace {
         if !written {
             self.moved()?;
             eprintln!(
-                "Took back a move of the working copy a crash cut short, before its revision was written"
+                "Took back a move of the working copy a crash cut short, before its last revision was written"
             );
             return Ok(());
         }
@@ -814,8 +819,21 @@ impl Workspace {
         unwritten: &[Vec<EncodedObject>],
         why: Why,
     ) -> Result<(), WorkspaceError> {
+        let publish = (!unwritten.is_empty()).then_some(|ws: &Self| ws.write(unwritten));
+        self.switch_with(working_copy, to, revision, to, publish, why)
+    }
+
+    fn switch_with(
+        &mut self,
+        working_copy: &WorkingCopy,
+        to: RevisionId,
+        revision: &Revision,
+        through: RevisionId,
+        publish: Option<impl FnOnce(&Self) -> Result<(), WorkspaceError>>,
+        why: Why,
+    ) -> Result<(), WorkspaceError> {
         self.may_move()?;
-        let changes = if unwritten.is_empty() {
+        let changes = if publish.is_none() {
             self.changes(working_copy.files, RecordId::Revision(to))?
         } else {
             self.store.diff(working_copy.files, revision.snapshot)?
@@ -824,7 +842,7 @@ impl Workspace {
         if let Some(file) = worktree.withheld_file(working_copy.files, revision.snapshot)? {
             return Err(WorkspaceError::WithheldFile(file));
         }
-        if changes.is_empty() && unwritten.is_empty() {
+        if changes.is_empty() && publish.is_none() {
             return self.point_at(to, why);
         }
         worktree.check_additions(&working_copy.cache, &changes)?;
@@ -832,11 +850,12 @@ impl Workspace {
             from: working_copy.files,
             to: revision.snapshot,
             revision: to,
+            through,
             why,
         };
         self.publish_moving(&moving)?;
         let checkout = self.checkout(&changes, Some(&working_copy.cache));
-        if let Err(error) = checkout.and_then(|()| self.write(unwritten)) {
+        if let Err(error) = checkout.and_then(|()| publish.map_or(Ok(()), |write| write(self))) {
             // INVARIANT: So a crash finishes taking the files back, not the move, whose
             // revision may exist. Best effort: the error says what went
             // wrong, and whichever move is left behind, the next command
@@ -1715,6 +1734,9 @@ pub enum WorkspaceError {
     /// The remote did not identify this caller.
     #[error("login needs an authenticated remote token")]
     Anonymous,
+    /// A selected stack no longer consists of unlanded, unique heads.
+    #[error("expected the current unlanded head of change {0}")]
+    StackChanged(ChangeId),
     /// A structured pull requires a current, conflict-free revision.
     #[error("structured pull requires a current, conflict-free change based directly on a target")]
     StructuredPull,
