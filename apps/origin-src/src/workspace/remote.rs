@@ -62,27 +62,13 @@ impl Workspace {
             .take_while(|dir| dir.symlink_metadata().is_err())
             .last()
             .map(Path::to_owned);
-        Self::claim(&root)?;
+        Self::claim(&root, WorkspaceError::NotEmpty)?;
         let cloned = Self::open_remote(&url, &config)
             .and_then(|remote| Self::clone_into(root.clone(), &url, remote, target, config, actor));
         if cloned.is_err() {
             let _ = Self::undo_clone(&root, created.as_deref());
         }
         cloned
-    }
-
-    /// Claims `root` for a clone by creating its `.origin`, and `root` and its
-    /// parents if missing. Fails if anything got there first, such as another clone
-    /// into it, so a clone only ever cleans up a directory it claimed.
-    fn claim(root: &Path) -> Result<(), WorkspaceError> {
-        fs::create_dir_all(root).map_err(|source| WorkspaceError::io(root, source))?;
-        let meta = root.join(Self::META_DIR);
-        match fs::create_dir(&meta) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                Err(WorkspaceError::NotEmpty(root.to_owned()))
-            }
-            claimed => claimed.map_err(|source| WorkspaceError::io(&meta, source)),
-        }
     }
 
     /// Removes what a failed clone into `root`, which it claimed, left: the topmost
@@ -439,9 +425,10 @@ mod tests {
     fn only_one_clone_claims_a_directory() {
         let dir = tempfile::tempdir().expect("a temporary directory is created");
         let root = dir.path().join("clone");
-        Workspace::claim(&root).expect("the claim is made");
+        Workspace::claim(&root, WorkspaceError::NotEmpty).expect("the claim is made");
         fs::write(root.join(".origin/remote"), "elsewhere\n").expect("the file is written");
-        let error = Workspace::claim(&root).expect_err("the claim is refused");
+        let error =
+            Workspace::claim(&root, WorkspaceError::NotEmpty).expect_err("the claim is refused");
         assert!(matches!(error, WorkspaceError::NotEmpty(_)), "{error}");
         assert!(root.join(".origin/remote").exists());
     }

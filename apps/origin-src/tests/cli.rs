@@ -600,6 +600,26 @@ fn unknown_layouts_are_never_reinitialized() {
 }
 
 #[test]
+fn init_respects_a_clone_claim_made_while_loading_the_key() {
+    let repo = Repo::new();
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
+    let key = repo.config().join("node.key");
+    let seed = fs::read(&key).expect("the temporary node has a key");
+    let (mut init, mut writer) = repo.pause_reading(dir.path(), &["init"], &key);
+    let claim = dir.path().join(".origin");
+    fs::create_dir(&claim).expect("clone claims the directory");
+    writer.write_all(&seed).expect("init reads its key");
+    drop(writer);
+    assert!(!init.wait().expect("init finishes").success());
+    assert!(
+        fs::read_dir(claim)
+            .expect("the claim remains")
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
 fn init_with_a_malformed_key_leaves_no_repository() {
     let repo = Repo::new();
     fs::write(repo.config().join("node.key"), b"short").expect("the file is written");
