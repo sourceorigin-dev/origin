@@ -1268,6 +1268,33 @@ fn a_clean_workspace_behind_its_change_is_removed() {
 }
 
 #[test]
+fn removing_a_workspace_spares_a_replacement_repository() {
+    let repo = Repo::new();
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
+    let ws = dir.path().join("other");
+    let saved = dir.path().join("saved");
+    repo.workspace(&ws, &[]);
+    fs::rename(&ws, &saved).expect("the original workspace moves aside");
+    repo.ok_in(dir.path(), &["init", "other"]);
+    let file = ws.join("precious");
+    fs::write(&file, "keep me").expect("the file is written");
+    let remove = ["workspace", "rm", ws.to_str().expect("the path is UTF-8")];
+    let pointer = ws.join(".origin/workspace");
+    let revision = fs::read(&pointer).expect("the new repository has a working copy");
+    assert!(repo.fails(&remove).contains("is not a workspace"));
+    assert_eq!(fs::read(&pointer).expect("the revision stays"), revision);
+    fs::remove_file(pointer).expect("the pointer is absent");
+    assert!(repo.fails(&remove).contains("is not a workspace"));
+    assert_eq!(fs::read_to_string(file).expect("the file stays"), "keep me");
+    assert!(ws.join(".origin/layout").exists());
+
+    fs::rename(&ws, dir.path().join("replacement")).expect("the repository moves aside");
+    fs::rename(saved, &ws).expect("the workspace returns");
+    repo.ok(&remove);
+    assert!(!ws.exists());
+}
+
+#[test]
 fn removing_a_workspace_keeps_its_work() {
     let repo = Repo::new();
     let others = tempfile::tempdir().expect("`tempfile::tempdir()` succeeds");

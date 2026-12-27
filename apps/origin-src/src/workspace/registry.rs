@@ -131,10 +131,12 @@ impl Workspace {
         if !registered.exists() {
             return Err(WorkspaceError::UnknownWorkspace(root));
         }
-        if root.join(Self::META_DIR).is_dir() {
-            drop(Self::lock_at(&root)?);
-        }
         let layout = Layout::at(root.clone());
+        self.check_removal(&layout)?;
+        if layout.file(Self::REPOSITORY).is_file() {
+            drop(Self::lock_at(&root)?);
+            self.check_removal(&layout)?;
+        }
         if layout.revision(Self::POINTER)?.is_some() {
             let mut workspace = Self::open(&root, self.config.clone(), self.store.actor())?;
             if workspace.borrows_access()? {
@@ -166,6 +168,7 @@ impl Workspace {
                 return Err(WorkspaceError::WithheldFile(file));
             }
         }
+        self.check_removal(&layout)?;
         match fs::remove_dir_all(&root) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(WorkspaceError::io(&root, error));
@@ -176,6 +179,48 @@ impl Workspace {
         self.store
             .sync_dir(&self.store.root().join(Self::REGISTRY))?;
         println!("Removed workspace {}", root.display());
+        Ok(())
+    }
+
+    /// Checks that the registered path belongs to this store. Without a store
+    /// path it must be missing or empty except for staged files in `.origin`.
+    fn check_removal(&self, layout: &Layout) -> Result<(), WorkspaceError> {
+        let root = layout.root();
+        let meta = root.join(Self::META_DIR);
+        let unknown = || WorkspaceError::UnknownWorkspace(root.to_owned());
+        let kind = |path: &Path| match path.symlink_metadata() {
+            Ok(info) => Ok(Some(info.file_type())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(WorkspaceError::io(path, error)),
+        };
+        if root.is_symlink() || meta.is_symlink() || kind(&layout.file("layout"))?.is_some() {
+            return Err(unknown());
+        }
+        let owner = layout.file(Self::REPOSITORY);
+        if let Some(file) = kind(&owner)? {
+            if !file.is_file() || Layout::read_path(&owner)? != self.store.root() {
+                return Err(unknown());
+            }
+            return Ok(());
+        }
+        for dir in [root, &meta] {
+            if kind(dir)?.is_none() {
+                continue;
+            }
+            let io = |error| WorkspaceError::io(dir, error);
+            for entry in fs::read_dir(dir).map_err(io)? {
+                let entry = entry.map_err(io)?;
+                let valid = if dir == root {
+                    entry.file_name() == Self::META_DIR && entry.file_type().map_err(io)?.is_dir()
+                } else {
+                    DurableWrite::<()>::is_temporary(&entry.file_name())
+                        && entry.file_type().map_err(io)?.is_file()
+                };
+                if !valid {
+                    return Err(unknown());
+                }
+            }
+        }
         Ok(())
     }
 
