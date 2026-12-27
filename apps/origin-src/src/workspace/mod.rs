@@ -204,6 +204,19 @@ impl Workspace {
     /// copy holds locked.
     const LOCK: &str = "lock";
 
+    /// Creates `root` and its parents as needed, then claims it for init or
+    /// clone by creating `.origin`. Returns `occupied(root)` if it already exists.
+    fn claim(root: &Path, occupied: fn(PathBuf) -> WorkspaceError) -> Result<(), WorkspaceError> {
+        fs::create_dir_all(root).map_err(|source| WorkspaceError::io(root, source))?;
+        let meta = root.join(Self::META_DIR);
+        match fs::create_dir(&meta) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                Err(occupied(root.to_owned()))
+            }
+            claimed => claimed.map_err(|source| WorkspaceError::io(&meta, source)),
+        }
+    }
+
     /// `origin init`: creates a repository in `root` with a `policy` target
     /// that makes this node the authority of `policy` and `main`, an empty
     /// `main`, and a first change on top of `main`.
@@ -220,6 +233,7 @@ impl Workspace {
         }
         // INVARIANT: First, so a key that cannot be loaded leaves no repository behind.
         let key = config.node_key()?;
+        Self::claim(&root, WorkspaceError::AlreadyInitialized)?;
         let store = Store::new(meta, Native::default()).with_actor(actor.in_workspace(&root));
         store.init()?;
 

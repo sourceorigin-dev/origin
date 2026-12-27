@@ -339,9 +339,29 @@ impl Repo {
     ) {
         let stored = self.stored_object(content);
         let object = fs::read(&stored).expect("the file is readable");
+        let (mut child, _pipe) = self.pause_reading(cwd, args, &stored);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ready() {
+            assert!(Instant::now() < deadline, "never ready");
+            // wall-clock: polls the command's state, which it reports to nothing the test can await.
+            thread::sleep(Duration::from_millis(20));
+        }
+        child.kill().expect("the process is killed");
+        child.wait().expect("the process exits");
         fs::remove_file(&stored).expect("the file is removed");
+        fs::write(&stored, object).expect("the file is written");
+        fs::set_permissions(&stored, fs::Permissions::from_mode(0o444))
+            .expect("the permissions are set");
+    }
+
+    /// Replaces `stored` with a pipe and starts `origin` in `cwd` with `args`.
+    /// Returns the child and the pipe writer. Write the contents and drop the
+    /// writer to resume the command. Panics if setup fails or the command exits
+    /// or times out before opening the pipe.
+    pub fn pause_reading(&self, cwd: &Path, args: &[&str], stored: &Path) -> (Child, fs::File) {
+        fs::remove_file(stored).expect("the file is removed");
         let fifo = Command::new("mkfifo")
-            .arg(&stored)
+            .arg(stored)
             .status()
             .expect("mkfifo runs");
         assert!(fifo.success());
@@ -353,10 +373,10 @@ impl Repo {
             .expect("the command starts");
         // wall-clock: opening the pipe blocks until the command opens it, so it is polled.
         let (opened, open) = mpsc::channel();
-        let pipe = stored.clone();
+        let pipe = stored.to_owned();
         thread::spawn(move || opened.send(OpenOptions::new().write(true).open(pipe)));
         let deadline = Instant::now() + Duration::from_secs(20);
-        let _pipe = loop {
+        let writer = loop {
             if let Ok(pipe) = open.recv_timeout(Duration::from_millis(20)) {
                 break pipe.expect("the pipe opens");
             }
@@ -369,17 +389,7 @@ impl Repo {
             );
             assert!(Instant::now() < deadline, "it never read it in time");
         };
-        while !ready() {
-            assert!(Instant::now() < deadline, "never ready");
-            // wall-clock: polls the command's state, which it reports to nothing the test can await.
-            thread::sleep(Duration::from_millis(20));
-        }
-        child.kill().expect("the process is killed");
-        child.wait().expect("the process exits");
-        fs::remove_file(&stored).expect("the file is removed");
-        fs::write(&stored, object).expect("the file is written");
-        fs::set_permissions(&stored, fs::Permissions::from_mode(0o444))
-            .expect("the permissions are set");
+        (child, writer)
     }
 }
 

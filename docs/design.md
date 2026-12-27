@@ -524,6 +524,10 @@ neither target has requirements, so a solo project lands instantly.
 `origin repo create --admin <principal>` does the same on a server and names
 a remote admin.
 
+Both `origin init` and `origin clone` claim a directory by creating
+`.origin`. If they start in the same folder, only the command that creates
+`.origin` can set up the store or clean up a failed clone.
+
 Common workflows:
 
 - **Long-running work.** `origin target new overhaul --from main` creates a
