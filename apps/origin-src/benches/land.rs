@@ -408,6 +408,8 @@ fn carry_merged(bencher: Bencher<'_, '_>, reuse: bool) {
 
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[path = "../tests/common/operations.rs"]
+mod operations;
 
 #[divan::bench(args=[1,100,500],sample_count=12,sample_size=1)]
 fn replay_decisions(bencher: Bencher<'_, '_>, count: usize) {
@@ -565,6 +567,502 @@ fn recorded_rename(bencher: Bencher<'_, '_>, count: usize) {
             .expect("rename")
     };
     assert_eq!(run().tree, expected);
+    bencher.bench_local(run);
+}
+
+#[divan::bench(consts = [false, true], args=[20,100],sample_count=3,sample_size=1)]
+fn replay_target_moves<const DELETE: bool>(bencher: Bencher<'_, '_>, count: usize) {
+    let mut dst = String::new();
+    for i in 0..2000 {
+        writeln!(dst, "line{i}").expect("line");
+    }
+    let mut src = String::new();
+    for i in 0..count + 2 {
+        writeln!(src, "call{i}").expect("line");
+    }
+    bencher
+        .with_inputs(|| {
+            let repo = common::Repo::new();
+            repo.write("dst", &dst);
+            repo.write("src", &src);
+            repo.ok(&["land"]);
+            repo.ok(&["target", "new", "feature", "--from", "main"]);
+            repo.ok(&["new", "--on", "feature"]);
+            for i in 0..count {
+                let before = 2 + i * (2000 / (count + 1));
+                if DELETE {
+                    repo.apply_operations(serde_json::json!([
+                        {"op":"move","from":"src","range":{"start":2,"count":1},"to":"dst","before":before},
+                        {"op":"replace","path":"dst","range":{"start":before+3,"count":1},"text":""}
+                    ]));
+                } else {
+                    repo.move_second_line("src", "dst", before);
+                }
+                repo.ok(&["land", "--onto", "feature"]);
+            }
+            repo.ok(&["new", "--on", "main"]);
+            repo.write("dst", &dst.replacen("line0", "LINE0", 1));
+            repo.ok(&["land"]);
+            repo
+        })
+        .bench_local_refs(|repo| {
+            assert!(
+                repo.ok(&["land", "--from", "feature", "--onto", "main"])
+                    .contains("Landed")
+            );
+        });
+}
+
+#[divan::bench(args=[20, 80], sample_count=3, sample_size=1)]
+fn replay_after_target_merges(bencher: Bencher<'_, '_>, count: usize) {
+    let merge = ["land", "--from", "feature", "--onto", "main"];
+    bencher
+        .with_inputs(|| {
+            let repo = common::Repo::new();
+            for i in 0..2000 {
+                repo.write(&format!("f{i}"), "original\n");
+            }
+            repo.write("src", "start\ncall\nend\n");
+            repo.write("dst", "head\nbody\nend\n");
+            repo.ok(&["land"]);
+            repo.ok(&["target", "new", "feature", "--from", "main"]);
+            repo.move_second_line("src", "dst", 2);
+            repo.ok(&["land"]);
+            for i in 0..count {
+                repo.ok(&["new", "--on", "feature"]);
+                repo.write(&format!("f{i}"), "edited\n");
+                repo.ok(&["land", "--onto", "feature"]);
+                repo.ok(&["new", "--on", "main"]);
+                repo.write("note", &format!("{i}\n"));
+                repo.ok(&["land"]);
+                if i + 1 < count {
+                    repo.ok(&merge);
+                }
+            }
+            repo
+        })
+        .bench_local_refs(|repo| assert!(repo.ok(&merge).contains("Landed")));
+}
+
+#[divan::bench(args=[0, 30, 100, 300], sample_count=10, sample_size=1)]
+fn replay_moves_sharing_a_line(bencher: Bencher<'_, '_>, count: usize) {
+    replay_moves(bencher, count, 0, "dst", |_| {});
+}
+
+#[divan::bench(args=[30, 100, 300], sample_count=5, sample_size=1)]
+fn replay_pending_plans(bencher: Bencher<'_, '_>, count: usize) {
+    pending_plans(bencher, count, false);
+}
+
+#[divan::bench(args=[30, 100, 300], sample_count=5, sample_size=1)]
+fn replay_after_manual_saves(bencher: Bencher<'_, '_>, count: usize) {
+    let repo = common::Repo::new();
+    repo.write("src", "start\ncall\nend\n");
+    repo.write("dst", "head\nend\n");
+    repo.write("note", "original\n");
+    repo.ok(&["land"]);
+    for i in 0..count {
+        repo.write("note", &format!("edit {i}\n"));
+        repo.ok(&["record"]);
+    }
+    repo.move_second_line("src", "dst", 2);
+    bench_replay(bencher, &repo, || {
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("other", "independent\n");
+        repo.ok(&["land"]);
+    });
+}
+
+#[divan::bench(args=[20, 200], sample_count=5, sample_size=1)]
+fn replay_after_convergence(bencher: Bencher<'_, '_>, saves_per_branch: usize) {
+    let repo = common::Repo::new();
+    let file = |i: usize| format!("d{}/f{i}", i % 40);
+    for i in 0..4_000 {
+        repo.write(&file(i), &format!("file {i}\nline\nend\n"));
+    }
+    repo.ok(&["land"]);
+    repo.write(&file(2_000), "file 2000\nline\nedited\n");
+    repo.ok(&["record"]);
+    bench_replay(bencher, &repo, || {
+        repo.ok(&["new", "--on", "main"]);
+        let change = repo.change();
+        let dir = tempfile::tempdir().expect("workspace directory");
+        let other = dir.path().join("other");
+        repo.workspace(&other, &["--change", &change]);
+        for i in 0..saves_per_branch {
+            repo.write(&file(i), "local edit\n");
+            repo.ok(&["record"]);
+            std::fs::write(other.join(file(3_999 - i)), "peer edit\n").expect("edit peer file");
+            repo.ok_in(&other, &["record"]);
+        }
+        repo.ok(&["converge", &change]);
+        repo.ok(&["land"]);
+    });
+}
+
+#[divan::bench(args=[20_000, 100_000], sample_count=5, sample_size=1)]
+fn replay_after_destination_cut(bencher: Bencher<'_, '_>, lines: usize) {
+    let repo = common::Repo::new();
+    let mut text = String::new();
+    for i in 0..lines {
+        writeln!(text, "line {i}").expect("line");
+    }
+    repo.write("src", "start\ncall\nend\n");
+    repo.write("dst", &text);
+    repo.ok(&["land"]);
+    repo.move_second_line("src", "dst", lines / 2);
+    repo.apply_operations(serde_json::json!([
+        {"op":"replace","path":"dst","range":{"start":lines-9,"count":1},"text":""}
+    ]));
+    bench_replay(bencher, &repo, || {
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("other", "independent\n");
+        repo.ok(&["land"]);
+    });
+}
+
+#[divan::bench(args=[30, 100, 300], sample_count=5, sample_size=1)]
+fn replay_pending_plans_separate_files(bencher: Bencher<'_, '_>, count: usize) {
+    pending_plans(bencher, count, true);
+}
+
+fn pending_plans(bencher: Bencher<'_, '_>, count: usize, separate: bool) {
+    let repo = common::Repo::new();
+    let mut dst = String::from("header\n");
+    for i in 0..2000 {
+        writeln!(dst, "line {i}").expect("line");
+    }
+    repo.write("dst", &dst);
+    repo.write("note", "original\n");
+    for i in 0..count {
+        if separate {
+            repo.write(&format!("dst{i}"), &dst);
+        }
+        repo.write(&format!("src{i}"), &format!("head\nmoved {i}\nend\n"));
+    }
+    repo.ok(&["land"]);
+    for i in 0..count {
+        let src = format!("src{i}");
+        if separate {
+            repo.move_second_line(&src, &format!("dst{i}"), 2);
+        } else {
+            repo.move_second_line(&src, "dst", 2 + 2 * i);
+        }
+    }
+    repo.apply_operations(serde_json::json!([
+        {"op":"replace","path":"note","range":{"start":1,"count":1},"text":"updated\n"}
+    ]));
+    bench_replay(bencher, &repo, || {
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("dst", &dst.replace("line 1999", "LINE 1999"));
+        repo.ok(&["land"]);
+    });
+}
+
+#[divan::bench(consts=[false, true], args=[0, 30, 100], sample_count=5, sample_size=1)]
+fn replay_across_targets_after_renames<const MANUAL: bool>(bencher: Bencher<'_, '_>, count: usize) {
+    let repo = common::Repo::new();
+    for i in 0..20_000 {
+        repo.write(&format!("dir/f{i}"), &i.to_string());
+    }
+    repo.write("note", "original\n");
+    repo.ok(&["land"]);
+    repo.ok(&["target", "new", "feature", "--from", "main"]);
+    repo.ok(&["new", "--on", "feature"]);
+    for i in 0..count {
+        let from = format!("dir/f{i}");
+        let to = format!("dir/g{i}");
+        if MANUAL {
+            std::fs::rename(repo.path(&from), repo.path(&to)).expect("rename file");
+        } else {
+            repo.apply_operations(serde_json::json!([{"op":"rename", "from":from, "to":to}]));
+        }
+        repo.ok(&["land", "--onto", "feature"]);
+    }
+    repo.write("note", "edited\n");
+    repo.ok(&["record"]);
+    bench_replay(bencher, &repo, || {
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("other", "independent\n");
+        repo.ok(&["land"]);
+    });
+}
+
+#[divan::bench(args=[0, 10, 40], sample_count=10, sample_size=1)]
+fn replay_after_round_trip_renames(bencher: Bencher<'_, '_>, trips: usize) {
+    replay_moves(bencher, 1, 10_000, "dst", |repo| {
+        for i in 0..trips {
+            let temp = repo.path(&format!("tmp{i}"));
+            let destination = repo.path("dst");
+            for (from, to) in [(&destination, &temp), (&temp, &destination)] {
+                std::fs::rename(from, to).expect("rename destination");
+                repo.ok(&["land"]);
+            }
+        }
+    });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Activity {
+    Edit,
+    Add,
+    DeleteAfterRename,
+    DeleteAndEditAfterRename,
+}
+
+use Activity::{Add, DeleteAfterRename, DeleteAndEditAfterRename, Edit};
+
+impl Activity {
+    fn update(self, repo: &common::Repo, i: usize, path: &str) {
+        if self == DeleteAndEditAfterRename && i % 2 == 1 {
+            repo.write(path, "edited");
+        } else {
+            std::fs::remove_file(repo.path(path)).expect("delete");
+        }
+    }
+
+    fn after_rename(self) -> bool {
+        matches!(self, DeleteAfterRename | DeleteAndEditAfterRename)
+    }
+}
+
+impl common::Repo {
+    fn rename_for_replay(&self, path: &str) {
+        self.apply_operations(serde_json::json!([{"op":"rename","from":path,"to":"renamed"}]));
+    }
+}
+
+#[divan::bench(consts=[false, true], args=[(0, false, Edit), (100, false, Edit), (0, true, Edit), (100, true, Edit), (100, false, Add), (100, true, Add), (100, false, DeleteAfterRename), (100, false, DeleteAndEditAfterRename)], sample_count=5, sample_size=1)]
+fn replay_after_unrelated_landings<const NESTED: bool>(
+    bencher: Bencher<'_, '_>,
+    (count, moved, change): (usize, bool, Activity),
+) {
+    let repo = common::Repo::new();
+    let file = |i| {
+        if NESTED {
+            format!("d{}/f{i}", i % 50)
+        } else {
+            format!("f{i}")
+        }
+    };
+    for i in 0..5000 {
+        repo.write(&file(i), "original");
+    }
+    repo.write("src", "start\ncall\nend\n");
+    repo.write("dst", "head\nbody\nend\n");
+    repo.ok(&["land"]);
+    repo.apply_operations(serde_json::json!([
+        {"op":"replace","path":"dst","range":{"start":3,"count":1},"text":"END\n"}
+    ]));
+    bench_replay(bencher, &repo, || {
+        repo.ok(&["new", "--on", "main"]);
+        if moved && change == Add {
+            repo.replace_second_line_with_move("src", "dst");
+        } else if moved {
+            repo.move_second_line("src", "dst", 2);
+        } else if change.after_rename() {
+            repo.rename_for_replay(&file(499));
+        } else {
+            repo.write("src", "start\nCALL\nend\n");
+        }
+        repo.ok(&["land"]);
+        for i in 0..count {
+            match change {
+                Edit => repo.write(&file(i), "edited"),
+                Add => repo.write(&file(5000 + i), "edited"),
+                DeleteAfterRename | DeleteAndEditAfterRename => change.update(&repo, i, &file(i)),
+            }
+            repo.ok(&["land"]);
+        }
+    });
+}
+
+#[divan::bench(consts=[false, true], args=[1, 30], sample_count=10, sample_size=1)]
+fn replay_after_edits_then_moves<const GAP: bool>(bencher: Bencher<'_, '_>, count: usize) {
+    let repo = common::Repo::new();
+    for i in 0..20_000 {
+        repo.write(&format!("f{i:05}"), "original\n");
+    }
+    let mut src = String::from("head\n");
+    for i in 0..count {
+        writeln!(src, "line {i}").expect("line");
+    }
+    repo.write("src", &src);
+    repo.write("dst", if GAP { "head\ncall\nend\n" } else { "end\n" });
+    repo.ok(&["land"]);
+    if GAP {
+        repo.write("dst", "head\ncall\nEND\n");
+    } else {
+        repo.write("f19999", "pending\n");
+    }
+    repo.ok(&["record"]);
+    bench_replay(bencher, &repo, || {
+        repo.ok(&["new", "--on", "main"]);
+        if GAP {
+            repo.write("dst", "head\nend\n");
+            repo.ok(&["record"]);
+            repo.move_second_line("src", "dst", 2);
+            repo.ok(&["land"]);
+        }
+        for i in 0..count {
+            repo.write(&format!("f{i:05}"), "edited\n");
+            if !GAP {
+                repo.ok(&["record"]);
+                repo.move_second_line("src", "dst", 1);
+            }
+            repo.ok(&["land"]);
+        }
+    });
+}
+
+#[divan::bench(args=[(1, Edit), (100, Edit), (100, Add), (100, DeleteAfterRename), (100, DeleteAndEditAfterRename)], sample_count=3, sample_size=1)]
+fn replay_lazy_pull_over_http(bencher: Bencher<'_, '_>, (count, change): (usize, Activity)) {
+    let server = common::Server::start();
+    let user = common::User::new("ada");
+    let writer = common::Repo::clone(&user, &server.url(), &[]);
+    let file = |i| format!("d{}/f{i}", i % 50);
+    for i in 0..500 {
+        writer.write(&file(i), "original");
+    }
+    writer.write("pending", "original");
+    writer.ok(&["land"]);
+    let mut next = 500;
+    bencher
+        .with_inputs(|| {
+            if change.after_rename() && writer.path("renamed").exists() {
+                std::fs::rename(writer.path("renamed"), writer.path(&file(499))).expect("reset");
+                for i in 0..count {
+                    writer.write(&file(i), "original");
+                }
+                writer.ok(&["land"]);
+            }
+            let reader = common::Repo::clone(&user, &server.url(), &[]);
+            reader.write("pending", "edited");
+            reader.ok(&["record"]);
+            if change.after_rename() {
+                writer.rename_for_replay(&file(499));
+                writer.ok(&["land"]);
+            }
+            for i in 0..count {
+                match change {
+                    Add => {
+                        writer.write(&file(next), "new");
+                        next += 1;
+                    }
+                    Edit => {
+                        let path = file(i % 50);
+                        writer.write(&path, &format!("{}!", writer.read(&path)));
+                    }
+                    DeleteAfterRename | DeleteAndEditAfterRename => {
+                        change.update(&writer, i, &file(i));
+                    }
+                }
+                assert!(writer.ok(&["land"]).contains("Landed"));
+            }
+            reader
+        })
+        .bench_local_refs(|reader| {
+            let output = reader.ok(&["pull"]);
+            assert!(output.contains("Working copy") && !output.contains("Conflicts"));
+        });
+}
+
+#[divan::bench(sample_count = 10, sample_size = 1)]
+fn replay_after_unrelated_deletion(bencher: Bencher<'_, '_>) {
+    replay_moves(bencher, 1, 10_000, "dst", |repo| {
+        std::fs::remove_file(repo.path("obsolete")).expect("remove unrelated file");
+        repo.ok(&["land"]);
+    });
+}
+
+#[divan::bench(sample_count = 10, sample_size = 1)]
+fn replay_after_unrelated_edit(bencher: Bencher<'_, '_>) {
+    replay_moves(bencher, 1, 10_000, "other-dst", |repo| {
+        repo.write("obsolete", "edited");
+        repo.ok(&["land"]);
+    });
+}
+
+#[divan::bench(sample_count = 10, sample_size = 1)]
+fn replay_after_destination_edit(bencher: Bencher<'_, '_>) {
+    replay_moves(bencher, 1, 10_000, "dst", |repo| {
+        repo.write("another", "head\nother\nend\n");
+        repo.move_second_line("another", "obsolete", 1);
+        repo.ok(&["land"]);
+        for suffix in ["extra", "footer"] {
+            repo.write("dst", &format!("{}{suffix}\n", repo.read("dst")));
+            repo.ok(&["land"]);
+        }
+    });
+}
+
+fn replay_moves(
+    bencher: Bencher<'_, '_>,
+    count: usize,
+    files: usize,
+    earlier_destination: &str,
+    prepare: impl FnOnce(&common::Repo),
+) {
+    let repo = common::Repo::new();
+    if files > 0 {
+        repo.write("obsolete", "unrelated");
+    }
+    for i in 0..files {
+        repo.write(&format!("other/{i}"), &i.to_string());
+    }
+    let mut dst = String::from("header\n");
+    for i in 0..2000 {
+        writeln!(dst, "line {i}").expect("line");
+    }
+    if earlier_destination != "dst" {
+        repo.write(earlier_destination, &dst);
+        dst.push_str("shared();\n");
+    }
+    repo.write("dst", &format!("{dst}end\n"));
+    for i in 0..=count {
+        repo.write(
+            &format!("src{i}"),
+            &format!("head\nmoved {i}\nshared();\nend\n"),
+        );
+    }
+    repo.ok(&["land"]);
+    let insert = |i: usize, before: usize, to: &str| {
+        repo.apply_operations(serde_json::json!([{
+            "op":"move", "from":format!("src{i}"), "range":{"start":2, "count":2},
+            "to":to, "before":before
+        }]));
+    };
+    insert(count, 2, "dst");
+    bench_replay(bencher, &repo, || {
+        for i in 0..count {
+            repo.ok(&["new", "--on", "main"]);
+            insert(i, 2002 + 2 * i, earlier_destination);
+            repo.ok(&["land"]);
+        }
+        prepare(&repo);
+    });
+}
+
+fn bench_replay(bencher: Bencher<'_, '_>, repo: &common::Repo, advance: impl FnOnce()) {
+    let store = Store::new(repo.path(".origin"), Native::default());
+    let id: origin_shared::RevisionId = repo.revision().parse().expect("revision ID");
+    let pending = store.get(id).expect("pending");
+    let base = store.base_snapshot(pending.base).expect("base");
+    advance();
+    let tip = store
+        .head(&TargetName::MAIN)
+        .expect("read head")
+        .expect("main")
+        .acceptance;
+    let onto = store.get(tip).expect("acceptance").body().state;
+    let run = || {
+        store
+            .replay_transfers(base, &pending, onto, Some(tip), || {
+                origin_src::tree::OnConflict::KeepOurs
+            })
+            .expect("replay")
+    };
+    assert!(run().conflicts.is_empty());
     bencher.bench_local(run);
 }
 
