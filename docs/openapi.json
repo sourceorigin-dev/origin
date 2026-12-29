@@ -3775,6 +3775,7 @@
           "target",
           "seq",
           "state",
+          "path_changes",
           "landed",
           "evidence",
           "timestamp"
@@ -3793,6 +3794,10 @@
               "$ref": "#/components/schemas/Source"
             },
             "description": "What landed."
+          },
+          "path_changes": {
+            "$ref": "#/components/schemas/PathChanges",
+            "description": "How file names changed relative to `prev`, as checked by the authority."
           },
           "policy": {
             "oneOf": [
@@ -4756,6 +4761,16 @@
           "type": "string"
         }
       },
+      "PathChanges": {
+        "type": "string",
+        "description": "Changes to the set of paths, excluding possible file exchanges.",
+        "enum": [
+          "unknown",
+          "stable",
+          "added",
+          "removed"
+        ]
+      },
       "Paths": {
         "type": "object",
         "description": "Source and destination path keys.",
@@ -5294,6 +5309,32 @@
                 "description": "Replace a conflict with bytes in the result."
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Write a file renamed from another path in the same batch, possibly with edits.",
+            "required": [
+              "write_from"
+            ],
+            "properties": {
+              "write_from": {
+                "$ref": "#/components/schemas/Paths",
+                "description": "Write a file renamed from another path in the same batch, possibly with edits."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Delete lines without inserting or editing other text in this file.",
+            "required": [
+              "delete_lines"
+            ],
+            "properties": {
+              "delete_lines": {
+                "$ref": "#/components/schemas/Digest",
+                "description": "Delete lines without inserting or editing other text in this file."
+              }
+            }
           }
         ],
         "description": "One edit in a recipe."
@@ -5403,7 +5444,8 @@
           "paths",
           "start",
           "count",
-          "before"
+          "before",
+          "replaced"
         ],
         "properties": {
           "before": {
@@ -5422,7 +5464,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Paths",
-                "description": "Paths in the plan input if a rebase renamed either file."
+                "description": "Paths in the plan input if the batch or a rebase renamed either file."
               },
               {
                 "type": "null"
@@ -5432,6 +5474,12 @@
           "paths": {
             "$ref": "#/components/schemas/Paths",
             "description": "Files affected."
+          },
+          "replaced": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of existing destination lines replaced immediately before\nthe gap, or zero for an insertion.",
+            "minimum": 0
           },
           "start": {
             "type": "integer",

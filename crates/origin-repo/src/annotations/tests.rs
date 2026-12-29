@@ -59,6 +59,7 @@ pub(super) fn revision_on_state(
         seq: 0,
         prev: None,
         state: build(store, state),
+        path_changes: origin_shared::object::PathChanges::Unknown,
         landed: Vec::new(),
         evidence: Vec::new(),
         policy: None,

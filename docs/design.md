@@ -137,12 +137,22 @@ struct AcceptanceBody {
     seq: u64,                       // 0 for a target's first acceptance
     prev: Option<AcceptanceId>,     // None exactly when seq is 0
     state: TreeId,                  // the target's snapshot after this landing
+    path_changes: PathChanges,      // checked against the previous snapshot
     landed: Vec<Source>,            // a revision, or another target's acceptance
     evidence: Vec<StatementId>,     // the statements the policy relied on
     policy: Option<AcceptanceId>,   // the policy in force; None only for policy's first
     timestamp: Timestamp,
 }
 ```
+
+The pre-0.1.0 acceptance format adds one byte after the tree ID.
+The authority signs how the set of paths changed since the previous
+snapshot. A value of `1` means it stayed the same, `2` means paths were
+only added and `3` means paths were only removed. Existing files can
+also have edits. With `0`, readers compare the trees as needed.
+This changes every acceptance ID, including the first one.
+Earlier draft repositories have no migration. Use matching versions
+of the CLI, SDK, server and CI plugin.
 
 **Why no global log.** A single ordered log of every operation needs one
 sequencer, which offline nodes can't reach. It also breaks partial

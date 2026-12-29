@@ -9,10 +9,12 @@
 //! and the stack's records. After a landing, the working copy follows its
 //! change (see "Behind" in `docs/design.md`).
 
+use std::collections::HashSet;
 use std::{mem, slice};
 
 use origin_shared::api::{LandRequest, Landings, NewTarget};
 use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
+use origin_shared::object::work::{Step, Work};
 use origin_shared::{
     Base, ChangeId, EncodedObject, Record, RecordId, Revision, RevisionId, Source, TargetName,
     TreeId,
@@ -51,8 +53,8 @@ impl Workspace {
             proposal: Proposal::Change(change),
             onto: Some(onto.clone()),
         };
-        let Landings { onto, landings } = match self.remote_queue(&onto)? {
-            Some(remote) => {
+        let Landings { onto, landings } =
+            if let Some(remote) = self.remote_queue(&onto)? {
                 let sync = self.sync(remote);
                 Self::print_unsent(&sync.push(&[change])?);
                 let landed = remote.land(&request)?;
@@ -66,11 +68,13 @@ impl Workspace {
                 ));
                 sync.fetch_changes(&changes)?;
                 landed
-            }
-            None => self
-                .service(Some(mem::take(&mut working_copy.index)))
-                .land(&Caller::Owner, &request)?,
-        };
+            } else {
+                if self.remote()?.is_some() {
+                    self.need_stack(&working_copy.index, change, &onto)?;
+                }
+                self.service(Some(mem::take(&mut working_copy.index)))
+                    .land(&Caller::Owner, &request)?
+            };
         for landing in &landings {
             self.print_landing(landing, &onto)?;
         }
@@ -83,6 +87,43 @@ impl Workspace {
             self.start_on(&mut working_copy, &onto, "", base)?;
         } else {
             self.follow(&mut working_copy)?;
+        }
+        Ok(())
+    }
+
+    fn need_stack(
+        &self,
+        index: &Index,
+        mut change: ChangeId,
+        onto: &TargetName,
+    ) -> Result<(), WorkspaceError> {
+        let mut seen = HashSet::new();
+        while seen.insert(change) {
+            let head = Self::single_head(index, change)?;
+            let revision = self.store.get(head)?;
+            if self
+                .store
+                .landing(head, &revision)?
+                .is_some_and(|a| a.body().target == onto.id())
+            {
+                break;
+            }
+            self.need(&[RecordId::Revision(head), revision.base.into()])?;
+            self.need_move_input(&revision)?;
+            let Base::Revision(below) = revision.base else {
+                break;
+            };
+            change = self.store.get(below)?.change;
+        }
+        Ok(())
+    }
+
+    fn need_move_input(&self, current: &Revision) -> Result<(), WorkspaceError> {
+        if let Work::Plan(recipe) = &current.work
+            && recipe.steps.iter().any(|s| matches!(s, Step::Move(_)))
+            && let Some((parent, prior)) = self.store.plan_input(current, recipe)?
+        {
+            self.need(&[RecordId::Revision(parent), prior.base.into()])?;
         }
         Ok(())
     }

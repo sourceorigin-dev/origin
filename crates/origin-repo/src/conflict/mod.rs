@@ -32,7 +32,7 @@ use crate::store::{Store, StoreError};
 use crate::tree::{Merge, Snapshots};
 
 pub(crate) use identity::{Locations, Origin};
-pub(crate) use lines::{Render, TextMerge};
+pub(crate) use lines::{BlockChoice, Render, TextMerge};
 
 /// A path a merge left conflicted, and the entry it wrote there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,11 +130,16 @@ impl Conflicts {
             .map(|entry| (&entry.path, entry.hunks.as_slice()))
     }
 
-    fn get(&self, path: &RepoPath) -> Option<&Conflicted> {
-        self.0
-            .binary_search_by(|entry| entry.path.cmp(path))
-            .ok()
-            .map(|i| &self.0[i])
+    fn position(&self, path: &RepoPath) -> Option<usize> {
+        self.0.binary_search_by(|entry| entry.path.cmp(path)).ok()
+    }
+
+    pub(crate) fn get(&self, path: &RepoPath) -> Option<&Conflicted> {
+        self.position(path).map(|i| &self.0[i])
+    }
+
+    pub(crate) fn get_mut(&mut self, path: &RepoPath) -> Option<&mut Conflicted> {
+        self.position(path).map(|i| &mut self.0[i])
     }
 
     pub(crate) fn difference<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a RepoPath> {

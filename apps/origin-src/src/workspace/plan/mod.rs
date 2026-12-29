@@ -3,20 +3,20 @@
 mod operations;
 pub use operations::{Operation, OperationPlan};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use origin_shared::landing::ConflictHunk;
-use origin_shared::object::work::{Choice, Recipe, Step, Work};
+use origin_shared::object::work::{Choice, Paths, Recipe, Step, Work};
 use origin_shared::{
     Digest, EncodedObject, EntryKind, EntryName, Record, RecordId, RepoPath, Revision, RevisionId,
     Tree, TreeEntry, TreeId,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Conflicts, Why, WorkingCopy, Workspace};
+use super::{Conflicts, Why, WorkingCopy, Workspace, WorkspaceError};
 use crate::store::Store;
 use crate::tree::{FileChange, Snapshots};
 
@@ -184,13 +184,19 @@ impl Workspace {
         ids.dedup();
         let mut trees = Vec::with_capacity(ids.len());
         let mut transfers = BTreeMap::new();
-        let mut endpoints = BTreeSet::new();
+        let mut destinations = BTreeSet::new();
+        let mut origins = BTreeMap::new();
         self.need(
             &ids.iter()
                 .copied()
                 .map(RecordId::Revision)
                 .collect::<Vec<_>>(),
         )?;
+        let incompatible = |id: RevisionId| {
+            anyhow::anyhow!(
+                "cannot combine {id} without losing intermediate edits. Land this revision separately"
+            )
+        };
         for &id in &ids {
             let revision = self.store.get(id)?;
             ensure!(
@@ -202,45 +208,172 @@ impl Workspace {
                 "unresolved conflicts in {id}"
             );
             trees.push(revision.snapshot);
+            let revision = self
+                .store
+                .replay_replacements(&revision)?
+                .ok_or_else(|| incompatible(id))?;
             if let Work::Plan(recipe) = &revision.work {
                 let mut originals = BTreeMap::new();
+                let mut predecessor = None;
                 if recipe.input != copy.files {
                     let Some((parent, prior)) = self.store.plan_input(&revision, recipe)? else {
+                        if recipe
+                            .steps
+                            .iter()
+                            .any(|step| matches!(step, Step::Move(_)))
+                        {
+                            return Err(incompatible(id));
+                        }
                         continue;
                     };
                     self.need(&[RecordId::Revision(parent), prior.base.into()])?;
                     originals = self.store.edited_sources(&prior, &revision, recipe)?;
+                    predecessor = Some(prior.work);
                 }
                 let draft = self.store.transfer_inputs(copy.files, recipe)?;
-                for step in &recipe.steps {
+                let mut renamed_sources = BTreeMap::new();
+                if let Some(Work::Plan(previous)) = predecessor
+                    && previous.input == copy.files
+                {
+                    let sources: BTreeSet<_> = recipe
+                        .steps
+                        .iter()
+                        .filter_map(|s| match s {
+                            Step::Move(t) => Some(t.paths.from),
+                            _ => None,
+                        })
+                        .collect();
+                    for step in previous.steps {
+                        if let Step::Rename(p) | Step::WriteFrom(p) = &step
+                            && sources.contains(&p.to)
+                            && draft.get(&p.from).is_some_and(|f| f.new.is_none())
+                            && draft.get(&p.to).is_some_and(|f| f.old.is_none())
+                        {
+                            renamed_sources.insert(p.to, step);
+                        }
+                    }
+                }
+                let plan_renames: BTreeMap<_, _> = recipe
+                    .steps
+                    .iter()
+                    .filter_map(|step| match step {
+                        Step::Rename(p) | Step::WriteFrom(p) => Some((p.to, p.from)),
+                        _ => None,
+                    })
+                    .collect();
+                for step in recipe.steps.iter().chain(renamed_sources.values()) {
                     let paths = match step {
-                        Step::Move(t) => &t.paths,
-                        Step::Rename(paths) => paths,
+                        Step::Move(t) => {
+                            destinations.insert(t.original.as_ref().unwrap_or(&t.paths).to);
+                            &t.paths
+                        }
+                        Step::Rename(p) | Step::WriteFrom(p) => p,
                         _ => continue,
                     };
-                    let inputs = [paths.from, paths.to].map(|key| draft.get(&key).cloned());
-                    let mut step = step.clone();
-                    if let Step::Move(t) = &mut step {
-                        t.original = None;
-                    }
+                    let mut inputs = [paths.from, paths.to].map(|key| draft.get(&key).cloned());
+                    let (step, from, movement) = if let Step::Move(t) = step {
+                        let mut t = t.clone();
+                        if let Some(src) = &inputs[0] {
+                            if let Some(Step::Rename(p) | Step::WriteFrom(p)) =
+                                renamed_sources.get(&paths.from)
+                            {
+                                t.paths.from = p.from;
+                            }
+                            if let Some(file) = draft.get(&t.paths.from)
+                                && file.map_to_base(&self.store, src.new, &mut t, true)?
+                            {
+                                inputs[0] = None;
+                            }
+                        }
+                        let input = t.original.as_ref().unwrap_or(&t.paths).to;
+                        let renamed_to = plan_renames
+                            .get(&t.paths.to)
+                            .copied()
+                            .filter(|&to| t.replaced > 0 || input == to);
+                        if t.replaced > 0
+                            && let Some(to) = renamed_to
+                        {
+                            if let Some(dst) = draft.get(&to) {
+                                let contents = draft.get(&input).and_then(|f| f.new);
+                                ensure!(
+                                    dst.map_to_base(&self.store, contents, &mut t, false)?,
+                                    incompatible(id)
+                                );
+                            }
+                            inputs[1] = None;
+                        } else if let Some(dst) = &inputs[1]
+                            && dst.map_to_base(&self.store, dst.new, &mut t, false)?
+                        {
+                            inputs[1] = None;
+                        }
+                        t.original = renamed_to.map(|to| Paths {
+                            from: t.paths.from,
+                            to,
+                        });
+                        let movement = (t.start, t.count, t.paths.to, t.before);
+                        let from = t.paths.from;
+                        (Step::Move(t), from, Some(movement))
+                    } else {
+                        if matches!(step, Step::WriteFrom(_)) {
+                            origins.insert(paths.to, paths.from);
+                        }
+                        if renamed_sources.get(&paths.to) == Some(step) {
+                            inputs = [None, None];
+                        }
+                        (Step::Rename(paths.clone()), paths.from, None)
+                    };
                     let (prev, prior, sources) = transfers
-                        .entry(paths.from)
+                        .entry((from, movement))
                         .or_insert_with(|| (step.clone(), inputs.clone(), BTreeMap::new()));
                     ensure!(
-                        prev == &step
-                            && prior == &inputs
-                            && (!sources.is_empty()
-                                || endpoints.insert(paths.from) && endpoints.insert(paths.to)),
+                        prev == &step && prior == &inputs,
                         "competing transfers in {id}"
                     );
-                    sources.insert(id, originals.remove(&paths.from));
+                    sources.insert(id, originals.get(&paths.from).copied());
                 }
             }
         }
-        let merge = self
+        let mut incoming = BTreeMap::new();
+        let mut endpoints = BTreeMap::new();
+        let mut renamed = BTreeMap::new();
+        for (step, _, sources) in transfers.values() {
+            let paths = match step {
+                Step::Rename(p) => {
+                    destinations.insert(p.to);
+                    renamed.insert(p.to, sources);
+                    p
+                }
+                Step::Move(t) => {
+                    incoming.entry(t.paths.to).or_insert_with(Vec::new).push(t);
+                    destinations.insert(t.paths.to);
+                    &t.paths
+                }
+                _ => continue,
+            };
+            for key in [paths.from, paths.to] {
+                if let Some(other) = endpoints.insert(key, sources)
+                    && let Some(id) = other
+                        .keys()
+                        .find(|id| !sources.contains_key(*id))
+                        .or_else(|| sources.keys().find(|id| !other.contains_key(*id)))
+                {
+                    anyhow::bail!("competing transfers in batch at revision {id}");
+                }
+            }
+        }
+        let mut merge = self
             .store
             .compose(copy.files, &trees)?
             .context("cannot combine revisions, check access and overlapping paths")?;
+        for (i, &id) in ids.iter().enumerate() {
+            let peers = trees[..i].iter().chain(&trees[i + 1..]).copied();
+            self.store
+                .reconcile_writes(copy.files, &self.store.get(id)?, peers, &mut merge)?;
+            ensure!(
+                merge.conflicts.is_empty(),
+                "competing transfer and edit in {id}"
+            );
+        }
         ensure!(merge.tree != copy.files, "unchanged plan");
         if !transfers.is_empty() {
             let mut snapshots = Snapshots::new(&self.store);
@@ -249,7 +382,17 @@ impl Workspace {
             for (&id, &tree) in ids.iter().zip(&trees) {
                 for change in self.store.diff(copy.files, tree)? {
                     let key = Recipe::key(&change.path);
-                    if endpoints.contains(&key) {
+                    let replaced = change.new.is_some()
+                        && matches!(transfers.get(&(key, None)), Some((Step::Rename(_), _, sources)) if !sources.contains_key(&id));
+                    ensure!(
+                        !replaced
+                            && renamed
+                                .get(&key)
+                                .is_none_or(|sources| sources.contains_key(&id)),
+                        "competing transfers at {} in {id}",
+                        change.path
+                    );
+                    if endpoints.contains_key(&key) {
                         edits.insert((id, key), change);
                     }
                 }
@@ -263,18 +406,62 @@ impl Workspace {
                 let Some(first) = pending.next() else {
                     continue;
                 };
-                ensure!(
-                    pending.all(|pair| pair == first),
-                    "competing transfers after rebase"
-                );
-                let [Some(src), dst] = first else { continue };
+                let [src, dst] = first;
+                for [other, peer] in pending {
+                    ensure!(src == other, "competing transfers after rebase");
+                    if dst != peer {
+                        if t.replaced > 0
+                            && let Some(file) = dst.or(peer)
+                            && (dst.is_none() || peer.is_none())
+                            && file.keeps_replacement(&self.store, t)?
+                        {
+                            continue;
+                        }
+                        let (Some(a), Some(b)) = (dst, peer) else {
+                            anyhow::bail!("competing transfers after rebase");
+                        };
+                        if let Some(moves) = incoming.remove(&t.paths.to) {
+                            ensure!(
+                                merge.share_insertions(&mut snapshots, a, b.new, &moves)?,
+                                "competing transfers after rebase"
+                            );
+                        }
+                    }
+                }
                 let Some(dst) = dst
                     .cloned()
                     .or_else(|| inputs[1].as_ref().map(FileChange::unchanged))
                 else {
+                    for &id in ids.iter().filter(|id| !sources.contains_key(*id)) {
+                        if let Some(peer) = edits.get(&(id, t.paths.to)) {
+                            ensure!(
+                                peer.keeps_replacement(&self.store, t)?,
+                                "competing move and edit at {}",
+                                peer.path
+                            );
+                        }
+                    }
                     continue;
                 };
-                let from = snapshots.entry_at(merge.tree, &src.path)?;
+                if t.paths.from != t.paths.to && destinations.contains(&t.paths.from) {
+                    for id in ids.iter().filter(|id| !sources.contains_key(*id)) {
+                        if let Some(peer) = edits.get(&(*id, t.paths.to)) {
+                            ensure!(
+                                merge.keeps_insertion(&mut snapshots, &dst, peer.new)?,
+                                "competing move and insertion at {}",
+                                dst.path
+                            );
+                        }
+                    }
+                }
+                let Some(src) = src else { continue };
+                let remaining =
+                    if let Some((Step::Rename(p), _, _)) = transfers.get(&(t.paths.from, None)) {
+                        sources.keys().find_map(|&id| edits.get(&(id, p.to)))
+                    } else {
+                        None
+                    };
+                let from = snapshots.entry_at(merge.tree, &remaining.unwrap_or(src).path)?;
                 let target = if inputs[1].is_none() {
                     dst.old
                 } else if dst.old == dst.new {
@@ -291,7 +478,7 @@ impl Workspace {
                         continue;
                     }
                     let current = edits.get(&(id, t.paths.from)).map_or(src.old, |c| c.new);
-                    if current != from && from.is_some() {
+                    if current != from {
                         let destination = edit
                             .filter(|_| dst.old != dst.new)
                             .map_or(target, |c| c.new);
@@ -311,21 +498,22 @@ impl Workspace {
                 }
             }
             for ((id, key), change) in &edits {
-                if let Some((step, [source, destination], sources)) = transfers.get(key)
-                    && !sources.contains_key(id)
+                for (_, (step, [source, destination], sources)) in transfers
+                    .range((*key, None)..)
+                    .take_while(|((from, _), _)| from == key)
                 {
+                    if sources.contains_key(id) {
+                        continue;
+                    }
                     let (removed, changed_source) = match step {
                         Step::Move(t) => {
                             let Some(&mover) = sources.keys().next() else {
                                 continue;
                             };
-                            let Some(dst) = edits
+                            let dst = edits
                                 .get(&(mover, t.paths.to))
                                 .cloned()
-                                .or_else(|| destination.as_ref().map(FileChange::unchanged))
-                            else {
-                                continue;
-                            };
+                                .or_else(|| destination.as_ref().map(FileChange::unchanged));
                             let src = edits.get(&(mover, *key));
                             let mut removed = false;
                             for &original in sources.values() {
@@ -334,7 +522,7 @@ impl Workspace {
                                     change.old,
                                     change.new,
                                     t,
-                                    src.map(|src| (src, &dst, original)),
+                                    src.zip(dst.as_ref()).map(|(src, dst)| (src, dst, original)),
                                 )?;
                                 if removed {
                                     break;
@@ -342,7 +530,7 @@ impl Workspace {
                             }
                             (removed, src.is_some())
                         }
-                        _ => (change.new.is_none(), true),
+                        _ => (true, true),
                     };
                     ensure!(
                         !removed
@@ -355,25 +543,421 @@ impl Workspace {
                 }
             }
         }
+        let mut moves = Vec::new();
+        for (step, inputs, sources) in transfers.into_values() {
+            if inputs.iter().any(Option::is_some) {
+                if matches!(step, Step::Move(_))
+                    && let Some(&id) = sources.keys().next()
+                {
+                    return Err(incompatible(id));
+                }
+                continue;
+            }
+            if !matches!(&step, Step::Rename(p) if origins.contains_key(&p.to)) {
+                moves.push(step);
+            }
+        }
         self.store.write_all(&merge.objects)?;
+        let changes = self.store.diff(copy.files, merge.tree)?;
+        let mut steps = self.writes(&changes, &origins, false)?;
+        steps.extend(moves);
+        let claimed: HashMap<_, _> = steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Rename(p) | Step::WriteFrom(p) => Some((p.from, p.to)),
+                _ => None,
+            })
+            .collect();
+        let mut removed = HashMap::new();
+        let mut reserved = HashSet::new();
+        for file in &changes {
+            let Some(entry) = file.old else { continue };
+            if let Some(&to) = claimed.get(&Recipe::key(&file.path)) {
+                reserved.insert(to);
+            } else if file.new.is_none() {
+                removed
+                    .entry(entry)
+                    .or_insert_with(Vec::new)
+                    .push(&file.path);
+            }
+        }
+        let copies: Vec<_> = changes
+            .iter()
+            .filter_map(|file| Some((file, removed.get(&file.new?)?)))
+            .filter(|(file, _)| !reserved.contains(&Recipe::key(&file.path)))
+            .collect();
+        for (&id, &tree) in ids.iter().zip(&trees) {
+            let mut snapshots = Snapshots::new(&self.store);
+            for &(file, paths) in &copies {
+                if snapshots.entry_at(tree, &file.path)? != file.new {
+                    continue;
+                }
+                for path in paths {
+                    if snapshots.entry_at(tree, path)?.is_some() {
+                        return Err(incompatible(id));
+                    }
+                }
+            }
+        }
         let digest = Digest::of(&serde_json::to_vec(&ids)?);
-        let mut steps = self.writes(copy.files, merge.tree)?;
-        steps.extend(
-            transfers
-                .into_values()
-                .filter_map(|(step, inputs, _)| inputs.iter().all(Option::is_none).then_some(step)),
-        );
         self.commit_edit(copy, merge.tree, digest, steps)?;
         Ok(digest)
     }
 
-    fn writes(&self, before: TreeId, after: TreeId) -> Result<Vec<Step>> {
-        Ok(self
+    /// Compare exchanges with both sides of a pull and the intervening saves.
+    /// Stop at the last move or clean pull touching any name in the chain.
+    /// Keep later exchanges and transfers to names outside the conflict.
+    fn exclude_resolving_moves(
+        &self,
+        copy: &mut WorkingCopy,
+        changes: &[FileChange],
+        origins: &mut BTreeMap<Digest, Digest>,
+    ) -> Result<(), WorkspaceError> {
+        enum Compare {
+            RestoredFiles,
+            SavedRotation,
+            SavedExchange,
+        }
+
+        let mut groups: Vec<_> =
+            FileChange::rename_groups(origins.iter().map(|(&to, &from)| (from, to)))
+                .map(|(_, group)| group)
+                .collect();
+        let moved: BTreeSet<_> = groups.iter().flatten().copied().collect();
+        let edits: BTreeMap<_, _> = changes
+            .iter()
+            .map(|file| (Recipe::key(&file.path), file))
+            .filter(|(key, _)| moved.contains(key))
+            .collect();
+        let mut prior = copy.revision.clone();
+        let mut id = copy.id;
+        let mut saves = Vec::new();
+
+        while let [parent_id] = prior.predecessors[..] {
+            if groups.is_empty() {
+                break;
+            }
+            let parent: Revision = self.store.get(parent_id)?;
+            if parent.change != prior.change {
+                break;
+            }
+            let revision_id = std::mem::replace(&mut id, parent_id);
+            let current = std::mem::replace(&mut prior, parent);
+            if prior.base == current.base {
+                if let Work::Plan(plan) = &current.work
+                    && plan.input == prior.snapshot
+                {
+                    let renamed: BTreeSet<_> = plan
+                        .steps
+                        .iter()
+                        .filter_map(|step| match step {
+                            Step::Rename(p) | Step::WriteFrom(p) => Some([p.from, p.to]),
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect();
+                    groups.retain(|group| !group.iter().any(|key| renamed.contains(key)));
+                }
+                saves.push((revision_id, current.snapshot));
+                continue;
+            }
+            let carried: BTreeSet<_> = self
+                .conflicts(&mut copy.index, parent_id, &prior)?
+                .paths()
+                .into_iter()
+                .collect();
+            let paths = self
+                .conflicts(&mut copy.index, revision_id, &current)?
+                .paths();
+            let mut conflicts: BTreeMap<_, _> = paths
+                .into_iter()
+                .map(|path| (Recipe::key(&path), path))
+                .collect();
+            let mut snapshots = Snapshots::new(&self.store);
+            let mut pulled = BTreeSet::new();
+            if prior.snapshot != current.snapshot {
+                self.need(&[
+                    RecordId::Revision(parent_id),
+                    RecordId::Revision(revision_id),
+                ])?;
+                for (&key, file) in &edits {
+                    if snapshots.entry_at(current.snapshot, &file.path)?
+                        != snapshots.entry_at(prior.snapshot, &file.path)?
+                    {
+                        pulled.insert(key);
+                    }
+                }
+            }
+            let mut pending = BTreeMap::new();
+            for group in &groups {
+                let disputed = group.iter().any(|key| conflicts.contains_key(key));
+                for &key in group {
+                    if disputed && pulled.contains(&key) {
+                        conflicts
+                            .entry(key)
+                            .or_insert_with(|| edits[&key].path.clone());
+                    }
+                    if let Some(&from) = origins.get(&key) {
+                        pending.insert(key, from);
+                    }
+                }
+            }
+            let relevant = |to: &Digest, from: &Digest| {
+                conflicts.contains_key(to)
+                    && conflicts.contains_key(from)
+                    && (!carried.contains(&conflicts[to]) || !carried.contains(&conflicts[from]))
+            };
+            if !saves.is_empty() && pending.iter().any(|(to, from)| relevant(to, from)) {
+                self.need(&[current.base.into(), RecordId::Revision(parent_id)])?;
+                let target = self.store.base_snapshot(current.base)?;
+                self.need(&[prior.base.into()])?;
+                let before = self.store.base_snapshot(prior.base)?;
+                let mut files = BTreeMap::new();
+                for (&key, path) in &conflicts {
+                    let change = FileChange {
+                        old: snapshots.entry_at(target, path)?,
+                        new: snapshots.entry_at(
+                            if carried.contains(path) {
+                                before
+                            } else {
+                                prior.snapshot
+                            },
+                            path,
+                        )?,
+                        path: path.clone(),
+                    };
+                    files.insert(key, change);
+                }
+                let rotations =
+                    FileChange::manual_renames(files.values().filter(|f| f.old != f.new));
+                let edges = pending
+                    .iter()
+                    .chain(&rotations)
+                    .filter(|(to, from)| relevant(to, from))
+                    .map(|(&to, &from)| (from, to));
+                let mut excluded = BTreeSet::new();
+                'group: for (_, group) in FileChange::rename_groups(edges) {
+                    if !group.iter().any(|key| pending.contains_key(key))
+                        || !group.iter().any(|key| rotations.contains_key(key))
+                    {
+                        continue;
+                    }
+                    let mut versions = HashSet::new();
+                    for key in &group {
+                        let file = &files[key];
+                        let pulled = snapshots.entry_at(current.snapshot, &file.path)?;
+                        versions.extend([file.old, file.new, pulled].into_iter().flatten());
+                    }
+                    let mut exchanged = group.iter().filter_map(|key| edits.get(key)?.old);
+                    let edited = exchanged.clone().any(|entry| !versions.contains(&entry));
+                    let authored = edited && exchanged.all(|entry| !versions.contains(&entry));
+                    let refilling = group
+                        .iter()
+                        .any(|key| pending.contains_key(key) && edits[key].old.is_none());
+                    let mut side = |tree, compare| -> Result<_, WorkspaceError> {
+                        let mut draft = true;
+                        let mut landed = true;
+                        let mut matched = 0;
+                        for key in &group {
+                            let file = &files[key];
+                            let entry = snapshots.entry_at(tree, &file.path)?;
+                            if matches!(compare, Compare::RestoredFiles) {
+                                if refilling && entry.is_none() {
+                                    continue;
+                                }
+                            } else if entry.is_some_and(|e| !versions.contains(&e)) {
+                                continue;
+                            } else if matches!(compare, Compare::SavedExchange)
+                                && !edits.contains_key(key)
+                            {
+                                let pulled = snapshots.entry_at(current.snapshot, &file.path)?;
+                                if entry.is_none() || edited && entry != pulled {
+                                    continue;
+                                }
+                            }
+                            matched += usize::from(entry.is_some());
+                            draft &= entry == file.new;
+                            landed &= entry == file.old;
+                        }
+                        let required = match compare {
+                            Compare::SavedExchange if authored => 0,
+                            Compare::SavedExchange if edited && tree == copy.revision.snapshot => 1,
+                            _ => 2,
+                        };
+                        if matched < required {
+                            return Ok((false, false));
+                        }
+                        Ok((draft, landed))
+                    };
+                    let (draft, landed) = side(copy.files, Compare::RestoredFiles)?;
+                    for &(revision, tree) in &saves {
+                        self.need(&[RecordId::Revision(revision)])?;
+                        let compare = if draft || landed {
+                            Compare::SavedRotation
+                        } else {
+                            Compare::SavedExchange
+                        };
+                        let (was_draft, was_landed) = side(tree, compare)?;
+                        if was_draft || was_landed {
+                            let candidate = self.store.get(revision)?;
+                            let open = self.conflicts(&mut copy.index, revision, &candidate)?;
+                            if open
+                                .paths()
+                                .iter()
+                                .any(|path| group.contains(&Recipe::key(path)))
+                            {
+                                continue;
+                            }
+                            if !draft && !landed || draft && was_draft || landed && was_landed {
+                                continue 'group;
+                            }
+                            break;
+                        }
+                    }
+                    excluded.extend(group);
+                }
+                origins.retain(|to, from| {
+                    !pending.contains_key(to) || !excluded.contains(to) || !excluded.contains(from)
+                });
+            }
+            let clean = |key: &Digest| pulled.contains(key) && !conflicts.contains_key(key);
+            groups.retain(|group| {
+                !group
+                    .iter()
+                    .any(|to| clean(to) || pending.get(to).is_some_and(|from| relevant(to, from)))
+            });
+        }
+        Ok(())
+    }
+
+    /// Keep transfers across manual edits. Replay destination edits against
+    /// the original move so that a later save can relocate or remove it.
+    pub(super) fn snapshot_work(&self, copy: &mut WorkingCopy) -> Result<Work, WorkspaceError> {
+        if self
             .store
-            .diff(before, after)?
-            .into_iter()
-            .map(|change| Step::Write(Recipe::key(&change.path)))
-            .collect())
+            .read_access()
+            .is_some_and(|access| !access.reads_all())
+        {
+            return Ok(Work::Snapshot);
+        }
+        let input = copy.revision.snapshot;
+        let changes = self.store.diff(input, copy.files)?;
+        let conflicts: BTreeSet<_> = copy.conflicts.paths().into_iter().collect();
+        let mut origins = FileChange::manual_renames(
+            changes
+                .iter()
+                .filter(|file| !conflicts.contains(&file.path)),
+        );
+        if !origins.is_empty() {
+            self.exclude_resolving_moves(copy, &changes, &mut origins)?;
+        }
+        let record = || -> Result<_, WorkspaceError> {
+            Ok(Work::Plan(Box::new(Recipe {
+                input,
+                digest: Recipe::snapshot_digest(copy.files),
+                steps: self.writes(&changes, &origins, true)?,
+            })))
+        };
+        if !origins.is_empty() || self.store.reuses_removal(&copy.revision, &changes)? {
+            return record();
+        }
+        if matches!(copy.revision.work, Work::Snapshot) {
+            return Ok(Work::Snapshot);
+        }
+        let Some(std::borrow::Cow::Borrowed(revision)) =
+            self.store.replay_replacements(&copy.revision)?
+        else {
+            return record();
+        };
+        let Work::Plan(plan) = &revision.work else {
+            return Ok(Work::Snapshot);
+        };
+        if !plan.has_transfers() {
+            return Ok(Work::Snapshot);
+        }
+        let touched: BTreeSet<_> = changes.iter().map(|file| Recipe::key(&file.path)).collect();
+        let sources: BTreeSet<_> = plan
+            .steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Move(t) => Some(t.paths.from),
+                _ => None,
+            })
+            .collect();
+        let mut snapshots = Snapshots::new(&self.store);
+        let mut deleted = BTreeSet::new();
+        let mut restored = BTreeSet::new();
+        for file in &changes {
+            let key = Recipe::key(&file.path);
+            if sources.contains(&key) && snapshots.entry_at(plan.input, &file.path)? == file.new {
+                restored.insert(key);
+            }
+            if file.new.is_none() {
+                deleted.insert(key);
+            }
+        }
+        if plan.steps.iter().any(|step| {
+            matches!(step, Step::Move(t)
+            if touched.contains(&t.paths.to) && !restored.contains(&t.paths.from))
+        }) {
+            return record();
+        }
+        let mut updated = plan.clone();
+        if plan.digest == Recipe::snapshot_digest(input) {
+            updated.digest = Recipe::snapshot_digest(copy.files);
+        }
+        let mut writes = touched.clone();
+        updated.steps.retain_mut(|step| {
+            if let Step::Write(key) | Step::DeleteLines(key) = step {
+                return !touched.contains(key);
+            }
+            if let Step::Move(t) = step {
+                if restored.contains(&t.paths.from) {
+                    return false;
+                }
+                writes.remove(&t.paths.from);
+                return true;
+            }
+            let (Step::Rename(p) | Step::WriteFrom(p)) = step else {
+                return false;
+            };
+            if deleted.contains(&p.to) {
+                return false;
+            }
+            writes.remove(&p.to);
+            *step = Step::WriteFrom(p.clone());
+            true
+        });
+        if !updated.has_transfers() {
+            return Ok(Work::Snapshot);
+        }
+        updated.steps.extend(writes.into_iter().map(Step::Write));
+        Ok(Work::Plan(updated))
+    }
+
+    fn writes(
+        &self,
+        changes: &[FileChange],
+        origins: &BTreeMap<Digest, Digest>,
+        manual: bool,
+    ) -> Result<Vec<Step>, WorkspaceError> {
+        let mut steps = Vec::new();
+        for change in changes {
+            let key = Recipe::key(&change.path);
+            if origins.get(&key).is_none_or(|&from| from == key) {
+                steps.push(if manual && change.deletes_lines(&self.store)? {
+                    Step::DeleteLines(key)
+                } else {
+                    Step::Write(key)
+                });
+            }
+        }
+        for (&to, &from) in origins {
+            if from != to {
+                steps.push(Step::WriteFrom(Paths { from, to }));
+            }
+        }
+        Ok(steps)
     }
 
     fn recorded_choices(&mut self, source: &str) -> Result<(Digest, Vec<Decision>)> {

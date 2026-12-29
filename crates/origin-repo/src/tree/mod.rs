@@ -18,13 +18,87 @@ use std::path::PathBuf;
 use origin_os::Platform;
 use origin_shared::access::{Level, PathAccess};
 use origin_shared::landing::ConflictHunk;
+use origin_shared::object::work::{Choice, Recipe, Transfer};
 use origin_shared::{
     Base, Digest, EncodedObject, EntryKind, EntryName, InputSource, Inputs, ObjectId, Record,
-    RecordId, RepoPath, Tree, TreeEntry, TreeId,
+    RecordId, RepoPath, RevisionId, Tree, TreeEntry, TreeId,
 };
 
 use crate::conflict::{Conflicted, Conflicts, Locations, Origin, Render, TextMerge};
 use crate::store::{Batch, Store, StoreError};
+
+/// Files and ranges contributing to a dispute across pulls.
+#[derive(Default)]
+pub struct ResolutionOrigins {
+    ranges: HashMap<Digest, Vec<(TreeId, RepoPath, origin_shared::landing::LineRange)>>,
+    expanded: HashSet<Digest>,
+}
+
+impl ResolutionOrigins {
+    /// Record the lines of a block in its original file.
+    pub fn record(
+        &mut self,
+        id: Digest,
+        tree: TreeId,
+        path: &RepoPath,
+        range: origin_shared::landing::LineRange,
+    ) {
+        self.ranges.insert(id, vec![(tree, path.clone(), range)]);
+    }
+}
+
+/// A branch's answer to an upstream edit, projected to the common tip.
+#[derive(Clone)]
+pub struct Resolution {
+    /// Head that contributed this choice.
+    pub head: RevisionId,
+    /// Number of later pulls on the branch that made this choice.
+    pub later_pulls: usize,
+    /// Snapshot after resolving or pulling cleanly.
+    pub tree: TreeId,
+    /// Snapshots immediately before and after an explicit resolution.
+    pub marked: Option<[TreeId; 2]>,
+    /// Incoming snapshot containing the edits under review.
+    pub source: TreeId,
+    /// File name at the time of the pull.
+    pub path: RepoPath,
+    /// Regions explicitly settled by the branch.
+    pub hunks: Vec<ConflictHunk>,
+    /// Checked replacements with byte offsets in the original resolution.
+    pub checked: Vec<Choice>,
+}
+
+/// A missing choice applied to the saved answer and to the actual target.
+struct PartialResolution {
+    source: RepoPath,
+    before: TreeEntry,
+    after: TreeEntry,
+    target: TreeEntry,
+}
+
+/// Paths on which a branch still needs all or part of a shared decision.
+#[derive(Default)]
+pub struct ResolutionReplay {
+    /// Whether this branch can replay transfers from the shared draft.
+    pub transfers: bool,
+    /// Both endpoints of moves made since the shared draft.
+    pub moved: HashSet<Digest>,
+    /// Files with no decision on this branch.
+    pub untouched: HashSet<RepoPath>,
+    /// Files settled by this branch at its current tip.
+    pub settled: HashSet<RepoPath>,
+    /// Original names of edited files the target renamed since this head's last pull.
+    pub sources: HashMap<RepoPath, RepoPath>,
+    partial: HashMap<RepoPath, PartialResolution>,
+}
+
+impl ResolutionReplay {
+    /// Whether a branch already at the target needs to incorporate a decision.
+    #[must_use]
+    pub fn pending(&self, path: &RepoPath) -> bool {
+        self.untouched.contains(path) || self.partial.contains_key(path)
+    }
+}
 
 /// A file that differs between two trees.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +112,14 @@ pub struct FileChange {
 }
 
 impl Origin<'_> {
+    fn merged_kind(self) -> EntryKind {
+        let [base, ours, theirs] = self.entries;
+        match (base, ours, theirs) {
+            (Some(base), Some(ours), Some(theirs)) if base.kind == ours.kind => theirs.kind,
+            _ => ours.or(theirs).map_or(EntryKind::File, |entry| entry.kind),
+        }
+    }
+
     fn merge_text(
         self,
         [base, left, right]: [&[u8]; 3],
@@ -205,6 +287,9 @@ pub struct Merge {
     pub objects: Vec<EncodedObject>,
     /// The paths the merge could not combine, with what it left at each.
     pub conflicts: Conflicts,
+    absorbed: HashSet<Digest>,
+    /// Moves that already carried a peer edit to the destination.
+    transplanted: HashSet<Transfer>,
     renamed: HashMap<Digest, RepoPath>,
     pub(crate) locations: HashMap<ObjectId, Locations>,
 }
@@ -218,11 +303,90 @@ impl Merge {
     }
 }
 
+/// Recorded names on one side of a merge. Index the source paths only
+/// when the tree merge finds an exact match to check.
+struct RecordedRenames<'a> {
+    base: Option<TreeId>,
+    tree: TreeId,
+    duplicates: Option<HashSet<ObjectId>>,
+    origins: Option<&'a HashMap<Digest, Digest>>,
+    destinations: Option<HashMap<Digest, Option<Digest>>>,
+}
+
+impl<'a> RecordedRenames<'a> {
+    fn new(
+        base: Option<TreeId>,
+        tree: TreeId,
+        origins: Option<&'a HashMap<Digest, Digest>>,
+    ) -> Self {
+        Self {
+            base,
+            tree,
+            origins,
+            destinations: None,
+            duplicates: None,
+        }
+    }
+
+    /// Check recorded names first. Without a recorded move, another new
+    /// copy anywhere in the tree makes the destination ambiguous.
+    fn allows<P: Platform>(
+        &mut self,
+        store: &Store<P>,
+        from: Digest,
+        path: &RepoPath,
+        blob: ObjectId,
+    ) -> Result<bool, StoreError> {
+        if let Some(origins) = self.origins {
+            let to = Recipe::key(path);
+            let destinations = self.destinations.get_or_insert_with(|| {
+                let mut names = HashMap::new();
+                for (&dest, &source) in origins {
+                    if dest != source {
+                        names
+                            .entry(source)
+                            .and_modify(|name| *name = None)
+                            .or_insert(Some(dest));
+                    }
+                }
+                names
+            });
+            if let Some(&name) = destinations.get(&from) {
+                return Ok(name == Some(to));
+            }
+            if origins.contains_key(&to) || origins.get(&from) == Some(&from) {
+                return Ok(false);
+            }
+        }
+        let Some(base) = self.base else {
+            return Ok(false);
+        };
+        let duplicates = if let Some(known) = &self.duplicates {
+            known
+        } else {
+            let mut seen = HashSet::new();
+            let mut duplicates = HashSet::new();
+            for change in store.diff(base, self.tree)? {
+                if change.old.is_none()
+                    && let Some(entry) = change.new
+                    && !seen.insert(entry.id)
+                {
+                    duplicates.insert(entry.id);
+                }
+            }
+            self.duplicates.insert(duplicates)
+        };
+        Ok(!duplicates.contains(&blob))
+    }
+}
+
 /// What a merge leaves at a path both sides changed in different ways.
 #[derive(Clone, Copy, Debug)]
-enum OnConflict<'l> {
+pub enum OnConflict<'l> {
     /// Our version.
     KeepOurs,
+    /// Keep our lines in each unresolved region of a reconstructed base.
+    KeepLines,
     /// Mark each unresolved text overlap with these labels.
     Mark([&'l str; 2], [&'l Conflicts; 3]),
     /// `Store::UNKNOWN`, an entry neither side can have.
@@ -244,7 +408,7 @@ impl<P: Platform> Store<P> {
         ours: TreeId,
         theirs: TreeId,
     ) -> Result<Merge, StoreError> {
-        self.merge_with(base, ours, theirs, OnConflict::KeepOurs)
+        self.merge_with(base, ours, theirs, OnConflict::KeepOurs, Default::default())
     }
 
     /// Merges like [`Store::merge`], marking just the unresolved text
@@ -263,7 +427,13 @@ impl<P: Platform> Store<P> {
         labels: [&str; 2],
         conflicts: [&Conflicts; 3],
     ) -> Result<Merge, StoreError> {
-        self.merge_with(base, ours, theirs, OnConflict::Mark(labels, conflicts))
+        self.merge_with(
+            base,
+            ours,
+            theirs,
+            OnConflict::Mark(labels, conflicts),
+            Default::default(),
+        )
     }
 
     /// The entry a merge of merge bases leaves where they conflict. Its id
@@ -288,7 +458,7 @@ impl<P: Platform> Store<P> {
         ours: TreeId,
         theirs: TreeId,
     ) -> Result<Merge, StoreError> {
-        self.merge_with(base, ours, theirs, OnConflict::Unknown)
+        self.merge_with(base, ours, theirs, OnConflict::Unknown, Default::default())
     }
 
     fn merge_with(
@@ -297,14 +467,19 @@ impl<P: Platform> Store<P> {
         ours: TreeId,
         theirs: TreeId,
         on_conflict: OnConflict<'_>,
+        origins: [Option<&HashMap<Digest, Digest>>; 2],
     ) -> Result<Merge, StoreError> {
+        let mut origins = [
+            RecordedRenames::new(base, ours, origins[0]),
+            RecordedRenames::new(base, theirs, origins[1]),
+        ];
         let mut merge = Merge::clean(ours);
         let merged = self.merge_dir(
             &RepoPath::root(),
             base,
             Some(ours),
             Some(theirs),
-            on_conflict,
+            (on_conflict, &mut origins),
             &mut merge,
         )?;
         merge.tree = if let Some(tree) = merged {
@@ -326,7 +501,7 @@ impl<P: Platform> Store<P> {
         renamed: &'a Tree,
         edited: &Tree,
         select: impl Fn(&TreeEntry, &TreeEntry) -> bool,
-    ) -> impl Iterator<Item = (&'a EntryName, &'a EntryName, TreeEntry)> {
+    ) -> impl Iterator<Item = (&'a EntryName, &'a EntryName, TreeEntry, ObjectId)> {
         let mut candidates = HashMap::new();
         for (name, original) in base {
             if matches!(original.kind, EntryKind::File | EntryKind::Executable)
@@ -362,32 +537,39 @@ impl<P: Platform> Store<P> {
             }
         }
         candidates
-            .into_values()
-            .filter_map(|(source, changed, destination)| Some((source, destination?, changed)))
+            .into_iter()
+            .filter_map(|(blob, (source, changed, destination))| {
+                Some((source, destination?, changed, blob))
+            })
     }
 
     fn follow_renames<'a>(
+        &self,
         base: &'a Tree,
         sides: [&'a Tree; 2],
         dir: &RepoPath,
+        origins: &mut [RecordedRenames<'_>; 2],
         paths: &mut HashMap<Digest, RepoPath>,
-    ) -> HashMap<&'a EntryName, Option<TreeEntry>> {
+    ) -> Result<HashMap<&'a EntryName, Option<TreeEntry>>, StoreError> {
         let mut result = HashMap::new();
-        for [renamed, edited] in [sides, [sides[1], sides[0]]] {
-            for (source, destination, changed) in
+        for ([renamed, edited], recorded) in [sides, [sides[1], sides[0]]].into_iter().zip(origins)
+        {
+            for (source, destination, changed, blob) in
                 Self::exact_renames(base, renamed, edited, PartialEq::ne)
             {
+                let from = Recipe::key(&dir.join(source));
+                let path = dir.join(destination);
+                if !recorded.allows(self, from, &path, blob)? {
+                    continue;
+                }
                 if sides[1].get(source.as_str()).is_none() {
-                    paths.insert(
-                        origin_shared::object::work::Recipe::key(&dir.join(source)),
-                        dir.join(destination),
-                    );
+                    paths.insert(from, path);
                 }
                 result.insert(source, None);
                 result.insert(destination, Some(changed));
             }
         }
-        result
+        Ok(result)
     }
 
     /// Merges three versions of the directory `dir`, base, ours and theirs,
@@ -400,7 +582,7 @@ impl<P: Platform> Store<P> {
         base: Option<TreeId>,
         ours: Option<TreeId>,
         theirs: Option<TreeId>,
-        on_conflict: OnConflict<'_>,
+        (on_conflict, origins): (OnConflict<'_>, &mut [RecordedRenames<'_>; 2]),
         merge: &mut Merge,
     ) -> Result<Option<TreeId>, StoreError> {
         if ours == theirs || base == theirs {
@@ -425,7 +607,7 @@ impl<P: Platform> Store<P> {
         let renames = if withheld.is_none()
             && !matches!(on_conflict, OnConflict::Mark(_,sides) if sides.iter().any(|side| !side.is_empty()))
         {
-            Self::follow_renames(&base, [&ours, &theirs], dir, &mut merge.renamed)
+            self.follow_renames(&base, [&ours, &theirs], dir, origins, &mut merge.renamed)?
         } else {
             HashMap::new()
         };
@@ -451,7 +633,7 @@ impl<P: Platform> Store<P> {
                     subtree(base),
                     subtree(ours),
                     subtree(theirs),
-                    on_conflict,
+                    (on_conflict, origins),
                     merge,
                 )?
                 .map(|tree| TreeEntry {
@@ -489,6 +671,7 @@ impl<P: Platform> Store<P> {
                 Render::Markers(labels),
                 conflicts.map(|side| side.at(&path)),
             ),
+            OnConflict::KeepLines => (Render::KeepLines, [&[][..]; 3]),
             _ => (Render::None, [&[][..]; 3]),
         };
         let mut written = match mode {
@@ -501,14 +684,11 @@ impl<P: Platform> Store<P> {
         if self.read_access().is_none_or(|access| access.reads(&path))
             && let Some([original, left, right]) = self.text_inputs(entries)?
         {
-            let kind = match (base, ours, theirs) {
-                (Some(base), Some(ours), Some(theirs)) if base.kind == ours.kind => theirs.kind,
-                _ => ours.or(theirs).map_or(EntryKind::File, |entry| entry.kind),
-            };
             let origin = Origin {
                 path: &path,
                 entries,
             };
+            let kind = origin.merged_kind();
             if entries.iter().all(Option::is_some) {
                 let text = origin.merge_text(
                     [&original, &left, &right],
@@ -1334,6 +1514,12 @@ mod tests {
                     &store,
                     &[("src/new", "original"), ("src/other", "original")],
                 ),
+                false,
+            ),
+            (
+                base,
+                edited,
+                build(&store, &[("src/new", "original"), ("other", "original")]),
                 false,
             ),
             (duplicate, edited, renamed, false),

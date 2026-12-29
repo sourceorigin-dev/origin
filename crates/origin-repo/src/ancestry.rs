@@ -159,7 +159,8 @@ impl<I: Copy + Eq + Hash + Ord> Ancestry<I> {
     }
 
     /// Returns the records in `from` and every record they descend from.
-    fn reachable(&self, from: impl IntoIterator<Item = I>) -> HashSet<I> {
+    #[must_use]
+    pub fn reachable(&self, from: impl IntoIterator<Item = I>) -> HashSet<I> {
         let mut reached = HashSet::new();
         let mut next: Vec<_> = from.into_iter().collect();
         while let Some(id) = next.pop() {

@@ -113,6 +113,7 @@ impl<'a, P: Platform> Queue<'a, P> {
                 seq: 0,
                 prev: None,
                 state: state.id().into(),
+                path_changes: origin_shared::object::PathChanges::Unknown,
                 landed: Vec::new(),
                 evidence: Vec::new(),
                 policy,
@@ -202,16 +203,30 @@ impl<'a, P: Platform> Queue<'a, P> {
                 onto: onto.clone(),
             });
         };
-        let merge = self.store.merge(base, state, session.state)?;
+        let [ours, theirs] = tips;
+        let included = history.ancestry.descends(ours, theirs);
+        let forward = !included && history.ancestry.descends(theirs, ours);
+        let merge = if self.paths.reads_all()
+            && let Some(base) = base
+            && !included
+            && !forward
+        {
+            self.store
+                .merge_targets(&history.ancestry, tips, [base, state, session.state])?
+        } else {
+            self.store.merge(base, state, session.state)?
+        };
         let proposal = Proposal::Target(source.clone());
         if !merge.conflicts.is_empty() {
             let subject = RecordId::Acceptance(tip.acceptance);
             return session.block(proposal, subject, &merge.conflicts);
         }
-        let [ours, theirs] = tips;
-        let either =
-            history.ancestry.descends(ours, theirs) || history.ancestry.descends(theirs, ours);
-        if merge.tree == session.state && either {
+        if merge.tree == session.state
+            && (included
+                || forward
+                    && (!self.paths.reads_all()
+                        || !self.store.inherits_renames(&history.ancestry, tips)?))
+        {
             session.forget(&proposal)?;
             return Ok(Landing::Unchanged(proposal));
         }
@@ -281,6 +296,7 @@ impl<'a, P: Platform> Queue<'a, P> {
             seq: 0,
             prev: None,
             state: self.store.get(from.acceptance)?.body().state,
+            path_changes: origin_shared::object::PathChanges::Unknown,
             landed: vec![Source::Target(from.acceptance)],
             evidence: Vec::new(),
             policy: Some(policy_head),

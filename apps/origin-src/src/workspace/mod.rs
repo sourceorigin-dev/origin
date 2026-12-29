@@ -494,7 +494,7 @@ impl Workspace {
         if working_copy.files != working_copy.revision.snapshot && working_copy.behind.is_none() {
             let revision = Revision {
                 timestamp: self.store.now(),
-                work: origin_shared::object::work::Work::Snapshot,
+                work: self.snapshot_work(&mut working_copy)?,
                 predecessors: vec![working_copy.id],
                 snapshot: working_copy.files,
                 author: self.config.user(),

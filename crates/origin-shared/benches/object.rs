@@ -130,6 +130,7 @@ fn acceptance() -> AcceptanceBody {
         seq: 41,
         prev: Some(id("prev")),
         state: id("tree"),
+        path_changes: origin_shared::object::PathChanges::Unknown,
         landed: vec![Source::Revision(id("revision"))],
         evidence: vec![statement().encode().id().into()],
         policy: Some(id("policy")),

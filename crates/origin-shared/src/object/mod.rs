@@ -13,14 +13,15 @@ use crate::ObjectId;
 
 pub(crate) use acceptance::ED25519;
 pub use acceptance::{
-    Acceptance, AcceptanceBody, BadSignature, NodeKey, NodePublicKey, Signature, Source,
+    Acceptance, AcceptanceBody, BadSignature, NodeKey, NodePublicKey, PathChanges, Signature,
+    Source,
 };
 pub use encoding::Reader;
 pub(crate) use encoding::{Field, fields, tagged};
 pub use errors::{DecodeError, IdMismatch};
 pub use revision::{Base, Revision};
 pub use statement::{InputSource, Inputs, Kind, RecordId, Statement, Verdict};
-pub use tree::{EntryKind, EntryName, Tree, TreeEntry};
+pub use tree::{EntryKind, EntryName, Tree, TreeEntry, TreeLayout};
 
 mod acceptance;
 mod encoding;
@@ -300,6 +301,15 @@ impl EncodedObject {
     /// Fails if the object is not a blob.
     pub fn blob_content(&self) -> Result<&[u8], DecodeError> {
         self.content(ObjectKind::Blob)
+    }
+
+    /// Return the encoded tree entries without copying them.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the object is not a tree.
+    pub fn tree_content(&self) -> Result<&[u8], DecodeError> {
+        self.content(ObjectKind::Tree)
     }
 
     /// Returns an attachment's content, without copying it.

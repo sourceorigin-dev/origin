@@ -10,14 +10,69 @@ use std::ops::Range;
 use origin_shared::object::work::{Recipe, Step, Transfer, Work};
 use origin_shared::{Digest, RepoPath, Revision, RevisionId, TreeId};
 
+use super::replay::MoveRanges;
 use super::{
     EncodedObject, EntryKind, FileChange, Merge, Origin, Platform, Render, Snapshots, Store,
     StoreError, TreeEntry,
 };
 
+/// Destination and insertion gap in the plan that wrote a moved block.
+#[derive(Clone, Copy)]
+pub(super) struct WrittenMove {
+    input: Option<TreeEntry>,
+    entry: TreeEntry,
+    before: u64,
+    replaced: u64,
+    pub(super) rewritten: bool,
+}
+
+impl WrittenMove {
+    pub(super) fn new(
+        entry: TreeEntry,
+        input: Option<TreeEntry>,
+        t: &Transfer,
+        rewritten: bool,
+    ) -> Self {
+        Self {
+            input,
+            entry,
+            before: t.before,
+            replaced: t.replaced,
+            rewritten,
+        }
+    }
+}
+
 impl<P: Platform> Store<P> {
+    /// Follow the single parent of a plan, or the revision restored by
+    /// undo. A convergence without an exact restored plan breaks the chain.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a possible restored revision cannot be read.
+    pub fn plan_parent(&self, revision: &Revision) -> Result<Option<RevisionId>, StoreError> {
+        let Some((&last, others)) = revision.predecessors.split_last() else {
+            return Ok(None);
+        };
+        if !others.is_empty() {
+            let restored = self.get(last)?;
+            if restored.change != revision.change
+                || restored.base != revision.base
+                || restored.snapshot != revision.snapshot
+                || restored.work != revision.work
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(last))
+    }
+
     /// Finds the predecessor whose snapshot supplied the plan input, following
-    /// revisions that kept the same plan. Returns `None` if the chain breaks.
+    /// revisions that kept the same plan or continued the same draft.
+    /// Follow the plan through a convergence when a branch kept the
+    /// original plan, its moves survive in a combined plan with the same
+    /// input, or every head kept identical work.
+    /// Returns `None` if the chain breaks.
     ///
     /// # Errors
     ///
@@ -27,22 +82,91 @@ impl<P: Platform> Store<P> {
         revision: &Revision,
         recipe: &Recipe,
     ) -> Result<Option<(RevisionId, Revision)>, StoreError> {
-        let [mut parent] = revision.predecessors[..] else {
+        let Some(mut parent) = self.plan_parent(revision)? else {
             return Ok(None);
         };
+        let mut expected = None;
+        let mut digest = recipe.digest;
         loop {
             let prior = self.get(parent)?;
-            if prior.snapshot == recipe.input {
-                return Ok(Some((parent, prior)));
-            }
-            if !matches!(&prior.work, Work::Plan(plan)
-                if plan.digest == recipe.digest && plan.input == recipe.input)
+            if let Some(tree) = expected
+                && tree != prior.snapshot
+                && !(prior.change == revision.change
+                    && matches!(&prior.work, Work::Plan(p) if p.digest == digest && p.input == tree))
             {
                 return Ok(None);
             }
-            let [next] = prior.predecessors[..] else {
+            if prior.snapshot == recipe.input {
+                return Ok(Some((parent, prior)));
+            }
+            let Work::Plan(plan) = &prior.work else {
+                if prior.change != revision.change || prior.predecessors.len() < 2 {
+                    return Ok(None);
+                }
+                let mut work = None;
+                let mut same = true;
+                let mut source = None;
+                for &head in &prior.predecessors {
+                    let peer = self.get(head)?;
+                    if peer.change != prior.change {
+                        return Ok(None);
+                    }
+                    let mut candidate = head;
+                    let mut saved = &peer;
+                    let mut earlier;
+                    while let Work::Plan(p) = &saved.work {
+                        let mut moves = p
+                            .steps
+                            .iter()
+                            .filter(|s| matches!(s, Step::Move(_)))
+                            .peekable();
+                        if p.input == recipe.input
+                            && p.has_transfers()
+                            && (p.digest == digest
+                                || moves.peek().is_some()
+                                    && moves.all(|s| recipe.steps.contains(s)))
+                        {
+                            source = Some(candidate);
+                            break;
+                        }
+                        let Some(id) = self.plan_parent(saved)? else {
+                            break;
+                        };
+                        if p.steps.iter().any(|s| matches!(s, Step::Resolve(_))) {
+                            break;
+                        }
+                        let input = p.input;
+                        earlier = self.get(id)?;
+                        if earlier.change != prior.change || earlier.snapshot != input {
+                            break;
+                        }
+                        candidate = id;
+                        saved = &earlier;
+                    }
+                    same &= peer.snapshot == prior.snapshot
+                        && peer.base == prior.base
+                        && work.as_ref().is_none_or(|w| *w == peer.work);
+                    work = Some(peer.work);
+                }
+                let Some(head) = source.or_else(|| same.then_some(prior.predecessors[0])) else {
+                    return Ok(None);
+                };
+                parent = head;
+                continue;
+            };
+            if plan.digest == digest && plan.input == recipe.input {
+                expected = None;
+            } else if prior.change == revision.change
+                && !plan.steps.iter().any(|s| matches!(s, Step::Resolve(_)))
+            {
+                expected = (plan.input != recipe.input).then_some(plan.input);
+            } else {
+                return Ok(None);
+            }
+            let Some(next) = self.plan_parent(&prior)? else {
                 return Ok(None);
             };
+            digest = plan.digest;
             parent = next;
         }
     }
@@ -228,6 +352,146 @@ impl<P: Platform> Store<P> {
 }
 
 impl Merge {
+    /// Reconcile matching moves to one file. If one side also deleted
+    /// adjacent lines, merge the remaining edits around the shared insertions.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a required blob cannot be read.
+    pub fn share_insertions<P: Platform>(
+        &mut self,
+        snapshots: &mut Snapshots<'_, P>,
+        dst: &FileChange,
+        peer: Option<TreeEntry>,
+        moves: &[&Transfer],
+    ) -> Result<bool, StoreError> {
+        let store = snapshots.store;
+        let Some([base, ours, theirs]) = store.text_inputs([dst.old, dst.new, peer])? else {
+            return Ok(false);
+        };
+        let old = FileChange::normalized(&base);
+        let [left, right] = [&ours, &theirs].map(|text| FileChange::normalized(text));
+        let [local, remote] = [&left, &right].map(|lines| {
+            Alignment::edits(&Alignment::fixed_positions(&old, lines), lines.len())
+                .into_iter()
+                .map(|[gap, new]| (gap.start as u64 + 1, (gap, new)))
+                .collect::<BTreeMap<_, _>>()
+        });
+        let mut blocks = BTreeMap::new();
+        for t in moves {
+            if t.replaced > 0
+                && FileChange::retains(&base, &ours, t)
+                && FileChange::retains(&base, &theirs, t)
+            {
+                continue;
+            }
+            let Some(((insert, a), (other, b))) = local.get(&t.before).zip(remote.get(&t.before))
+            else {
+                return Ok(false);
+            };
+            if (a.len() as u64) < t.count || left[a.clone()] != right[b.clone()] {
+                return Ok(false);
+            }
+            if insert != other {
+                let shared = if insert.len() < other.len() {
+                    insert
+                } else {
+                    other
+                };
+                if (a.len().saturating_sub(shared.len()) as u64) < t.count
+                    || !left[a.clone()].ends_with(&old[shared.clone()])
+                {
+                    return Ok(false);
+                }
+                let block = FileChange::slice(&ours, a);
+                if block != FileChange::slice(&theirs, b) {
+                    return Ok(false);
+                }
+                blocks.insert(t.before, (shared, block));
+            }
+        }
+        if blocks.is_empty() {
+            return Ok(true);
+        }
+        let mut common = Vec::new();
+        let mut start = 0;
+        for (gap, (shared, block)) in blocks {
+            let Some(at) = FileChange::offset(&base, gap) else {
+                return Ok(false);
+            };
+            common.extend_from_slice(&base[start..at]);
+            common.extend_from_slice(block);
+            start = at + FileChange::slice(&base, shared).len();
+        }
+        common.extend_from_slice(&base[start..]);
+        let origin = Origin {
+            path: &dst.path,
+            entries: [dst.old, dst.new, peer],
+        };
+        snapshots.include(&self.objects)?;
+        let Some(file) = snapshots.entry_at(self.tree, &dst.path)? else {
+            return Ok(false);
+        };
+        let current = self.text(store, Some(file))?;
+        let lines;
+        let render = if let Some(conflict) = self.conflicts.get(&dst.path) {
+            if conflict.hunks.is_empty() || conflict.written != Some(file.id) {
+                return Ok(true);
+            }
+            let Some(bytes) = &current else {
+                return Ok(true);
+            };
+            lines = bytes.split_inclusive(|&b| b == b'\n').collect::<Vec<_>>();
+            Render::Preserve(&conflict.hunks, &lines)
+        } else {
+            Render::None
+        };
+        let merged = origin.merge_text([&common, &ours, &theirs], render, [&[]; 3], false);
+        let Some(text) = merged.content else {
+            return Ok(false);
+        };
+        if current.as_deref() == Some(&text) {
+            return Ok(true);
+        }
+        let updated = self.blob(file.kind, &text);
+        let applied = self.patch(
+            snapshots,
+            BTreeMap::from([(dst.path.clone(), Some(updated))]),
+        )?;
+        if applied && let Some(conflict) = self.conflicts.get_mut(&dst.path) {
+            conflict.written = Some(updated.id);
+            conflict.hunks = merged.hunks;
+        }
+        snapshots.include(&self.objects)?;
+        Ok(applied)
+    }
+
+    /// Check that the entire insertion from a refilled source survives
+    /// on top of the competing destination. Include the merge objects first.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a required tree or blob cannot be read.
+    pub fn keeps_insertion<P: Platform>(
+        &self,
+        snapshots: &mut Snapshots<'_, P>,
+        dst: &FileChange,
+        peer: Option<TreeEntry>,
+    ) -> Result<bool, StoreError> {
+        let to = snapshots.entry_at(self.tree, &dst.path)?;
+        let store = snapshots.store;
+        let Some([base, pending, target]) = store.text_inputs([dst.old, dst.new, peer])? else {
+            return Ok(false);
+        };
+        let Some(merged) = self.text(store, to)? else {
+            return Ok(false);
+        };
+        Ok(Alignment::keeps_insertions(
+            [&base, &pending, &target, &merged],
+            None,
+        ))
+    }
+
     /// Returns whether the merge may have removed lines from the source
     /// without adding a separate copy at the destination. Include the
     /// merge objects in `snapshots` first. Pass the source and destination
@@ -253,8 +517,13 @@ impl Merge {
         let Some([source]) = store.text_inputs([current])? else {
             return Ok(true);
         };
-        let Some(rest) = self.text(store, from)? else {
-            return Ok(true);
+        let rest = if from.is_none() {
+            std::borrow::Cow::default()
+        } else {
+            let Some(rest) = self.text(store, from)? else {
+                return Ok(true);
+            };
+            rest
         };
         let mut remaining = FileChange::lines(&rest);
         if FileChange::lines(&source).all(|line| remaining.any(|other| other == line)) {
@@ -287,7 +556,6 @@ impl Merge {
             && let Some([updated, remaining]) = store.text_inputs([src.old, src.new])?
             && let Some(span) = FileChange::carried_range(&updated, &remaining, transfer.count)
             && let Some(restored) = strip(&updated[span.clone()])
-            && restored.0 == base
         {
             (updated, span, Some(restored))
         } else {
@@ -314,7 +582,27 @@ impl Merge {
             other = bytes;
             &other
         };
+        if transfer.replaced > 0 {
+            if !FileChange::retains(prior_bytes, &destination, transfer) {
+                return Ok(true);
+            }
+            if current == src.old
+                && FileChange::retains(prior_bytes, target, transfer)
+                && Alignment::keeps_insertions([&base, &pending, target, &destination], None)
+            {
+                return Ok(false);
+            }
+        }
         let moved = FileChange::lines(block).collect::<Vec<_>>();
+        if prior == dst.old
+            && current == src.old
+            && Alignment::keeps_insertions(
+                [&base, &pending, target, &destination],
+                Some((transfer.before, &moved)),
+            )
+        {
+            return Ok(false);
+        }
         let competing_removal = || {
             let lines = FileChange::significant(block);
             if let Some(span) = location
@@ -429,10 +717,14 @@ impl Merge {
         if without.is_none() {
             return Ok(false);
         }
-        let target_lines = FileChange::lines(target).collect::<Vec<_>>();
-        if Alignment::new(&after, &target_lines).is_some_and(|diff| diff.can_drop(span))
+        let [after, target_lines] = [destination.as_ref(), target].map(FileChange::normalized);
+        if Alignment::new(&after, &target_lines).is_some_and(|diff| diff.can_drop(span.clone()))
             && Alignment::deletions(&target_lines, &after).is_some_and(|removed| {
-                !Alignment::removes_any(&target_lines, &removed, &moved.iter().copied().collect())
+                !Alignment::removes_any(
+                    &target_lines,
+                    &removed,
+                    &after[span].iter().copied().collect(),
+                )
             })
         {
             return Ok(false);
@@ -650,7 +942,11 @@ impl FileChange {
     /// If there are none, returns punctuation-only lines or a single empty
     /// line for an all-blank block.
     fn significant(block: &[u8]) -> HashSet<&[u8]> {
-        let mut lines: HashSet<_> = Self::lines(block).map(<[u8]>::trim_ascii_start).collect();
+        Self::content_lines(Self::lines(block).map(<[u8]>::trim_ascii_start))
+    }
+
+    fn content_lines<'a>(lines: impl Iterator<Item = &'a [u8]>) -> HashSet<&'a [u8]> {
+        let mut lines: HashSet<_> = lines.collect();
         if lines.len() > 1 {
             lines.remove(b"".as_slice());
         }
@@ -661,8 +957,683 @@ impl FileChange {
         lines
     }
 
+    /// Map each line to its zero-based position in the other file when
+    /// all shortest diffs agree, ignoring indentation and line endings.
+    #[must_use]
+    pub fn fixed_lines(before: &[u8], after: &[u8]) -> Vec<Option<usize>> {
+        Alignment::fixed_positions(&Self::normalized(before), &Self::normalized(after))
+    }
+
+    /// Map inserted lines to one-based gaps between consecutive input lines.
+    /// Pass the output-to-input positions from [`Self::fixed_lines`].
+    #[must_use]
+    pub fn fixed_gaps(positions: &[Option<usize>]) -> Vec<Option<u64>> {
+        let mut gaps = vec![None; positions.len()];
+        let mut previous = None;
+        for (i, &position) in positions.iter().enumerate() {
+            let Some(line) = position else { continue };
+            if let Some((start, next)) = previous
+                && line == next
+            {
+                gaps[start..i].fill(Some(line as u64 + 1));
+            }
+            previous = Some((i + 1, line + 1));
+        }
+        gaps
+    }
+
+    /// Returns zero-based ranges between lines that every shortest diff
+    /// matches to the same position, ignoring indentation and line endings.
+    #[must_use]
+    pub fn replacement_edits(before: &[u8], after: &[u8]) -> Vec<[Range<usize>; 2]> {
+        let [before, after] = [before, after].map(Self::normalized);
+        Alignment::edits(&Alignment::fixed_positions(&before, &after), after.len())
+    }
+
+    /// Return the input position and edit flag for each reordered line.
+    /// Unplaced lines can come from any unmatched input. Returns `None`
+    /// if the matched lines stayed in order without an ambiguous edit.
+    /// Interchangeable copies share a representative.
+    #[must_use]
+    pub fn line_order(before: &[u8], after: &[u8]) -> Option<Vec<Option<(usize, bool)>>> {
+        let [before, after] = [before, after].map(Self::normalized);
+        let fixed = Alignment::fixed_positions(&after, &before);
+        let mut order = if let Some(order) = Alignment::permutation(&before, &after, fixed.clone())
+        {
+            order
+        } else {
+            if !fixed.contains(&None) {
+                return None;
+            }
+            let placed: HashSet<_> = fixed.iter().flatten().copied().collect();
+            let matched: HashSet<_> = placed.iter().map(|&i| before[i]).collect();
+            if !before
+                .iter()
+                .enumerate()
+                .any(|(i, line)| !placed.contains(&i) && matched.contains(line))
+            {
+                return None;
+            }
+            fixed.clone()
+        };
+        let mut representatives = HashMap::new();
+        for ((pos, anchor), line) in order.iter_mut().zip(fixed).zip(&after) {
+            if anchor.is_none()
+                && let Some(i) = pos
+                && before[*i] == *line
+            {
+                *i = *representatives.entry(line).or_insert(*i);
+            }
+        }
+        Some(
+            order
+                .into_iter()
+                .zip(after)
+                .map(|(pos, line)| pos.map(|i| (i, before[i] != line)))
+                .collect(),
+        )
+    }
+
+    /// Map later moves back to the insertion before other edits in the plan.
+    pub(super) fn insertion_ranges<P: Platform>(
+        store: &Store<P>,
+        files: &HashMap<Digest, FileChange>,
+        t: &Transfer,
+        later: &MoveRanges,
+    ) -> Result<Option<MoveRanges>, StoreError> {
+        let original = t.original.as_ref().unwrap_or(&t.paths);
+        let Some([source, before, after]) = store.text_inputs([
+            files.get(&original.from).and_then(|file| file.old),
+            files.get(&original.to).and_then(|file| file.old),
+            files.get(&t.paths.to).and_then(|file| file.new),
+        ])?
+        else {
+            return Ok(None);
+        };
+        let (Some(span), Some(gap)) = (Self::block(t, &source), Self::offset(&before, t.before))
+        else {
+            return Ok(None);
+        };
+        let mut expected = Self::normalized(&before[..gap]);
+        expected.extend(Self::normalized(&source[span]));
+        expected.extend(Self::normalized(&before[gap..]));
+        Ok(Alignment::rewind(
+            &Self::normalized(&after),
+            &expected,
+            later,
+        ))
+    }
+
+    /// Map the surviving parts of each later move back across a staging edit.
+    pub(super) fn rewind_ranges<P: Platform>(
+        &self,
+        store: &Store<P>,
+        ranges: &mut MoveRanges,
+    ) -> Result<(), StoreError> {
+        let Some([after, before]) = store.text_inputs([self.new, self.old])? else {
+            ranges.clear();
+            return Ok(());
+        };
+        *ranges = Alignment::rewind(
+            &Self::normalized(&after),
+            &Self::normalized(&before),
+            ranges,
+        )
+        .unwrap_or_default();
+        Ok(())
+    }
+
+    fn slice<'a>(text: &'a [u8], range: &Range<usize>) -> &'a [u8] {
+        let offset = |index: usize| Self::offset(text, index as u64 + 1).unwrap_or(text.len());
+        &text[offset(range.start)..offset(range.end)]
+    }
+
     fn normalized(text: &[u8]) -> Vec<&[u8]> {
         Self::lines(text).map(<[u8]>::trim_ascii_start).collect()
+    }
+
+    /// Can an onward move take a line already present before staging?
+    pub(super) fn may_refill<P: Platform>(
+        &self,
+        store: &Store<P>,
+        t: &Transfer,
+    ) -> Result<bool, StoreError> {
+        let Some([base, input]) = store.text_inputs([self.old, self.new])? else {
+            return Ok(true);
+        };
+        let Some(range) = Self::block(t, &input) else {
+            return Ok(true);
+        };
+        let moved = Self::significant(&input[range]);
+        Ok(Self::lines(&base).any(|line| moved.contains(line.trim_ascii_start())))
+    }
+
+    /// Whether this edit removes a contiguous range of whole lines.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a file cannot be read.
+    pub fn deletes_lines<P: Platform>(&self, store: &Store<P>) -> Result<bool, StoreError> {
+        Ok(self.new.is_some()
+            && store
+                .text_inputs([self.old, self.new])?
+                .is_some_and(|[old, new]| Self::deleted_range(&old, &new).is_some()))
+    }
+
+    /// Whether a later edit can have removed one of the moved lines.
+    pub(super) fn drops_lines<P: Platform>(&self, store: &Store<P>) -> Result<bool, StoreError> {
+        Self::missing_lines(store, [self.old, self.new])
+    }
+
+    /// Does the final destination contain lines absent from the input to the move?
+    pub(super) fn adds_lines<P: Platform>(
+        &self,
+        store: &Store<P>,
+        input: Option<TreeEntry>,
+    ) -> Result<bool, StoreError> {
+        Self::missing_lines(store, [self.new, input])
+    }
+
+    fn missing_lines<P: Platform>(
+        store: &Store<P>,
+        files: [Option<TreeEntry>; 2],
+    ) -> Result<bool, StoreError> {
+        let Some([old, new]) = store.text_inputs(files)? else {
+            return Ok(false);
+        };
+        let mut lines = Self::lines(&new);
+        Ok(!Self::lines(&old).all(|line| lines.any(|other| other == line)))
+    }
+
+    /// Compare the destination before the move, after it and on the peer.
+    /// Did the peer drop a copy of a source line already present before the move?
+    pub(super) fn drops_copy<P: Platform>(
+        store: &Store<P>,
+        [input, moved, peer]: [Option<TreeEntry>; 3],
+        source: Option<TreeEntry>,
+        t: &Transfer,
+    ) -> Result<bool, StoreError> {
+        if moved == peer {
+            return Ok(false);
+        }
+        let Some([base, src, previous, current]) =
+            store.text_inputs([input, source, moved, peer])?
+        else {
+            return Ok(false);
+        };
+        let Some(span) = Self::block(t, &src) else {
+            return Ok(false);
+        };
+        let mut moved = Self::significant(&src[span]);
+        let existing: HashSet<_> = Self::lines(&base).map(<[u8]>::trim_ascii_start).collect();
+        moved.retain(|line| existing.contains(line));
+        if moved.is_empty() {
+            return Ok(false);
+        }
+        let before = Self::normalized(&previous);
+        Ok(Alignment::deletions(&before, &Self::normalized(&current))
+            .is_none_or(|deleted| Alignment::removes_any(&before, &deleted, &moved)))
+    }
+
+    /// A single line must disappear to be rewritten. An insertion can split a longer block.
+    pub(super) fn may_change_block<P: Platform>(
+        &self,
+        store: &Store<P>,
+        t: &Transfer,
+    ) -> Result<bool, StoreError> {
+        Ok(self.old != self.new && (t.count > 1 || self.drops_lines(store)?))
+    }
+
+    /// Distinguish an intact insertion from a possible surviving fragment.
+    pub(super) fn insertion_state<P: Platform>(
+        &self,
+        store: &Store<P>,
+        input: Option<TreeEntry>,
+        source: Option<TreeEntry>,
+        t: &Transfer,
+    ) -> Result<Insertion, StoreError> {
+        let Some([base, previous, current]) = store.text_inputs([input, self.old, self.new])?
+        else {
+            return Ok(Insertion::Gone);
+        };
+        let block = store.text_inputs([source])?.and_then(|[src]| {
+            let span = Self::block(t, &src)?;
+            Self::move_bounds(&base, &previous, &src[span], t.before, t.replaced)
+        });
+        let [base, previous, current] = [&base, &previous, &current].map(|s| Self::normalized(s));
+        let Some(diff) = Alignment::new(&previous, &current) else {
+            return Ok(Insertion::Partial);
+        };
+        let mapped = block
+            .as_ref()
+            .and_then(|lines| diff.matches_in(&previous, &current, lines.clone()));
+        let intact = block
+            .as_ref()
+            .zip(mapped.as_ref())
+            .is_some_and(|(lines, matched)| {
+                lines.len() as u64 == t.count
+                    && matched.len() == lines.len()
+                    && !diff.removals(previous.len())[lines.clone()].contains(&true)
+            });
+        if t.replaced > 0 {
+            return Ok(if intact {
+                Insertion::Intact
+            } else {
+                Insertion::Partial
+            });
+        }
+        if intact
+            && let Some(lines) = &block
+            && current.starts_with(&previous[..lines.end])
+        {
+            return Ok(Insertion::Intact);
+        }
+        if self.old != self.new {
+            let inserted = Self::inserted_at(&base, &previous, t.before);
+            if !inserted.is_empty() {
+                let mut locations = Alignment::insertions(&base, &current)
+                    .filter(|(_, range)| {
+                        current[range.clone()]
+                            .iter()
+                            .any(|line| inserted.contains(line))
+                    })
+                    .map(|(before, _)| before);
+                if let Some(before) = locations.next() {
+                    if locations.next().is_some() {
+                        return Ok(Insertion::Split);
+                    }
+                    if before != t.before {
+                        return Ok(Insertion::Relocated(before));
+                    }
+                }
+            }
+        }
+        if mapped.is_some() {
+            return Ok(if intact {
+                Insertion::Intact
+            } else {
+                Insertion::Partial
+            });
+        }
+        if block.is_none() {
+            let anchors = Alignment::fixed_positions(&base, &previous);
+            for [old, new] in Alignment::edits(&anchors, previous.len()) {
+                if (old.start as u64 + 1..=old.end as u64 + 1).contains(&t.before)
+                    && diff.matches_in(&previous, &current, new).is_some()
+                {
+                    return Ok(Insertion::Partial);
+                }
+            }
+        }
+        Ok(Insertion::Gone)
+    }
+
+    fn inserted_at<'a>(input: &[&[u8]], output: &[&'a [u8]], before: u64) -> HashSet<&'a [u8]> {
+        Alignment::edits(&Alignment::fixed_positions(input, output), output.len())
+            .into_iter()
+            .find(|[old, _]| (old.start as u64 + 1..=old.end as u64 + 1).contains(&before))
+            .map_or_else(HashSet::new, |[_, range]| {
+                output[range].iter().copied().collect()
+            })
+    }
+
+    /// Did the peer remove a base line that this move may have restored?
+    pub(super) fn restored_lines<P: Platform>(
+        &self,
+        store: &Store<P>,
+        input: Option<TreeEntry>,
+        peer: Option<TreeEntry>,
+        (source, written): (Option<TreeEntry>, Option<WrittenMove>),
+        t: &Transfer,
+    ) -> Result<Restoration, StoreError> {
+        if self.old == input || self.new == peer {
+            return Ok(Restoration::Absent);
+        }
+        let Some([base, prior, output]) = store.text_inputs([self.old, input, self.new])? else {
+            return Ok(Restoration::Absent);
+        };
+        let [base, prior, output] = [&base, &prior, &output].map(|s| Self::normalized(s));
+        let deleted = Alignment::fixed_positions(&base, &prior);
+        if deleted.iter().all(Option::is_some) {
+            return Ok(Restoration::Absent);
+        }
+        let inserted = Alignment::fixed_positions(&output, &prior);
+        if inserted.iter().all(Option::is_some) {
+            return Ok(Restoration::Absent);
+        }
+        let [peer] = store.text_inputs([peer])?.unwrap_or_default();
+        let removed = Alignment::deletions(&base, &Self::normalized(&peer));
+        let [src, previous] = store
+            .text_inputs([
+                source,
+                written.map(|w| w.entry).filter(|e| Some(*e) != self.new),
+            ])?
+            .unwrap_or_default();
+        let mut moved = Self::block(t, &src).map(|range| {
+            Self::normalized(&src[range])
+                .into_iter()
+                .collect::<HashSet<_>>()
+        });
+        let gaps = Self::fixed_gaps(&inserted);
+        let placement = t.before.saturating_sub(t.replaced)..=t.before;
+        let mut rewritten = written.is_some_and(|w| w.rewritten);
+        if let Some(saved) = written
+            && !previous.is_empty()
+            && let Some(lines) = &mut moved
+        {
+            let previous = Self::normalized(&previous);
+            let [original_input] = store.text_inputs([saved.input])?.unwrap_or_default();
+            let anchors = Alignment::fixed_positions(&Self::normalized(&original_input), &previous);
+            let surviving = Alignment::fixed_positions(&previous, &output);
+            let original = saved.before.saturating_sub(saved.replaced)..=saved.before;
+            for [old, new] in Alignment::edits(&anchors, previous.len()) {
+                if original.contains(&(old.start as u64 + 1))
+                    || (old.start as u64 + 1..=old.end as u64 + 1).contains(&saved.before)
+                {
+                    let positions = &surviving[new.clone()];
+                    rewritten |= positions.iter().enumerate().any(|(offset, position)| {
+                        position.is_none_or(|i| {
+                            inserted[i].is_some()
+                                || positions[0].map(|start| start + offset) != Some(i)
+                        })
+                    });
+                    lines.extend(&previous[new]);
+                }
+            }
+        }
+        let mut result = Restoration::Absent;
+        if Alignment::new(&base, &output).is_none_or(|diff| {
+            diff.any_match(&base, &output, |i, j| {
+                if deleted[i].is_some()
+                    || inserted[j].is_some()
+                    || removed.as_ref().is_some_and(|lines| !lines[i])
+                {
+                    return false;
+                }
+                result = Restoration::CheckHistory;
+                rewritten
+                    || gaps[j].is_none_or(|gap| placement.contains(&gap))
+                    || moved.as_ref().is_none_or(|lines| lines.contains(base[i]))
+            })
+        }) {
+            result = Restoration::Disputed;
+        }
+        Ok(result)
+    }
+
+    /// Find a destination block that a later edit reduced from two
+    /// possible copies to one. Check edits at the gap independently of
+    /// unrelated changes elsewhere in the destination.
+    pub(super) fn collapsed_replacement<P: Platform>(
+        &self,
+        store: &Store<P>,
+        [input, peer]: [Option<TreeEntry>; 2],
+        t: &Transfer,
+        edited: bool,
+    ) -> Result<Option<Transfer>, StoreError> {
+        let Some([base, previous, current]) = store.text_inputs([input, self.old, self.new])?
+        else {
+            return Ok(None);
+        };
+        let [base, previous, current] = [&base, &previous, &current].map(|s| Self::normalized(s));
+        let Ok(gap) = usize::try_from(t.before.saturating_sub(1)) else {
+            return Ok(None);
+        };
+        let Some(diff) = Alignment::new(&base, &previous) else {
+            return Ok(None);
+        };
+        let mut span = diff.repeated_at(&base, &previous, gap);
+        if edited && span.is_empty() && gap <= base.len() {
+            let anchors = Alignment::fixed_positions(&base, &previous);
+            let Some([_, new]) = Alignment::edits(&anchors, previous.len())
+                .into_iter()
+                .find(|[old, new]| old.start <= gap && gap <= old.end && !new.is_empty())
+            else {
+                return Ok(None);
+            };
+            let count = usize::try_from(t.count)
+                .unwrap_or(usize::MAX)
+                .min(new.len());
+            let start = gap.saturating_sub(count);
+            let end = gap.saturating_add(count).min(base.len());
+            if Alignment::bounds(&previous, &current, new).is_none() {
+                if input == peer {
+                    span = start..end;
+                    if Alignment::bounds(&base, &current, span.clone()).is_none() {
+                        span = if Alignment::bounds(&base, &current, gap..end).is_some() {
+                            gap..end
+                        } else {
+                            start..gap
+                        };
+                    }
+                } else {
+                    let [target] = store.text_inputs([peer])?.unwrap_or_default();
+                    let target = Self::normalized(&target);
+                    let anchors = Alignment::fixed_positions(&base, &target);
+                    for [old, _] in Alignment::edits(&anchors, target.len()) {
+                        if !old.is_empty() && old.start < end && start < old.end {
+                            span = old.start.max(start)..old.end.min(end);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(
+            (!span.is_empty() && Alignment::bounds(&base, &current, span.clone()).is_some()).then(
+                || Transfer {
+                    before: span.end as u64 + 1,
+                    replaced: span.len() as u64,
+                    ..t.clone()
+                },
+            ),
+        )
+    }
+
+    /// Find a repeated block beside the insertion, falling back to
+    /// the original source lines when the destination no longer repeats.
+    pub(super) fn replacement_gap<P: Platform>(
+        store: &Store<P>,
+        [before, after]: [Option<TreeEntry>; 2],
+        source: Option<TreeEntry>,
+        t: &Transfer,
+    ) -> Result<Option<Range<usize>>, StoreError> {
+        let Some([base, output]) = store.text_inputs([before, after])? else {
+            return Ok(None);
+        };
+        let Ok(gap) = usize::try_from(t.before.saturating_sub(1)) else {
+            return Ok(None);
+        };
+        let [base, output] = [&base, &output].map(|s| Self::normalized(s));
+        if gap > base.len() {
+            return Ok(None);
+        }
+        if let Some(diff) = Alignment::new(&base, &output) {
+            let span = diff.repeated_at(&base, &output, gap);
+            if !span.is_empty() {
+                return Ok(Some(span));
+            }
+        }
+        let Some([input]) = store.text_inputs([source])? else {
+            return Ok(None);
+        };
+        let Some(span) = Self::block(t, &input) else {
+            return Ok(None);
+        };
+        let block = Self::normalized(&input[span]);
+        Ok(if base[..gap].ends_with(&block) {
+            Some(gap - block.len()..gap)
+        } else if base[gap..].starts_with(&block) {
+            Some(gap..gap + block.len())
+        } else {
+            None
+        })
+    }
+
+    /// Does the peer keep the replacement immediately before the first
+    /// surviving input line after the move?
+    ///
+    /// # Errors
+    ///
+    /// Fails if a required blob cannot be read.
+    pub fn keeps_replacement<P: Platform>(
+        &self,
+        store: &Store<P>,
+        t: &Transfer,
+    ) -> Result<bool, StoreError> {
+        let Some([base, peer]) = store.text_inputs([self.old, self.new])? else {
+            return Ok(false);
+        };
+        Ok(Self::retains(&base, &peer, t))
+    }
+
+    /// Can any of the replaced lines still be present after later edits?
+    pub(super) fn may_keep_replacement<P: Platform>(
+        &self,
+        store: &Store<P>,
+        t: &Transfer,
+    ) -> Result<bool, StoreError> {
+        let Some([base, output]) = store.text_inputs([self.old, self.new])? else {
+            return Ok(false);
+        };
+        let Some(span) = Self::replaced_span(t) else {
+            return Ok(false);
+        };
+        let [base, output] = [&base, &output].map(|s| Self::normalized(s));
+        Ok(Alignment::new(&base, &output)
+            .is_none_or(|diff| diff.matches_in(&base, &output, span).is_some()))
+    }
+
+    /// Map an insertion from a plan input to its unique gap in the old file.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a required blob cannot be read.
+    pub fn base_insertion<P: Platform>(
+        &self,
+        store: &Store<P>,
+        input: Option<TreeEntry>,
+        t: &Transfer,
+    ) -> Result<Option<Transfer>, StoreError> {
+        if t.replaced != 0 || t.original.is_some() {
+            return Ok(None);
+        }
+        let mut mapped = t.clone();
+        Ok(self
+            .map_to_base(store, input, &mut mapped, false)?
+            .then_some(mapped))
+    }
+
+    /// Map the source range (`source`), destination gap or replacement
+    /// from `input` to the old file.
+    /// Return false if there is no unique position.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a required blob cannot be read.
+    pub fn map_to_base<P: Platform>(
+        &self,
+        store: &Store<P>,
+        input: Option<TreeEntry>,
+        t: &mut Transfer,
+        source: bool,
+    ) -> Result<bool, StoreError> {
+        if input == self.old {
+            return Ok(true);
+        }
+        let reverse = Self {
+            old: input,
+            new: self.old,
+            path: self.path.clone(),
+        };
+        reverse.translate_move(store, t, source)
+    }
+
+    /// Translate a move into another input only if the selected lines or gap
+    /// still have a unique location there.
+    pub(super) fn translate_move<P: Platform>(
+        &self,
+        store: &Store<P>,
+        t: &mut Transfer,
+        source: bool,
+    ) -> Result<bool, StoreError> {
+        let Some([old, new]) = store.text_inputs([self.old, self.new])? else {
+            return Ok(false);
+        };
+        let [old, new] = [&old, &new].map(|s| Self::normalized(s));
+        if source {
+            let Some(span) = Self::line_range(t, old.len())
+                .and_then(|span| Alignment::relocate(&old, &new, span))
+            else {
+                return Ok(false);
+            };
+            t.start = span.start as u64 + 1;
+        } else if t.replaced > 0 {
+            let Some(span) =
+                Self::replaced_span(t).and_then(|span| Alignment::relocate(&old, &new, span))
+            else {
+                return Ok(false);
+            };
+            t.before = span.end as u64 + 1;
+        } else {
+            let Ok(gap) = usize::try_from(t.before.saturating_sub(1)) else {
+                return Ok(false);
+            };
+            let positions = Alignment::fixed_positions(&old, &new);
+            let left = if gap == 0 {
+                Some(0)
+            } else {
+                positions.get(gap - 1).copied().flatten().map(|p| p + 1)
+            };
+            let right = if gap == old.len() {
+                Some(new.len())
+            } else {
+                positions.get(gap).copied().flatten()
+            };
+            let Some(at) = left.filter(|p| Some(*p) == right) else {
+                return Ok(false);
+            };
+            t.before = at as u64 + 1;
+        }
+        Ok(true)
+    }
+
+    fn replaced_span(t: &Transfer) -> Option<Range<usize>> {
+        let count = if t.replaced == 0 { t.count } else { t.replaced };
+        let end = usize::try_from(t.before).ok()?.checked_sub(1)?;
+        Some(end.checked_sub(usize::try_from(count).ok()?)?..end)
+    }
+
+    fn retains(base: &[u8], peer: &[u8], t: &Transfer) -> bool {
+        Self::replaced_span(t).is_some_and(|span| {
+            Alignment::bounds(&Self::normalized(base), &Self::normalized(peer), span).is_some()
+        })
+    }
+
+    /// Check that both sides kept the same move, through unrelated edits on either side.
+    pub(super) fn shares_insertion<P: Platform>(
+        &self,
+        store: &Store<P>,
+        source: &Self,
+        target: Option<TreeEntry>,
+        t: &Transfer,
+    ) -> Result<bool, StoreError> {
+        let Some([input, base, left, right]) =
+            store.text_inputs([source.old, self.old, self.new, target])?
+        else {
+            return Ok(false);
+        };
+        let Some((span, true)) = source.removal(t, &input) else {
+            return Ok(false);
+        };
+        let block = &input[span];
+        let lines = Self::normalized(&base);
+        let moved = Self::significant(block);
+        Ok([&left, &right].into_iter().all(|text| {
+            Self::without_move(&base, text, block, t.before).is_some_and(|(rest, _)| {
+                rest == base || !Alignment::touched(&lines, &Self::normalized(&rest), &moved)
+            })
+        }))
     }
 
     /// Could the insertion restore a line removed from the destination draft?
@@ -736,7 +1707,11 @@ impl FileChange {
     ) -> Option<(Range<usize>, bool)> {
         let range = Self::block(transfer, original)?;
         let remaining = [&original[..range.start], &original[range.end..]].concat();
-        Some((range, self.new?.id == EncodedObject::blob(&remaining).id()))
+        Some((
+            range,
+            self.new
+                .is_some_and(|entry| entry.id == EncodedObject::blob(&remaining).id()),
+        ))
     }
 
     fn line_range(transfer: &Transfer, len: usize) -> Option<Range<usize>> {
@@ -810,7 +1785,7 @@ impl FileChange {
         block: &[u8],
         before: u64,
     ) -> Option<(Vec<u8>, Range<usize>)> {
-        let mapped = Self::move_bounds(prior, pending, block, before)?;
+        let mapped = Self::move_bounds(prior, pending, block, before, 0)?;
         if mapped.len() != Self::lines(block).count() {
             return None;
         }
@@ -829,15 +1804,17 @@ impl FileChange {
         pending: &[u8],
         block: &[u8],
         before: u64,
+        replaced: u64,
     ) -> Option<Range<usize>> {
-        let gap = Self::offset(prior, before)?;
-        let (prefix, suffix) = prior.split_at(gap);
+        let first = before.checked_sub(replaced)?;
+        let prefix = &prior[..Self::offset(prior, first)?];
+        let suffix = &prior[Self::offset(prior, before)?..];
         if pending
             .strip_prefix(prefix)
             .and_then(|tail| tail.strip_suffix(suffix))
             == Some(block)
         {
-            let start = Self::lines(prefix).count();
+            let start = usize::try_from(first).ok()?.checked_sub(1)?;
             return Some(start..start + Self::lines(block).count());
         }
         let mut expected = Self::lines(prefix).collect::<Vec<_>>();
@@ -849,13 +1826,36 @@ impl FileChange {
         Alignment::bounds(&expected, &actual, span)
     }
 
-    fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    /// Iterate over the lines of a file without LF or CRLF terminators.
+    pub fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
         bytes
             .split_inclusive(|&b| b == b'\n')
             .map(|line| match line {
                 [body @ .., b'\r', b'\n'] | [body @ .., b'\n'] => body,
                 _ => line,
             })
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Restoration {
+    Absent,
+    CheckHistory,
+    Disputed,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Insertion {
+    Intact,
+    Relocated(u64),
+    Split,
+    Partial,
+    Gone,
+}
+
+impl Insertion {
+    pub(super) fn rewritten(&self) -> bool {
+        matches!(self, Self::Gone | Self::Partial)
     }
 }
 
@@ -923,6 +1923,247 @@ impl Alignment {
             return None;
         }
         diff.matches_in(expected, actual, span)
+    }
+
+    fn permutation(
+        before: &[&[u8]],
+        after: &[&[u8]],
+        mut order: Vec<Option<usize>>,
+    ) -> Option<Vec<Option<usize>>> {
+        if before == after {
+            return None;
+        }
+        let mut assigned = vec![false; before.len()];
+        for &i in order.iter().flatten() {
+            assigned[i] = true;
+        }
+        let mut positions = HashMap::<_, Vec<_>>::new();
+        for (i, &line) in before.iter().enumerate().rev() {
+            if !assigned[i] {
+                positions.entry(line).or_default().push(i);
+            }
+        }
+        for (pos, line) in order.iter_mut().zip(after) {
+            if pos.is_none() {
+                *pos = positions.get_mut(line).and_then(Vec::pop);
+            }
+        }
+        let mut missing = positions.into_values().flatten();
+        if let Some(i) = missing.next()
+            && missing.next().is_none()
+        {
+            for pos in &mut order {
+                pos.get_or_insert(i);
+            }
+        }
+        if order.iter().flatten().is_sorted() {
+            return None;
+        }
+        Some(order)
+    }
+
+    /// Input lines beside the gap that match multiple copies in the result.
+    fn repeated_at(&self, base: &[&[u8]], previous: &[&[u8]], gap: usize) -> Range<usize> {
+        let (_, repeated) = self.alternatives(base, previous);
+        let mut span = gap..gap;
+        while span.start > 0 && repeated.get(span.start - 1) == Some(&true) {
+            span.start -= 1;
+        }
+        while repeated.get(span.end) == Some(&true) {
+            span.end += 1;
+        }
+        span
+    }
+
+    /// Return a match for each input line and flag those with multiple matches.
+    fn alternatives(&self, before: &[&[u8]], after: &[&[u8]]) -> (Vec<Option<usize>>, Vec<bool>) {
+        let mut matches = vec![None; before.len()];
+        let mut repeated = vec![false; before.len()];
+        self.for_each_match(before, after, |i, j| {
+            repeated[i] |= matches[i].replace(j).is_some_and(|prior| prior != j);
+        });
+        (matches, repeated)
+    }
+
+    /// Map only the lines that every shortest diff puts in the same place.
+    fn fixed_positions(before: &[&[u8]], after: &[&[u8]]) -> Vec<Option<usize>> {
+        let Some(diff) = Self::new(before, after) else {
+            return vec![None; before.len()];
+        };
+        let (mut matches, repeated) = diff.alternatives(before, after);
+        for ((position, multiple), removed) in matches
+            .iter_mut()
+            .zip(repeated)
+            .zip(diff.removals(before.len()))
+        {
+            if multiple || removed {
+                *position = None;
+            }
+        }
+        matches
+    }
+
+    /// One-based gaps and inserted ranges, including the first and last gaps.
+    fn insertions(input: &[&[u8]], output: &[&[u8]]) -> impl Iterator<Item = (u64, Range<usize>)> {
+        Self::edits(&Self::fixed_positions(input, output), output.len())
+            .into_iter()
+            .filter(|[old, _]| old.is_empty())
+            .map(|[old, new]| (old.start as u64 + 1, new))
+    }
+
+    fn edits(anchors: &[Option<usize>], len: usize) -> Vec<[Range<usize>; 2]> {
+        let mut edits = Vec::new();
+        let mut old = 0;
+        let mut new = 0;
+        for (i, &position) in anchors.iter().enumerate() {
+            if let Some(j) = position {
+                if i != old || j != new {
+                    edits.push([old..i, new..j]);
+                }
+                old = i + 1;
+                new = j + 1;
+            }
+        }
+        if old != anchors.len() || new != len {
+            edits.push([old..anchors.len(), new..len]);
+        }
+        edits
+    }
+
+    /// Did the merge add every inserted block on top of the peer's text?
+    /// A single insertion of the full move may have rotated to another gap.
+    fn keeps_insertions(files: [&[u8]; 4], movement: Option<(u64, &[&[u8]])>) -> bool {
+        let [old, proposed, peer, merged] =
+            files.map(|text| FileChange::lines(text).collect::<Vec<_>>());
+        if let Some((before, moved)) = movement
+            && let Ok(gap) = usize::try_from(before.saturating_sub(1))
+        {
+            for start in [gap.checked_sub(moved.len()), Some(gap)]
+                .into_iter()
+                .flatten()
+            {
+                let span = start..start.saturating_add(moved.len());
+                if old.get(span.clone()) == Some(moved)
+                    && Self::bounds(&old, &proposed, span.clone()).is_some()
+                    && Self::bounds(&old, &merged, span).is_none()
+                {
+                    return false;
+                }
+            }
+        }
+        let at_gap = |start: usize, added: &[&[u8]]| {
+            movement.is_none_or(|(before, moved)| {
+                usize::try_from(before)
+                    .ok()
+                    .and_then(|i| i.checked_sub(start + 1))
+                    .is_some_and(|offset| {
+                        offset == 0
+                            || added
+                                .get(offset..)
+                                .is_some_and(|rest| rest.starts_with(moved))
+                    })
+            })
+        };
+        let (start, tail) = Self::common_ends(&old, &proposed);
+        if start + tail == old.len() {
+            let added = &proposed[start..proposed.len() - tail];
+            return !added.is_empty()
+                && (at_gap(start, added)
+                    || movement.is_some_and(|(_, moved)| added.len() == moved.len()))
+                && Self::insertion(&peer, &merged, added).is_some();
+        }
+        if (movement.is_some() && old.len() >= proposed.len())
+            || proposed.len() + peer.len() != merged.len() + old.len()
+        {
+            return false;
+        }
+        let pending = Self::edits(&Self::fixed_positions(&old, &proposed), proposed.len());
+        let result = Self::edits(&Self::fixed_positions(&peer, &merged), merged.len());
+        pending.len() == result.len()
+            && pending
+                .iter()
+                .any(|[gap, new]| !new.is_empty() && at_gap(gap.start, &proposed[new.clone()]))
+            && pending.into_iter().zip(result).all(|([a, b], [c, d])| {
+                (a.is_empty() || movement.is_none())
+                    && old[a] == peer[c]
+                    && proposed[b] == merged[d]
+            })
+    }
+
+    /// Keep every contiguous run of input lines that can reach a later move.
+    fn rewind(after: &[&[u8]], before: &[&[u8]], later: &MoveRanges) -> Option<MoveRanges> {
+        if after == before {
+            return Some(later.clone());
+        }
+        let anchors = Self::fixed_positions(after, before);
+        let (positions, edits) = if let Some(order) =
+            Self::permutation(before, after, anchors.clone()).filter(|order| {
+                order
+                    .iter()
+                    .zip(after)
+                    .all(|(&i, line)| i.is_some_and(|i| before[i] == *line))
+            }) {
+            (order, Vec::new())
+        } else {
+            let edits = Self::edits(&anchors, before.len());
+            (anchors, edits)
+        };
+        let mut ranges = MoveRanges::new();
+        let mut forwarded = vec![false; after.len()];
+        let mut spans = Vec::with_capacity(later.len());
+        for &((start, count), to) in later {
+            let first = usize::try_from(start.checked_sub(1)?).ok()?;
+            let span = first..first.checked_add(usize::try_from(count).ok()?)?;
+            if to.is_some() {
+                forwarded[first.min(after.len())..span.end.min(after.len())].fill(true);
+            }
+            spans.push((span, to));
+        }
+        let shifted = edits
+            .iter()
+            .any(|[output, input]| input.is_empty() && forwarded[output.clone()].contains(&true));
+        for [output, input] in &edits {
+            let moved = &forwarded[output.clone()];
+            if !input.is_empty() && (shifted || moved.contains(&true)) && moved.contains(&false) {
+                ranges.insert((((input.start + 1) as u64, input.len() as u64), None));
+            }
+        }
+        let mut matched = vec![false; before.len()];
+        for (span, to) in spans {
+            matched.fill(false);
+            for &line in positions.iter().skip(span.start).take(span.len()).flatten() {
+                matched[line] = true;
+            }
+            let mut shifted = HashSet::new();
+            let mut inserted = false;
+            for [output, input] in &edits {
+                let overlap = output.start.max(span.start)..output.end.min(span.end);
+                if !overlap.is_empty() {
+                    matched[input.clone()].fill(true);
+                    inserted |= input.is_empty();
+                    shifted.extend(after[overlap].iter().copied());
+                }
+            }
+            if !shifted.is_empty() {
+                for i in edits.iter().flat_map(|[_, input]| input.clone()) {
+                    matched[i] |= inserted || shifted.contains(before[i]);
+                }
+                if inserted {
+                    for (line, yes) in before.iter().zip(&mut matched) {
+                        *yes |= shifted.contains(line);
+                    }
+                }
+            }
+            let mut line = 1;
+            for run in matched.chunk_by(|a, b| a == b) {
+                let len = u64::try_from(run.len()).ok()?;
+                if run[0] {
+                    ranges.insert(((line, len), to));
+                }
+                line += len;
+            }
+        }
+        Some(ranges)
     }
 
     fn matches_in(
@@ -1207,6 +2448,13 @@ impl Alignment {
         removed[first..end].contains(&true)
     }
 
+    fn for_each_match(&self, left: &[&[u8]], right: &[&[u8]], mut visit: impl FnMut(usize, usize)) {
+        self.any_match(left, right, |i, j| {
+            visit(i, j);
+            false
+        });
+    }
+
     fn any_match(
         &self,
         left: &[&[u8]],
@@ -1418,5 +2666,20 @@ impl Alignment {
                 .into_iter()
                 .any(|i| inserted[i] && shared.contains(source[i])),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Alignment, Digest};
+
+    #[test]
+    fn both_destinations_survive_a_duplicate_in_the_staging_file() {
+        let a = Some((Digest::of(b"a"), 1));
+        let b = Some((Digest::of(b"b"), 2));
+        let later = [((1, 1), a), ((2, 1), b)].into_iter().collect();
+        let earlier = Alignment::rewind(&[b"call", b"call"], &[b"call"], &later);
+        let earlier = earlier.expect("within the alignment budget");
+        assert_eq!(earlier, [((1, 1), a), ((1, 1), b)].into_iter().collect());
     }
 }

@@ -26,6 +26,7 @@ fn acceptance(target: &TargetName, prev: Option<Head>) -> Acceptance {
         seq: prev.map_or(0, |prev| prev.seq + 1),
         prev: prev.map(|prev| prev.acceptance),
         state: TreeId::from(Tree::default().encode().id()),
+        path_changes: origin_shared::object::PathChanges::Unknown,
         landed: Vec::new(),
         evidence: Vec::new(),
         policy: None,

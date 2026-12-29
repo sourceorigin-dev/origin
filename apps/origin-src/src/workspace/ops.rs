@@ -127,11 +127,12 @@ impl Workspace {
         let mut working_copy = self.refresh()?;
         let (op, command, from) = self.last_undoable(working_copy.id)?;
         let revision: Revision = self.store.get(from)?;
-        let heads = working_copy.index.heads(revision.change);
+        let mut heads = working_copy.index.heads(revision.change);
         let (to, restored, layers) = if heads.contains(&from) {
             (from, revision, Vec::new())
         } else {
             let conflicts = self.conflicts(&mut working_copy.index, from, &revision)?;
+            heads.push(from);
             let restored = Revision {
                 timestamp: self.store.now(),
                 predecessors: heads,

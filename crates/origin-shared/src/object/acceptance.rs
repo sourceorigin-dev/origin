@@ -70,6 +70,8 @@ pub struct AcceptanceBody {
     pub prev: Option<AcceptanceId>,
     /// The target's snapshot after this landing.
     pub state: TreeId,
+    /// How file names changed relative to `prev`, as checked by the authority.
+    pub path_changes: PathChanges,
     /// What landed.
     pub landed: Vec<Source>,
     /// The statements the policy relied on to accept the landing.
@@ -86,6 +88,7 @@ fields!(AcceptanceBody {
     seq,
     prev,
     state,
+    path_changes,
     landed,
     evidence,
     policy,
@@ -111,6 +114,42 @@ impl AcceptanceBody {
         self.write(&mut bytes);
         bytes.push(ED25519);
         bytes
+    }
+}
+
+/// Changes to the set of paths, excluding possible file exchanges.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum PathChanges {
+    /// Compare the snapshots to identify renames and exchanges.
+    Unknown = 0,
+    /// Names and entry kinds stayed the same.
+    Stable = 1,
+    /// Only additions changed the set of paths.
+    Added = 2,
+    /// Only removals changed the set of paths.
+    Removed = 3,
+}
+
+impl Field for PathChanges {
+    fn write(&self, out: &mut Vec<u8>) {
+        out.push(*self as u8);
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.u8()? {
+            0 => Ok(Self::Unknown),
+            1 => Ok(Self::Stable),
+            2 => Ok(Self::Added),
+            3 => Ok(Self::Removed),
+            tag => Err(DecodeError::UnknownTag {
+                field: "PathChanges",
+                tag,
+            }),
+        }
     }
 }
 

@@ -155,6 +155,7 @@ fn append(bencher: Bencher<'_, '_>) {
             seq: head.map_or(0, |head| head.seq + 1),
             prev: head.map(|head| head.acceptance),
             state,
+            path_changes: origin_shared::object::PathChanges::Unknown,
             landed: Vec::new(),
             evidence: Vec::new(),
             policy: None,

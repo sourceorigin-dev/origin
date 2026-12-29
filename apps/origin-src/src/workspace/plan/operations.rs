@@ -1,6 +1,6 @@
 //! Replayable edits against an explicit input tree.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use anyhow::{Context, Result, ensure};
@@ -9,7 +9,7 @@ use origin_shared::object::work::{Paths, Recipe, Step, Transfer};
 use origin_shared::{Digest, EncodedObject, EntryKind, RepoPath, TreeEntry, TreeId};
 use serde::{Deserialize, Serialize};
 
-use super::{Snapshots, WorkingCopy, Workspace};
+use super::{FileChange, Snapshots, WorkingCopy, Workspace};
 
 /// A sequence of edits to a recorded snapshot.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,6 +58,13 @@ pub enum Operation {
 }
 
 impl Operation {
+    fn paths(&self) -> (&RepoPath, Option<&RepoPath>) {
+        match self {
+            Self::Replace { path, .. } => (path, None),
+            Self::Rename { from, to } | Self::Move { from, to, .. } => (from, Some(to)),
+        }
+    }
+
     fn span(bytes: &[u8], range: LineRange) -> Result<Range<usize>> {
         ensure!(!bytes.contains(&0), "binary input");
         let offsets = Workspace::offsets(bytes);
@@ -84,6 +91,312 @@ impl Operation {
             "move overlaps a deletion or partial line"
         );
         Ok(span.start..span.start + moved.len())
+    }
+}
+
+/// A consumed input range and its insertion gap if it traveled.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct LineOrigin {
+    from: Digest,
+    start: u64,
+    count: u64,
+    before: Option<u64>,
+    replaced: u64,
+    edited_after_move: bool,
+}
+
+/// A replacement may cover several input ranges or change their length.
+#[derive(Clone)]
+struct Lines {
+    count: u64,
+    resized: bool,
+    origins: Vec<LineOrigin>,
+}
+
+impl Lines {
+    fn mark_edited(&mut self) {
+        for origin in &mut self.origins {
+            origin.edited_after_move = origin.before.is_some();
+        }
+    }
+
+    /// Split exact ranges in step with the output. For a resized edit,
+    /// either surviving part still depends on the whole input.
+    fn split_off(&mut self, left: u64) -> Self {
+        let mut right = self.clone();
+        right.count -= left;
+        if let ([a], [b]) = (self.origins.as_mut_slice(), right.origins.as_mut_slice())
+            && !self.resized
+        {
+            a.count = left;
+            b.start += left;
+            b.count = right.count;
+        }
+        self.count = left;
+        right
+    }
+}
+
+/// Track only the prefix touched by a batch. The remaining lines still
+/// come from the input file, starting at `next`.
+struct BatchFile {
+    input: Option<Digest>,
+    next: u64,
+    runs: Vec<Lines>,
+}
+
+impl BatchFile {
+    fn new(input: Option<Digest>) -> Self {
+        Self {
+            input,
+            next: 1,
+            runs: Vec::new(),
+        }
+    }
+
+    /// Split before a one-based line and return the index of the right run.
+    fn split(&mut self, before: u64) -> usize {
+        let mut left = before - 1;
+        for (i, run) in self.runs.iter_mut().enumerate() {
+            if left == 0 {
+                return i;
+            }
+            if left < run.count {
+                let right = run.split_off(left);
+                self.runs.insert(i + 1, right);
+                return i + 1;
+            }
+            left -= run.count;
+        }
+        if left > 0
+            && let Some(from) = self.input
+        {
+            self.runs.push(Lines {
+                count: left,
+                resized: false,
+                origins: vec![LineOrigin {
+                    from,
+                    start: self.next,
+                    count: left,
+                    before: None,
+                    replaced: 0,
+                    edited_after_move: false,
+                }],
+            });
+            self.next += left;
+        }
+        self.runs.len()
+    }
+
+    fn take(&mut self, start: u64, count: u64) -> Vec<Lines> {
+        let first = self.split(start);
+        let end = self.split(start + count);
+        self.runs.drain(first..end).collect()
+    }
+
+    fn edit(&mut self, range: LineRange, before: &[u8], after: &[u8]) -> Result<()> {
+        if range.count > 1 && self.reorder(range, before, after) {
+            return Ok(());
+        }
+        let edits = FileChange::replacement_edits(before, after);
+        let mut shifted = Vec::new();
+        if edits.len() > 1 && edits.iter().any(|[_, new]| !new.is_empty()) {
+            for [old, _] in edits.iter().filter(|[old, _]| !old.is_empty()) {
+                let first = self.split(u64::try_from(range.start + old.start)?);
+                let end = self.split(u64::try_from(range.start + old.end)?);
+                shifted.extend_from_slice(&self.runs[first..end]);
+            }
+        }
+        for [old, new] in edits.into_iter().rev() {
+            self.replace(
+                u64::try_from(range.start + old.start)?,
+                u64::try_from(old.len())?,
+                u64::try_from(new.len())?,
+                &shifted,
+            );
+        }
+        Ok(())
+    }
+
+    /// Reorder the original runs, leaving new lines without an origin.
+    fn reorder(&mut self, range: LineRange, before: &[u8], after: &[u8]) -> bool {
+        let Some(order) = FileChange::line_order(before, after) else {
+            return false;
+        };
+        let start = range.start as u64;
+        let count = range.count;
+        let mut input = Vec::with_capacity(count);
+        for mut run in self.take(start, count as u64) {
+            while run.count > 1 {
+                let rest = run.split_off(1);
+                input.push(run);
+                run = rest;
+            }
+            input.push(run);
+        }
+        let mut unmatched = Lines {
+            count: 1,
+            resized: true,
+            origins: Vec::new(),
+        };
+        let placed: BTreeSet<_> = order.iter().flatten().map(|&(i, _)| i).collect();
+        let mut alternatives = BTreeMap::<_, Vec<_>>::new();
+        let lines: Vec<_> = FileChange::lines(before)
+            .map(<[u8]>::trim_ascii_start)
+            .collect();
+        for (i, run) in input.iter().enumerate() {
+            if !placed.contains(&i) {
+                unmatched.origins.extend_from_slice(&run.origins);
+                alternatives
+                    .entry(lines[i])
+                    .or_default()
+                    .extend_from_slice(&run.origins);
+            }
+        }
+        for i in placed {
+            if alternatives.contains_key(lines[i]) {
+                unmatched.origins.extend_from_slice(&input[i].origins);
+            }
+        }
+        unmatched.mark_edited();
+        let first = self.split(start);
+        self.runs.splice(
+            first..first,
+            order.into_iter().map(|i| match i {
+                Some((i, edited)) => {
+                    let mut line = input[i].clone();
+                    if edited {
+                        line.mark_edited();
+                    } else if let Some(others) = alternatives.get(lines[i]) {
+                        line.origins.extend_from_slice(others);
+                        line.resized = true;
+                    }
+                    line
+                }
+                None => unmatched.clone(),
+            }),
+        );
+        true
+    }
+
+    /// Preserve the source of an edit made before a move. An edit made
+    /// after a move keeps that move in dispute until the text leaves.
+    fn replace(&mut self, start: u64, count: u64, lines: u64, shifted: &[Lines]) {
+        let mut runs = self.take(start, count);
+        if lines == 0 {
+            return;
+        }
+        let i = self.split(start);
+        runs.extend_from_slice(shifted);
+        for run in &mut runs {
+            run.mark_edited();
+        }
+        if lines != count || count > 1 || !shifted.is_empty() {
+            let origins = runs
+                .into_iter()
+                .flat_map(|run| run.origins)
+                .collect::<BTreeSet<_>>();
+            runs = vec![Lines {
+                count: lines,
+                resized: true,
+                origins: origins.into_iter().collect(),
+            }];
+        }
+        self.runs.splice(i..i, runs);
+    }
+
+    fn gap(&self, i: usize) -> u64 {
+        self.runs[i..]
+            .iter()
+            .flat_map(|run| &run.origins)
+            .map(|origin| origin.before.unwrap_or(origin.start))
+            .next()
+            .unwrap_or(self.next)
+    }
+
+    /// Retain the gap in the input even when other edits shift the output.
+    fn insert(&mut self, before: u64, mut runs: Vec<Lines>) {
+        let i = self.split(before);
+        let gap = self.gap(i);
+        let mut left = self.runs[..i]
+            .iter()
+            .flat_map(|run| &run.origins)
+            .filter(|origin| origin.before.is_none())
+            .map(|origin| origin.start + origin.count)
+            .next_back()
+            .unwrap_or(1);
+        for run in &mut runs {
+            run.origins.retain(|origin| !origin.edited_after_move);
+            for origin in &mut run.origins {
+                if Some(origin.from) == self.input
+                    && left <= origin.start
+                    && origin.start + origin.count <= gap
+                {
+                    origin.before = None;
+                    left = origin.start + origin.count;
+                } else {
+                    origin.before = Some(gap);
+                }
+            }
+        }
+        self.runs.splice(i..i, runs);
+    }
+
+    /// Locate moved runs between the input lines that still surround them
+    /// after every edit in the batch. Count matching lines as replacements.
+    fn replacements(&mut self, before: &[u8], after: &[u8]) -> Result<()> {
+        let positions = FileChange::fixed_lines(after, before);
+        let gaps = FileChange::fixed_gaps(&positions);
+        let mut start = 0;
+        for run in &mut self.runs {
+            let end = start + usize::try_from(run.count)?;
+            ensure!(
+                start < end && end <= positions.len(),
+                "invalid batch line range"
+            );
+            let mut matched = positions[start..end].iter().copied().flatten();
+            let placement = if let Some(first) = matched.next() {
+                let last = matched.next_back().unwrap_or(first);
+                Some((last as u64 + 2, (last - first + 1) as u64))
+            } else {
+                gaps[start].map(|gap| (gap, 0))
+            };
+            if let Some((gap, replaced)) = placement {
+                for origin in &mut run.origins {
+                    if origin.before.is_some() {
+                        origin.before = Some(gap);
+                        origin.replaced = replaced;
+                    }
+                }
+            }
+            start = end;
+        }
+        Ok(())
+    }
+
+    fn transfers(self, to: Digest) -> impl Iterator<Item = Transfer> {
+        let mut seen = BTreeSet::new();
+        self.runs
+            .into_iter()
+            .flat_map(|run| run.origins)
+            .filter_map(move |origin| {
+                let before = origin.before?;
+                if !seen.insert(origin) {
+                    return None;
+                }
+                let from = origin.from;
+                Some(Transfer {
+                    paths: Paths { from, to },
+                    original: self
+                        .input
+                        .filter(|&input| input != to)
+                        .map(|to| Paths { from, to }),
+                    start: origin.start,
+                    count: origin.count,
+                    before,
+                    replaced: origin.replaced,
+                })
+            })
     }
 }
 
@@ -152,27 +465,29 @@ impl Workspace {
             "stale plan base"
         );
         let mut touched = BTreeSet::new();
-        let mut tree = copy.files;
-        let mut steps = Vec::with_capacity(plan.operations.len());
         let mut repeated = BTreeSet::new();
         for op in &plan.operations {
-            let (source, destination) = match op {
-                Operation::Replace { path, .. } => (path, None),
-                Operation::Rename { from, to } | Operation::Move { from, to, .. } => {
-                    (from, Some(to))
-                }
-            };
-            let (entry, bytes) = Self::editable(&self.store, tree, source)?;
+            let (source, destination) = op.paths();
             for path in std::iter::once(source).chain(destination) {
                 if !touched.insert(path) {
-                    repeated.insert(Recipe::key(path));
+                    repeated.insert(path);
                 }
             }
+        }
+        ensure!(
+            !rebasing || repeated.is_empty(),
+            "a rebased plan can touch each file once"
+        );
+        let mut tree = copy.files;
+        let mut steps = Vec::with_capacity(plan.operations.len());
+        let mut files = BTreeMap::<Digest, BatchFile>::new();
+        let mut origins = BTreeMap::new();
+        for op in &plan.operations {
+            let (source, destination) = op.paths();
+            let batch =
+                repeated.contains(source) || destination.is_some_and(|p| repeated.contains(p));
+            let (entry, bytes) = Self::editable(&self.store, tree, source)?;
             let previous = if rebasing {
-                ensure!(
-                    repeated.is_empty(),
-                    "a rebased plan can touch each file once"
-                );
                 let (old, original) = Self::editable(&self.store, plan.base, source)?;
                 ensure!(old.kind == entry.kind, "source kind changed");
                 Some(original)
@@ -206,19 +521,35 @@ impl Workspace {
                         previous.is_none_or(|original| original == bytes),
                         "changed replacement input"
                     );
-                    steps.push(Step::Write(Recipe::key(source)));
-                    tree = self.splice(
-                        tree,
-                        source,
-                        entry,
-                        &bytes,
-                        Operation::span(&bytes, *range)?,
-                        text.as_bytes(),
-                    )?;
+                    let span = Operation::span(&bytes, *range)?;
+                    let key = Recipe::key(source);
+                    if batch && bytes[span.clone()] != *text.as_bytes() {
+                        let file = files
+                            .entry(key)
+                            .or_insert_with(|| BatchFile::new(Some(key)));
+                        file.edit(*range, &bytes[span.clone()], text.as_bytes())?;
+                    } else if !batch && text.is_empty() {
+                        steps.push(Step::DeleteLines(key));
+                    } else if repeated.is_empty() {
+                        steps.push(Step::Write(key));
+                    }
+                    tree = self.splice(tree, source, entry, &bytes, span, text.as_bytes())?;
                 }
                 Operation::Rename { to, .. } => {
-                    steps.push(Step::Rename(paths(to)));
                     ensure!(target.is_none(), "destination already exists");
+                    let paths = paths(to);
+                    if batch {
+                        let file = files
+                            .remove(&paths.from)
+                            .unwrap_or_else(|| BatchFile::new(Some(paths.from)));
+                        origins.remove(&paths.from);
+                        if let Some(input) = file.input {
+                            origins.insert(paths.to, input);
+                        }
+                        files.insert(paths.to, file);
+                    } else {
+                        steps.push(Step::Rename(paths));
+                    }
                     tree = self.set_file(tree, source, None)?;
                     tree = self.set_file(tree, to, Some(entry))?;
                 }
@@ -231,15 +562,6 @@ impl Workspace {
                         &bytes,
                         *range,
                     )?;
-                    steps.push(Step::Move(Transfer {
-                        original: None,
-                        paths: paths(to),
-                        start: u64::try_from(range.start)?,
-                        count: u64::try_from(
-                            bytes[span.clone()].split_inclusive(|&b| b == b'\n').count(),
-                        )?,
-                        before: u64::try_from(*before)?,
-                    }));
                     let (dest, content) = if target.is_some() {
                         Self::editable(&self.store, tree, to)?
                     } else {
@@ -258,6 +580,29 @@ impl Workspace {
                             count: 0,
                         },
                     )?;
+                    let movement = Transfer {
+                        original: None,
+                        paths: paths(to),
+                        start: u64::try_from(range.start)?,
+                        count: u64::try_from(
+                            bytes[span.clone()].split_inclusive(|&b| b == b'\n').count(),
+                        )?,
+                        before: u64::try_from(*before)?,
+                        replaced: 0,
+                    };
+                    if batch {
+                        let Paths { from, to } = movement.paths;
+                        let runs = files
+                            .entry(from)
+                            .or_insert_with(|| BatchFile::new(Some(from)))
+                            .take(movement.start, movement.count);
+                        files
+                            .entry(to)
+                            .or_insert_with(|| BatchFile::new(target.is_some().then_some(to)))
+                            .insert(movement.before, runs);
+                    } else {
+                        steps.push(Step::Move(movement));
+                    }
                     tree = self.splice(tree, to, dest, &content, gap, &bytes[span.clone()])?;
                     tree = self.splice(tree, source, entry, &bytes, span, &[])?;
                 }
@@ -271,20 +616,32 @@ impl Workspace {
             &encoded,
         )?;
         if !repeated.is_empty() {
-            let mut transferred = BTreeSet::new();
-            steps.retain(|step| {
-                let paths = match step {
-                    Step::Rename(paths) => paths,
-                    Step::Move(t) => &t.paths,
-                    _ => return false,
-                };
-                if repeated.contains(&paths.from) || repeated.contains(&paths.to) {
-                    return false;
+            let names: BTreeMap<_, _> = touched
+                .into_iter()
+                .map(|path| (Recipe::key(path), path))
+                .collect();
+            for (destination, mut file) in files {
+                if let Some(input) = file.input
+                    && file
+                        .runs
+                        .iter()
+                        .any(|r| r.origins.iter().any(|o| o.before.is_some()))
+                {
+                    let (_, before) = Self::editable(&self.store, copy.files, names[&input])?;
+                    let (_, after) = Self::editable(&self.store, tree, names[&destination])?;
+                    file.replacements(&before, &after)?;
                 }
-                transferred.extend([paths.from, paths.to]);
-                true
-            });
-            let mut writes = self.writes(copy.files, tree)?;
+                steps.extend(file.transfers(destination).map(Step::Move));
+            }
+            let mut transferred = BTreeSet::new();
+            for step in &steps {
+                if let Step::Rename(p) | Step::Move(Transfer { paths: p, .. }) = step {
+                    transferred.extend([p.from, p.to]);
+                } else if let Step::DeleteLines(key) = step {
+                    transferred.insert(*key);
+                }
+            }
+            let mut writes = self.writes(&self.store.diff(copy.files, tree)?, &origins, false)?;
             writes.retain(|step| !matches!(step, Step::Write(key) if transferred.contains(key)));
             steps.extend(writes);
         }

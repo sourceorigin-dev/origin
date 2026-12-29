@@ -56,7 +56,13 @@ impl Recipe {
     pub fn has_transfers(&self) -> bool {
         self.steps
             .iter()
-            .any(|s| matches!(s, Step::Move(_) | Step::Rename(_)))
+            .any(|s| matches!(s, Step::Move(_) | Step::Rename(_) | Step::WriteFrom(_)))
+    }
+
+    /// Identify a manual save by its output tree instead of a submitted plan.
+    #[must_use]
+    pub fn snapshot_digest(tree: TreeId) -> Digest {
+        Digest::of(tree.as_bytes())
     }
 
     /// Returns the key for a repository-relative path.
@@ -78,12 +84,18 @@ pub enum Step {
     Move(Transfer),
     /// Replace a conflict with bytes in the result.
     Resolve(Choice),
+    /// Write a file renamed from another path in the same batch, possibly with edits.
+    WriteFrom(Paths),
+    /// Delete lines without inserting or editing other text in this file.
+    DeleteLines(Digest),
 }
 
-tagged!(Step { Write = 1, Rename = 2, Move = 3, Resolve = 4 });
+tagged!(Step { Write = 1, Rename = 2, Move = 3, Resolve = 4, WriteFrom = 5, DeleteLines = 6 });
 
 /// Source and destination path keys.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
 pub struct Paths {
     /// Original path.
     pub from: Digest,
@@ -94,11 +106,13 @@ pub struct Paths {
 fields!(Paths { from, to });
 
 /// A move of whole lines between files. Positions start at one.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
 pub struct Transfer {
     /// Files affected.
     pub paths: Paths,
-    /// Paths in the plan input if a rebase renamed either file.
+    /// Paths in the plan input if the batch or a rebase renamed either file.
     pub original: Option<Paths>,
     /// First source line.
     pub start: u64,
@@ -106,6 +120,9 @@ pub struct Transfer {
     pub count: u64,
     /// Destination line before which the lines were inserted.
     pub before: u64,
+    /// Number of existing destination lines replaced immediately before
+    /// the gap, or zero for an insertion.
+    pub replaced: u64,
 }
 
 fields!(Transfer {
@@ -113,7 +130,8 @@ fields!(Transfer {
     original,
     start,
     count,
-    before
+    before,
+    replaced
 });
 
 /// A decision and the byte range containing its replacement in the result.

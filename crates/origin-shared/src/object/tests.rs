@@ -75,6 +75,7 @@ pub(crate) fn sample_acceptance() -> Acceptance {
         seq: 1,
         prev: Some(id("genesis")),
         state: TreeId::from(sample_tree().encode().id()),
+        path_changes: PathChanges::Unknown,
         landed: vec![
             Source::Revision(sample_revision().encode().id().into()),
             Source::Target(id("overhaul")),
@@ -85,7 +86,7 @@ pub(crate) fn sample_acceptance() -> Acceptance {
     .sign(&sample_key())
 }
 
-fn samples() -> [Object; 10] {
+fn samples() -> [Object; 11] {
     use super::work::{Choice, Paths, Recipe, Step, Transfer, Work};
     let plan = |steps| {
         Object::Revision(Revision {
@@ -119,6 +120,7 @@ fn samples() -> [Object; 10] {
                 start: 5,
                 count: 2,
                 before: 257,
+                replaced: 3,
             }),
         ]),
         plan(vec![Step::Resolve(Choice {
@@ -128,6 +130,7 @@ fn samples() -> [Object; 10] {
             offset: 513,
             length: 7,
         })]),
+        plan(vec![Step::DeleteLines(Digest::of(b"lib.rs"))]),
     ]
 }
 

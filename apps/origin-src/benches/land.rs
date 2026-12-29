@@ -699,6 +699,7 @@ impl Repo {
             start,
             count,
             before: 1,
+            replaced: 0,
         };
         let run = || {
             self.store
