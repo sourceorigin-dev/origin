@@ -394,6 +394,7 @@ grants = { all = "none", "user:ada" = "write" }
 "#,
     );
     let seed = Repo::clone(&User::new("ada"), &server.url(), &[]);
+    seed.write("shared", "base\n");
     seed.write("private/file", "existing data\n");
     seed.ok(&["land"]);
     let local = User::anonymous("offline");
@@ -414,6 +415,13 @@ grants = { all = "none", "user:ada" = "write" }
     let sibling = tmp.path().join("sibling");
     clone.workspace(&sibling, &["--change", "@"]);
     assert!(!sibling.join("private/file").exists());
+    let pending = Repo::clone(&local, &server.url(), &[]);
+    pending.write("shared", "ours\n");
+    seed.write("shared", "theirs\n");
+    seed.ok(&["land"]);
+    pending.ok(&["pull", "--structured"]);
+    let inputs = pending.ok(&["conflicts", "--json"]);
+    assert!(inputs.contains("theirs"));
     fs::write(
         config,
         format!("[tokens]\n'{}' = '{}'\n", server.base, Server::token("ada")),
@@ -444,6 +452,14 @@ grants = { all = "none", "user:ada" = "write" }
         .expect("a revision id");
     let author = store.get(original).expect("the original remains").author;
     assert_ne!(author.to_string(), "user:ada");
+
+    pending.ok(&["login"]);
+    let change = pending.full_change();
+    pending.ok(&["push"]);
+    let fresh = Repo::clone(&User::new("ada"), &server.url(), &[]);
+    fresh.ok(&["fetch", "--change", &change]);
+    fresh.ok(&["edit", &change]);
+    assert_eq!(fresh.ok(&["conflicts", "--json"]), inputs);
 }
 
 #[test]

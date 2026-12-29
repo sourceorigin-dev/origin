@@ -346,6 +346,7 @@ pub(crate) enum Render<'a> {
     KeepLines,
     Markers([&'a str; 2]),
     Preserve(&'a [ConflictHunk], &'a [&'a [u8]]),
+    Project(origin_shared::landing::Projection),
 }
 
 /// The merged bytes, when available, and any unresolved overlaps.
@@ -800,6 +801,7 @@ impl TextMerge {
             let width = existing.map_or(original.units.len(), |prior| prior.theirs.count);
             if existing.is_none() {
                 hunk.theirs.count = width;
+                hunk.projection = None;
             }
             let count = Conflicts::lines(&marked[offset..]).count();
             written = position - 1 + count;
@@ -854,7 +856,7 @@ impl TextMerge {
                     exact = false;
                     continue;
                 };
-                let range = vote.marked;
+                let range = vote.marked.or_else(|| vote.projection?.span);
                 let replacement = checked.get(&vote.id);
                 let merged = merged
                     || if *covered == span {
@@ -1356,11 +1358,24 @@ impl TextMerge {
                 let [base, ours, theirs] = [0, 1, 2].map(|i| texts[i].range(&parts[i]));
                 let id = origin.id(overlaps);
                 overlaps += 1;
+                let mut projection = None;
                 let start = || line + Conflicts::lines(&content[offset..]).count();
                 let marked = match render {
                     Render::None => None,
                     Render::KeepLines => {
                         Self::append(content, &sides[0][parts[1].clone()]);
+                        None
+                    }
+                    Render::Project(mut pending) => {
+                        let start = start();
+                        pending.span = Some(LineRange {
+                            start,
+                            count: ours.count,
+                        });
+                        projection = Some(pending);
+                        Self::append(content, &sides[0][parts[1].clone()]);
+                        line = start + ours.count;
+                        offset = content.len();
                         None
                     }
                     Render::Preserve(previous, lines) => {
@@ -1371,7 +1386,11 @@ impl TextMerge {
                         else {
                             return;
                         };
-                        let Some(span) = retained.marked.as_mut() else {
+                        let Some(span) = retained
+                            .marked
+                            .as_mut()
+                            .or_else(|| retained.projection.as_mut()?.span.as_mut())
+                        else {
                             return;
                         };
                         let Some(first) = span.start.checked_sub(1) else {
@@ -1405,6 +1424,7 @@ impl TextMerge {
                 };
                 hunks.push(ConflictHunk {
                     id,
+                    projection,
                     base,
                     ours,
                     theirs,
@@ -1454,7 +1474,7 @@ impl TextMerge {
         let complete = match render {
             Render::None => hunks.is_empty(),
             Render::Preserve(previous, _) => previous.len() == overlaps && overlaps == hunks.len(),
-            Render::Markers(_) | Render::KeepLines => true,
+            _ => true,
         };
         Self {
             content: complete.then_some(content),

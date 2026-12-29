@@ -3123,8 +3123,12 @@ fn renaming_a_file_cannot_override_a_rotation_chosen_during_resolution() {
         Replacement { copy: bool },
         RestoreAfterEdit,
         RenameDuringRestore,
+        StructuredDraft,
+        Structured,
         Swap,
+        StructuredSwap,
         SwapLast,
+        StructuredSwapLast,
     }
     for choice in [
         Choice::Target,
@@ -3166,11 +3170,15 @@ fn renaming_a_file_cannot_override_a_rotation_chosen_during_resolution() {
         Choice::Replacement { copy: true },
         Choice::RestoreAfterEdit,
         Choice::RenameDuringRestore,
+        Choice::StructuredDraft,
+        Choice::Structured,
         Choice::Swap,
+        Choice::StructuredSwap,
         Choice::SwapLast,
+        Choice::StructuredSwapLast,
     ] {
-        let last = matches!(choice, Choice::SwapLast);
-        let swap = last || matches!(choice, Choice::Swap);
+        let last = matches!(choice, Choice::SwapLast | Choice::StructuredSwapLast);
+        let swap = last || matches!(choice, Choice::Swap | Choice::StructuredSwap);
         let unrelated = matches!(
             choice,
             Choice::EditAfterResolution { .. } | Choice::MixedSwap | Choice::EarlierConflict
@@ -3252,7 +3260,17 @@ fn renaming_a_file_cannot_override_a_rotation_chosen_during_resolution() {
         } else {
             &["a", "b", "c"]
         };
-        let result = repo.ok(&["pull"]);
+        let result = if matches!(
+            choice,
+            Choice::Structured
+                | Choice::StructuredSwap
+                | Choice::StructuredDraft
+                | Choice::StructuredSwapLast
+        ) {
+            repo.ok(&["pull", "--structured"])
+        } else {
+            repo.ok(&["pull"])
+        };
         assert!(
             result.contains(&format!("Conflicts: {}.", conflicts.join(", "))),
             "{result}"
@@ -3370,7 +3388,13 @@ fn renaming_a_file_cannot_override_a_rotation_chosen_during_resolution() {
             restore(&target[..2]);
             repo.ok(&["record"]);
         }
-        if matches!(choice, |Choice::RestoreShared| Choice::RefillAfterPull) {
+        if matches!(
+            choice,
+            Choice::StructuredDraft
+                | Choice::RestoreShared
+                | Choice::RefillAfterPull
+                | Choice::StructuredSwapLast
+        ) {
             restore(&target[..1]);
             repo.ok(&["record"]);
         }
@@ -3394,6 +3418,7 @@ fn renaming_a_file_cannot_override_a_rotation_chosen_during_resolution() {
                 | Choice::RecreateDraft { .. }
                 | Choice::TemporaryCopy
                 | Choice::RestoreAfterPull { draft: true }
+                | Choice::StructuredDraft
                 | Choice::SharedEntry
                 | Choice::RestoreShared
                 | Choice::RefillAfterPull
@@ -3568,6 +3593,7 @@ fn renaming_a_file_cannot_hide_a_deletion_after_a_partial_rotation() {
         Copy(CopyHistory),
         DraftAfterEdit,
         HandEdited,
+        Structured,
         OtherRename,
         SharedFile,
         DeletedFile,
@@ -3592,6 +3618,7 @@ fn renaming_a_file_cannot_hide_a_deletion_after_a_partial_rotation() {
         (Save::Copy(CopyHistory::Refilled), "a", "a"),
         (Save::DraftAfterEdit, "b", "a"),
         (Save::HandEdited, "a", "a"),
+        (Save::Structured, "a", "a"),
         (Save::OtherRename, "b", "a"),
         (Save::SharedFile, "c", "b"),
         (Save::DeletedFile, "b", "a"),
@@ -3641,7 +3668,11 @@ fn renaming_a_file_cannot_hide_a_deletion_after_a_partial_rotation() {
         repo.ok(&["land"]);
         let target = ["b\n", "c\n", "a\n"];
         repo.ok(&["edit", &draft]);
-        assert!(repo.ok(&["pull"]).contains("Conflicts:"));
+        if matches!(save, Save::Structured) {
+            repo.ok(&["pull", "--structured"]);
+        } else {
+            assert!(repo.ok(&["pull"]).contains("Conflicts:"));
+        }
         if matches!(save, Save::PulledEdit) {
             write(&target);
             record();
@@ -3780,6 +3811,13 @@ fn renaming_a_file_cannot_hide_a_deletion_after_a_partial_rotation() {
                 write(&target);
                 resolve();
             }
+            Save::Structured => {
+                repo.ok(&["resolve", "a", "b"]);
+                write(&["a\n", "c\n"]);
+                record();
+                write(&target);
+                repo.ok(&["resolve", "c"]);
+            }
             Save::OpenConflict => {
                 for files in [&target[..2], &["edited\n", "c\n"], &["c\n", "edited\n"]] {
                     write(files);
@@ -3834,67 +3872,6 @@ fn renaming_a_file_cannot_hide_a_deletion_after_a_partial_rotation() {
             "{save:?} {result}"
         );
     }
-}
-
-#[test]
-fn an_edit_follows_a_rename_even_with_a_saved_copy() {
-    for (destination, edited) in [("x", false), ("sub/x", false), ("x", true)] {
-        let repo = Repo::new();
-        repo.write("a", "first\nend\n");
-        repo.ok(&["land"]);
-        let edit = repo.change();
-        repo.write("a", "first\nupdated\n");
-        repo.ok(&["new", "--on", "main"]);
-        repo.write("copy", &repo.read("a"));
-        repo.ok(&["record"]);
-        rename_file(&repo, "a", destination);
-        if edited {
-            repo.write(destination, "local\nend\n");
-            repo.ok(&["record"]);
-            repo.ok(&["land", &edit]);
-            assert!(repo.ok(&["land"]).contains("conflicts in a"));
-        } else {
-            repo.ok(&["land"]);
-            assert!(repo.ok(&["land", &edit]).contains("Landed"));
-            repo.ok(&["new", "--on", "main"]);
-            assert_eq!(repo.read(destination), "first\nupdated\n");
-            assert_eq!(repo.read("copy"), "first\nend\n");
-        }
-    }
-}
-
-#[test]
-fn renaming_a_file_cannot_replay_a_swap_across_an_earlier_conflict() {
-    let repo = Repo::new();
-    repo.write("a", "base\n");
-    repo.write("b", "other\n");
-    repo.ok(&["land"]);
-    let draft = repo.change();
-    repo.write("a", "draft\n");
-    repo.ok(&["new", "--on", "main"]);
-    repo.write("a", "target\n");
-    repo.ok(&["land"]);
-    repo.ok(&["edit", &draft]);
-    assert!(repo.ok(&["pull"]).contains("Conflicts: a"));
-    let swap = |a, b| {
-        repo.write("a", a);
-        repo.write("b", b);
-    };
-    repo.ok(&["new", "--on", "main"]);
-    swap("other\n", "target\n");
-    repo.ok(&["land"]);
-    let peer = repo.change();
-    fs::remove_file(repo.path("a")).expect("delete target file");
-    repo.ok(&["edit", &draft]);
-    assert!(repo.ok(&["pull"]).contains("Conflicts:"));
-    swap("target\n", "other\n");
-    repo.ok(&["record"]);
-    swap("other\n", "target\n");
-    repo.ok(&["resolve", "a", "b"]);
-    fs::rename(repo.path("a"), repo.path("x")).expect("move target file");
-    fs::remove_file(repo.path("b")).expect("remove b");
-    repo.ok(&["land", &peer]);
-    assert!(repo.ok(&["land"]).contains("conflicts in"));
 }
 
 #[test]
@@ -4088,6 +4065,32 @@ fn convergence_distinguishes_a_rename_from_a_copy_on_another_head() {
         if matches!(case, CompetingRenames) {
             assert_eq!(repo.read("second"), "original\n");
         }
+    }
+}
+
+#[test]
+fn a_lazy_clone_loads_intermediate_saves_for_record_and_combine() {
+    let repo = Repo::new();
+    repo.write("a", "first\ncall\nend\n");
+    repo.write("b", "second\nend\n");
+    repo.ok(&["land"]);
+    repo.write("notes", "earlier save\n");
+    repo.ok(&["record"]);
+    repo.move_second_line("a", "b", 2);
+    let draft = repo.full_change();
+    for combine in [false, true] {
+        let clone = Repo::clone(repo.user(), repo.root().to_str().expect("UTF-8 path"), &[]);
+        clone.ok(&["fetch", "--change", &draft]);
+        if combine {
+            clone.ok(&["combine", &draft]);
+        } else {
+            clone.ok(&["edit", &draft]);
+            clone.write("local", "new work\n");
+            clone.ok(&["record"]);
+            assert_eq!(clone.read("local"), "new work\n");
+        }
+        assert_eq!(clone.read("notes"), "earlier save\n");
+        assert_eq!(clone.read("b"), "second\ncall\nend\n");
     }
 }
 
@@ -4530,7 +4533,12 @@ fn convergence_compares_choices_after_a_rename_and_after_private_edits() {
                     assert!(!repo.ok_in(dir, &["pull"]).contains("Conflicts:"));
                     continue;
                 }
-                assert!(repo.ok_in(dir, &["pull"]).contains("Conflicts: a"));
+                let pull: &[_] = if rename {
+                    &["pull"]
+                } else {
+                    &["pull", "--structured"]
+                };
+                assert!(repo.ok_in(dir, pull).contains("Conflicts: a"));
                 let choice = if dir == other { "upstream" } else { "resolved" };
                 fs::write(dir.join("a"), format!("{choice}\nend\nmore\n")).expect("choose a side");
                 repo.ok_in(dir, &["resolve", "a"]);
@@ -5047,16 +5055,16 @@ fn convergence_checks_the_entire_vote_on_part_of_a_larger_dispute() {
             Some("\nU2\nU3\n"),
         ),
         (
-            "U1\nU2\nU3\n",
-            "D1\ntwo\nD3\ntail\n",
-            &["extra\nU1\n", "U3\n"],
-            Some("extra\nU1\n"),
-        ),
-        (
             "U1\nX\nU2\nU3\n",
             "D1\ntwo\nD3\ntail\n",
             &["U1\nX\n", "Y\nU3\n"],
             Some("U1\nX\nU2\nY\nU3\n"),
+        ),
+        (
+            "U1\nU2\nU3\n",
+            "D1\ntwo\nD3\ntail\n",
+            &["extra\nU1\n", "U3\n"],
+            Some("extra\nU1\n"),
         ),
         (
             "U1\nU2\nextra\nU3\n",
@@ -5466,6 +5474,37 @@ fn convergence_keeps_the_mode_of_a_lagging_edit_through_a_disputed_rename() {
         .permissions()
         .mode();
     assert_ne!(mode & 0o111, 0);
+}
+
+#[test]
+fn convergence_keeps_adjacent_structured_answers_separate() {
+    let repo = Repo::new();
+    let [upstream, later] = repo.fork_for_pulls(
+        "first\nsecond\nlast\n",
+        ["U1\nsecond\nlast\n", "U1\nU2\nlast\n"],
+    );
+    let choose = |dir: &std::path::Path, draft: &str, answer: &str| {
+        repo.choose_with(dir, &["pull", "--structured"], draft, answer);
+    };
+    let expected = "R1\nR2\nextra\nlast\n";
+    converge_draft(&repo, |other| {
+        let third = repo.config().join("third");
+        repo.workspace(&third, &["--change", &repo.change()]);
+        repo.ok(&["land", &upstream]);
+        for (dir, draft) in [(repo.root(), "D"), (other, "P"), (&third, "Q")] {
+            choose(
+                dir,
+                &format!("{draft}\nsecond\nlast\n"),
+                "R1\nsecond\nlast\n",
+            );
+        }
+        repo.ok(&["land", &later]);
+        choose(repo.root(), "R1\nD\nlast\n", expected);
+        choose(other, "R1\nP\nlast\n", expected);
+        repo.ok_in(&third, &["pull"]);
+    });
+    repo.ok(&["land"]);
+    assert_eq!(repo.read("a"), expected);
 }
 
 #[test]
@@ -6366,32 +6405,6 @@ fn a_lazy_clone_can_pull_a_draft_that_already_pulled() {
 }
 
 #[test]
-fn a_lazy_clone_loads_intermediate_saves_for_record_and_combine() {
-    let repo = Repo::new();
-    repo.write("a", "first\ncall\nend\n");
-    repo.write("b", "second\nend\n");
-    repo.ok(&["land"]);
-    repo.write("notes", "earlier save\n");
-    repo.ok(&["record"]);
-    repo.move_second_line("a", "b", 2);
-    let draft = repo.full_change();
-    for combine in [false, true] {
-        let clone = Repo::clone(repo.user(), repo.root().to_str().expect("UTF-8 path"), &[]);
-        clone.ok(&["fetch", "--change", &draft]);
-        if combine {
-            clone.ok(&["combine", &draft]);
-        } else {
-            clone.ok(&["edit", &draft]);
-            clone.write("local", "new work\n");
-            clone.ok(&["record"]);
-            assert_eq!(clone.read("local"), "new work\n");
-        }
-        assert_eq!(clone.read("notes"), "earlier save\n");
-        assert_eq!(clone.read("b"), "second\ncall\nend\n");
-    }
-}
-
-#[test]
 fn two_separate_overwrites_do_not_swap_files() {
     for (rename, planned, pull) in [
         (false, false, false),
@@ -6525,6 +6538,67 @@ fn pulling_an_edit_through_a_rename_also_merges_other_files() {
         assert_eq!(repo.read("out"), out);
         assert!(!repo.path("a").exists());
     }
+}
+
+#[test]
+fn an_edit_follows_a_rename_even_with_a_saved_copy() {
+    for (destination, edited) in [("x", false), ("sub/x", false), ("x", true)] {
+        let repo = Repo::new();
+        repo.write("a", "first\nend\n");
+        repo.ok(&["land"]);
+        let edit = repo.change();
+        repo.write("a", "first\nupdated\n");
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("copy", &repo.read("a"));
+        repo.ok(&["record"]);
+        rename_file(&repo, "a", destination);
+        if edited {
+            repo.write(destination, "local\nend\n");
+            repo.ok(&["record"]);
+            repo.ok(&["land", &edit]);
+            assert!(repo.ok(&["land"]).contains("conflicts in a"));
+        } else {
+            repo.ok(&["land"]);
+            assert!(repo.ok(&["land", &edit]).contains("Landed"));
+            repo.ok(&["new", "--on", "main"]);
+            assert_eq!(repo.read(destination), "first\nupdated\n");
+            assert_eq!(repo.read("copy"), "first\nend\n");
+        }
+    }
+}
+
+#[test]
+fn renaming_a_file_cannot_replay_a_swap_across_an_earlier_conflict() {
+    let repo = Repo::new();
+    repo.write("a", "base\n");
+    repo.write("b", "other\n");
+    repo.ok(&["land"]);
+    let draft = repo.change();
+    repo.write("a", "draft\n");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("a", "target\n");
+    repo.ok(&["land"]);
+    repo.ok(&["edit", &draft]);
+    assert!(repo.ok(&["pull"]).contains("Conflicts: a"));
+    let swap = |a, b| {
+        repo.write("a", a);
+        repo.write("b", b);
+    };
+    repo.ok(&["new", "--on", "main"]);
+    swap("other\n", "target\n");
+    repo.ok(&["land"]);
+    let peer = repo.change();
+    fs::remove_file(repo.path("a")).expect("delete target file");
+    repo.ok(&["edit", &draft]);
+    assert!(repo.ok(&["pull"]).contains("Conflicts:"));
+    swap("target\n", "other\n");
+    repo.ok(&["record"]);
+    swap("other\n", "target\n");
+    repo.ok(&["resolve", "a", "b"]);
+    fs::rename(repo.path("a"), repo.path("x")).expect("move target file");
+    fs::remove_file(repo.path("b")).expect("remove b");
+    repo.ok(&["land", &peer]);
+    assert!(repo.ok(&["land"]).contains("conflicts in"));
 }
 
 #[test]
@@ -6832,27 +6906,6 @@ fn swap_files() -> serde_json::Value {
 }
 
 #[test]
-fn renaming_a_file_cannot_lose_the_base_of_a_swap_in_a_lazy_clone() {
-    let repo = Repo::new();
-    repo.write("a", "first\n");
-    repo.write("b", "second\n");
-    repo.write("dir/old", "old\n");
-    repo.ok(&["land"]);
-    repo.apply_operations(swap_files());
-    resolve_other(&repo, || {
-        fs::remove_file(repo.path("dir/old")).expect("delete old file");
-    });
-    let peer = Repo::clone(
-        repo.user(),
-        repo.root().to_str().expect("UTF-8 path"),
-        &["-t", "main"],
-    );
-    peer.write("a", "edited\n");
-    repo.ok(&["land"]);
-    assert!(peer.ok(&["pull"]).contains("Conflicts: a"));
-}
-
-#[test]
 fn renaming_a_file_cannot_revive_a_swap_undone_after_a_pull() {
     for manual in [false, true] {
         let repo = Repo::new();
@@ -6881,6 +6934,27 @@ fn renaming_a_file_cannot_revive_a_swap_undone_after_a_pull() {
         assert_eq!(repo.read("a"), "edited\n");
         assert_eq!(repo.read("b"), "second\n");
     }
+}
+
+#[test]
+fn renaming_a_file_cannot_lose_the_base_of_a_swap_in_a_lazy_clone() {
+    let repo = Repo::new();
+    repo.write("a", "first\n");
+    repo.write("b", "second\n");
+    repo.write("dir/old", "old\n");
+    repo.ok(&["land"]);
+    repo.apply_operations(swap_files());
+    resolve_other(&repo, || {
+        fs::remove_file(repo.path("dir/old")).expect("delete old file");
+    });
+    let peer = Repo::clone(
+        repo.user(),
+        repo.root().to_str().expect("UTF-8 path"),
+        &["-t", "main"],
+    );
+    peer.write("a", "edited\n");
+    repo.ok(&["land"]);
+    assert!(peer.ok(&["pull"]).contains("Conflicts: a"));
 }
 
 #[test]
@@ -8048,6 +8122,49 @@ fn pulling_an_unrelated_change_keeps_the_middle_of_a_rename_chain() {
 }
 
 #[test]
+fn editing_a_file_renamed_after_a_pull_still_checks_the_source() {
+    for (resolve, delete) in [(false, true), (true, true), (true, false)] {
+        let repo = Repo::new();
+        repo.write("a", "original\n");
+        repo.write("other", "base\n");
+        repo.ok(&["land"]);
+        let draft = repo.change();
+        repo.write("other", "draft\n");
+        repo.ok(&["new", "--on", "main"]);
+        repo.write(if resolve { "other" } else { "unrelated" }, "target\n");
+        repo.ok(&["land"]);
+        repo.ok(&["edit", &draft]);
+        let pull = repo.ok(&["pull"]);
+        assert_eq!(pull.contains("Conflicts: other"), resolve, "{pull}");
+        if resolve {
+            repo.write("other", "resolved\n");
+            repo.ok(&["resolve", "other"]);
+        }
+        rename_file(&repo, "a", "x");
+        if resolve {
+            repo.write("x", "target\n");
+            repo.ok(&["record"]);
+        }
+        repo.write("x", "edited\n");
+        repo.ok(&["new", "--on", "main"]);
+        if delete {
+            fs::remove_file(repo.path("a")).expect("delete source");
+        } else {
+            rename_file(&repo, "a", "x");
+        }
+        repo.ok(&["land"]);
+        let result = repo.ok(&["land", &draft]);
+        if delete {
+            assert!(result.contains("conflicts in x"), "{result}");
+        } else {
+            assert!(result.contains("Landed"), "{result}");
+            repo.ok(&["new", "--on", "main"]);
+            assert_eq!(repo.read("x"), "edited\n");
+        }
+    }
+}
+
+#[test]
 fn combining_a_rename_through_a_temporary_path_checks_both_ends() {
     let repo = Repo::new();
     for path in ["a", "b"] {
@@ -8139,49 +8256,6 @@ fn combining_a_rename_through_a_temporary_path_checks_both_ends() {
     assert!(repo.ok(&["land", &staged]).contains("conflicts in dst"));
     assert!(repo.ok(&["land", &rotation]).contains("conflicts in a"));
     assert_eq!(repo.read("other"), "same\n");
-}
-
-#[test]
-fn editing_a_file_renamed_after_a_pull_still_checks_the_source() {
-    for (resolve, delete) in [(false, true), (true, true), (true, false)] {
-        let repo = Repo::new();
-        repo.write("a", "original\n");
-        repo.write("other", "base\n");
-        repo.ok(&["land"]);
-        let draft = repo.change();
-        repo.write("other", "draft\n");
-        repo.ok(&["new", "--on", "main"]);
-        repo.write(if resolve { "other" } else { "unrelated" }, "target\n");
-        repo.ok(&["land"]);
-        repo.ok(&["edit", &draft]);
-        let pull = repo.ok(&["pull"]);
-        assert_eq!(pull.contains("Conflicts: other"), resolve, "{pull}");
-        if resolve {
-            repo.write("other", "resolved\n");
-            repo.ok(&["resolve", "other"]);
-        }
-        rename_file(&repo, "a", "x");
-        if resolve {
-            repo.write("x", "target\n");
-            repo.ok(&["record"]);
-        }
-        repo.write("x", "edited\n");
-        repo.ok(&["new", "--on", "main"]);
-        if delete {
-            fs::remove_file(repo.path("a")).expect("delete source");
-        } else {
-            rename_file(&repo, "a", "x");
-        }
-        repo.ok(&["land"]);
-        let result = repo.ok(&["land", &draft]);
-        if delete {
-            assert!(result.contains("conflicts in x"), "{result}");
-        } else {
-            assert!(result.contains("Landed"), "{result}");
-            repo.ok(&["new", "--on", "main"]);
-            assert_eq!(repo.read("x"), "edited\n");
-        }
-    }
 }
 
 #[test]
@@ -12264,6 +12338,28 @@ fn moving_lines_from_a_draft_still_disputes_a_deletion() {
 }
 
 #[test]
+fn undo_preserves_the_original_lines_of_a_move() {
+    let repo = Repo::new();
+    repo.write("src", "start\ncall\nnext\nother\nend\n");
+    repo.write("dst", "existing\n");
+    repo.ok(&["land"]);
+    let deletion = repo.change();
+    repo.write("src", "start\nnext\nother\nend\n");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("src", "intro\nnotes\nstart\ncall\nnext\nother\nend\n");
+    repo.ok(&["record"]);
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"src","range":{"start":4,"count":1},"to":"dst","before":1}
+    ]));
+    repo.ok(&["describe", "Temporary"]);
+    repo.ok(&["undo"]);
+    repo.ok(&["land"]);
+    let result = repo.ok(&["land", &deletion]);
+    assert!(result.contains("conflicts in"), "{result}");
+    assert!(repo.read("dst").starts_with("call\n"));
+}
+
+#[test]
 fn a_combined_move_checks_the_source_before_it_was_renamed() {
     let repo = Repo::new();
     repo.write("src", "start\ncall\nend\n");
@@ -12289,28 +12385,6 @@ fn a_combined_move_checks_the_source_before_it_was_renamed() {
     repo.write("src", "start\nend\n");
     repo.ok(&["land"]);
     assert!(repo.ok(&["land", &combined]).contains("conflicts in"));
-}
-
-#[test]
-fn undo_preserves_the_original_lines_of_a_move() {
-    let repo = Repo::new();
-    repo.write("src", "start\ncall\nnext\nother\nend\n");
-    repo.write("dst", "existing\n");
-    repo.ok(&["land"]);
-    let deletion = repo.change();
-    repo.write("src", "start\nnext\nother\nend\n");
-    repo.ok(&["new", "--on", "main"]);
-    repo.write("src", "intro\nnotes\nstart\ncall\nnext\nother\nend\n");
-    repo.ok(&["record"]);
-    repo.apply_operations(serde_json::json!([
-        {"op":"move","from":"src","range":{"start":4,"count":1},"to":"dst","before":1}
-    ]));
-    repo.ok(&["describe", "Temporary"]);
-    repo.ok(&["undo"]);
-    repo.ok(&["land"]);
-    let result = repo.ok(&["land", &deletion]);
-    assert!(result.contains("conflicts in"), "{result}");
-    assert!(repo.read("dst").starts_with("call\n"));
 }
 
 #[test]
@@ -12422,7 +12496,10 @@ fn a_combined_move_cannot_restore_an_ambiguous_deletion() {
         repo.ok(&["combine", &mover, &editor]);
         repo.ok(&["land", &deletion]);
         assert!(repo.ok(&["land"]).contains("conflicts in dst"));
-        assert!(repo.ok(&["pull"]).contains("Conflicts: dst"));
+        assert!(
+            repo.ok(&["pull", "--structured"])
+                .contains("Conflicts: dst")
+        );
     }
 }
 
@@ -12507,4 +12584,81 @@ fn recorded_transfers_carry_edits_through_pull_and_direct_landing() {
             assert_eq!(repo.read("other"), "unrelated\n");
         }
     }
+}
+
+#[test]
+fn deleting_a_file_before_a_structured_pull_cannot_resolve_its_new_conflict() {
+    let repo = Repo::new();
+    repo.write("file", "base\n");
+    repo.ok(&["land"]);
+    let incoming = repo.change();
+    repo.write("file", "incoming\n");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("file", "ours\n");
+    repo.ok(&["record"]);
+    let ours = repo.change();
+    let peer = repo.config().join("peer");
+    repo.workspace(&peer, &["--change", &ours]);
+    repo.ok(&["land", &incoming]);
+    repo.ok(&["pull", "--structured"]);
+    fs::remove_file(peer.join("file")).expect("delete on old base");
+    repo.ok_in(&peer, &["record"]);
+    repo.ok(&["converge", &ours]);
+    assert!(
+        repo.fails(&["land"])
+            .contains("unresolved conflicts in file")
+    );
+}
+
+#[test]
+fn structured_pull_requires_explicit_choices_even_for_unchanged_bytes() {
+    let repo = Repo::new();
+    repo.write("shared", "a\ngap\nb\n");
+    repo.ok(&["land"]);
+    let first = repo.change();
+    repo.write("shared", "target\ngap\ny\n");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("shared", "ours\ngap\nx\n");
+    repo.ok(&["land", &first]);
+    repo.ok(&["pull", "--structured"]);
+    assert_eq!(repo.read("shared"), "ours\ngap\nx\n");
+    assert!(repo.fails(&["land"]).contains("unresolved"));
+    let report = repo.ok(&["conflicts"]);
+    assert!(report.contains("shared:1  conflict ") && report.contains("  Theirs\n    target"));
+    let mut plan: Vec<serde_json::Value> =
+        serde_json::from_str(&repo.ok(&["conflicts", "--json"])).expect("plan");
+    assert_eq!(
+        plan[0]["inputs"],
+        serde_json::json!(["a\n", "ours\n", "target\n"])
+    );
+    let change = repo.change();
+    let other = repo.config().join("other");
+    repo.workspace(&other, &["--change", &change]);
+    repo.ok_in(&other, &["describe", "other"]);
+    repo.ok(&["describe", "local"]);
+    repo.ok(&["converge", &change]);
+    assert_eq!(
+        serde_json::from_str::<Vec<serde_json::Value>>(&repo.ok(&["conflicts", "--json"]))
+            .expect("converged plan"),
+        plan
+    );
+    let file = repo.config().join("choices");
+    let args = ["resolve", "--plan", file.to_str().expect("path")];
+    let write = |choices: &[serde_json::Value]| {
+        fs::write(&file, serde_json::to_vec(choices).expect("plan")).expect("write");
+    };
+    plan[0]["replacement"] = "ours\n".into();
+    write(&plan);
+    assert!(repo.fails(&args).contains("every structured"));
+    plan[1]["replacement"] = "x\n".into();
+    write(&plan);
+    repo.ok(&args);
+    assert_eq!(repo.ok(&["conflicts", "--json"]).trim(), "[]");
+    repo.ok(&["undo"]);
+    repo.write("shared", "manual\n");
+    repo.ok(&["describe", "manual edit"]);
+    assert!(repo.fails(&args).contains("provisional ranges unavailable"));
+    assert!(repo.fails(&["land"]).contains("unresolved"));
+    repo.ok(&["resolve", "shared"]);
+    repo.ok(&["land"]);
 }

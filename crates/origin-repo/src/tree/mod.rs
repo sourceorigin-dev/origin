@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use origin_os::Platform;
 use origin_shared::access::{Level, PathAccess};
-use origin_shared::landing::ConflictHunk;
+use origin_shared::landing::{ConflictHunk, Projection};
 use origin_shared::object::work::{Choice, Recipe, Transfer};
 use origin_shared::{
     Base, Digest, EncodedObject, EntryKind, EntryName, InputSource, Inputs, ObjectId, Record,
@@ -389,6 +389,8 @@ pub enum OnConflict<'l> {
     KeepLines,
     /// Mark each unresolved text overlap with these labels.
     Mark([&'l str; 2], [&'l Conflicts; 3]),
+    /// Save a projection of the working copy without conflict markers.
+    Project(Projection),
     /// `Store::UNKNOWN`, an entry neither side can have.
     Unknown,
 }
@@ -671,6 +673,7 @@ impl<P: Platform> Store<P> {
                 Render::Markers(labels),
                 conflicts.map(|side| side.at(&path)),
             ),
+            OnConflict::Project(p) => (Render::Project(p), [&[][..]; 3]),
             OnConflict::KeepLines => (Render::KeepLines, [&[][..]; 3]),
             _ => (Render::None, [&[][..]; 3]),
         };
@@ -707,7 +710,9 @@ impl<P: Platform> Store<P> {
                         return Ok(written);
                     }
                 }
-            } else if matches!(mode, OnConflict::KeepOurs | OnConflict::Mark(..)) {
+            } else if matches!(mode, OnConflict::KeepOurs | OnConflict::Mark(..))
+                || matches!(render, Render::Project(_)) && ours.is_some()
+            {
                 let id = origin.id(0);
                 let mut marked = Vec::new();
                 if let Render::Markers(labels) = render {
@@ -722,7 +727,21 @@ impl<P: Platform> Store<P> {
                     ours: span(&left),
                     theirs: span(&right),
                     marked: (!marked.is_empty()).then(|| span(&marked)),
+                    projection: match render {
+                        Render::Project(p) => Some(Projection {
+                            span: Some(span(&left)),
+                            ..p
+                        }),
+                        _ => None,
+                    },
                 });
+            }
+            if matches!(render, Render::Project(_))
+                && [&original, &left, &right]
+                    .iter()
+                    .any(|bytes| str::from_utf8(bytes).is_err())
+            {
+                hunks.clear();
             }
         }
         merge.conflicts.push_unsorted(Conflicted {
