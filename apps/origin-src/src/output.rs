@@ -7,7 +7,8 @@ use std::panic;
 use std::process;
 
 use origin_os::Platform;
-use origin_shared::TreeEntry;
+use origin_shared::landing::LineRange;
+use origin_shared::{Digest, TreeEntry};
 use similar::TextDiff;
 
 use crate::store::{Store, StoreError};
@@ -79,6 +80,43 @@ impl<'a> FileDiff<'a> {
             old: content(change.old)?,
             new: content(change.new)?,
         })
+    }
+
+    /// Returns the old and new line ranges enclosing the edit, or `None` for
+    /// unchanged or binary content. Includes a digest for an unambiguous insertion or
+    /// deletion containing at least one nonblank line.
+    pub(crate) fn changed_lines(&self) -> Option<([LineRange; 2], Option<Digest>)> {
+        if self.old == self.new {
+            return None;
+        }
+        let [a, b] = [Self::text(&self.old)?, Self::text(&self.new)?];
+        let lines = [a, b].map(|s| s.split_inclusive('\n'));
+        let [left, right] = lines.clone();
+        let prefix = left.zip(right).take_while(|(x, y)| x == y).count();
+        let [left, right] = lines.clone();
+        let suffix = left
+            .rev()
+            .zip(right.rev())
+            .take_while(|(x, y)| x == y)
+            .count();
+        let [old, new] = lines.clone().map(Iterator::count);
+        let short = old.min(new);
+        let end = suffix.min(short - prefix);
+        let ranges = [old, new].map(|len| (prefix..len - end).into());
+        let mut transfer = None;
+        if old != new && prefix + suffix == short {
+            let text = if old > new { a } else { b };
+            let mut selected = text
+                .split_inclusive('\n')
+                .skip(prefix)
+                .take(old.abs_diff(new));
+            let size: usize = selected.clone().map(str::len).sum();
+            let start: usize = text.split_inclusive('\n').take(prefix).map(str::len).sum();
+            if selected.any(|s| !s.trim().is_empty()) {
+                transfer = Some(Digest::of(&text.as_bytes()[start..start + size]));
+            }
+        }
+        Some((ranges, transfer))
     }
 
     /// Returns the content as text, or `None` if it is binary: not valid

@@ -2512,6 +2512,11 @@ fn plans_move_concurrent_edits_and_replay_with_the_same_id() {
     repo.write("name", "also fixed\n");
     assert!(repo.fails(&args[..2]).contains("stale"));
     let digest = repo.ok(&args);
+    let review: serde_json::Value =
+        serde_json::from_str(&repo.ok(&["show", "--operations", "--json"])).expect("review");
+    assert_eq!(review["recorded"][0]["op"], "move");
+    assert_eq!(review["recorded"][0]["count"], 2);
+    assert_eq!(review["recorded"][1]["op"], "rename");
     assert_eq!(repo.read("parser.rs"), "header\nfooter\n");
     assert_eq!(repo.read("src/syntax.rs"), "fixed\nmore\n");
     assert_eq!(repo.read("src/name"), "also fixed\n");
@@ -3633,6 +3638,7 @@ fn renaming_a_file_cannot_hide_a_deletion_after_a_partial_rotation() {
         let remove = |path| fs::remove_file(repo.path(path)).expect("delete file");
         let rename = |from, to| fs::rename(repo.path(from), repo.path(to)).expect("move file");
         let record = || repo.ok(&["record"]);
+        let operations = || repo.ok(&["show", "--operations"]);
         write(&["a\n", "b\n", "c\n"]);
         let deleted_copy = matches!(save, Save::Copy(CopyHistory::Deleted));
         let renamed_copy = matches!(save, Save::Copy(CopyHistory::Renamed));
@@ -3668,7 +3674,15 @@ fn renaming_a_file_cannot_hide_a_deletion_after_a_partial_rotation() {
         repo.ok(&["land"]);
         let target = ["b\n", "c\n", "a\n"];
         repo.ok(&["edit", &draft]);
-        if matches!(save, Save::Structured) {
+        if matches!(
+            save,
+            Save::Structured
+                | Save::Copy(
+                    CopyHistory::Deleted
+                        | CopyHistory::EditedAfterPull
+                        | CopyHistory::DuringResolution
+                )
+        ) {
             repo.ok(&["pull", "--structured"]);
         } else {
             assert!(repo.ok(&["pull"]).contains("Conflicts:"));
@@ -3745,6 +3759,7 @@ fn renaming_a_file_cannot_hide_a_deletion_after_a_partial_rotation() {
                     write(&files);
                     record();
                 }
+                assert!(!operations().contains(" from "));
                 write(&target);
                 resolve();
             }
@@ -3823,6 +3838,7 @@ fn renaming_a_file_cannot_hide_a_deletion_after_a_partial_rotation() {
                     write(files);
                     record();
                 }
+                assert!(!operations().contains(" from "));
                 write(&target);
                 resolve();
             }
@@ -3842,6 +3858,7 @@ fn renaming_a_file_cannot_hide_a_deletion_after_a_partial_rotation() {
                 rename("c", "b");
                 rename("tmp", "c");
                 record();
+                assert!(operations().contains("write b from c"));
             }
             Save::Shift | Save::Overwrite => {
                 write(&target);
@@ -3853,6 +3870,11 @@ fn renaming_a_file_cannot_hide_a_deletion_after_a_partial_rotation() {
                     remove("c");
                 }
                 record();
+                let ops = operations();
+                assert!(ops.contains("write a from b"), "{ops}");
+                if matches!(save, Save::Shift) {
+                    assert!(ops.contains("write b from c"), "{ops}");
+                }
                 repo.write("a", "b\n");
                 record();
             }
@@ -4065,32 +4087,6 @@ fn convergence_distinguishes_a_rename_from_a_copy_on_another_head() {
         if matches!(case, CompetingRenames) {
             assert_eq!(repo.read("second"), "original\n");
         }
-    }
-}
-
-#[test]
-fn a_lazy_clone_loads_intermediate_saves_for_record_and_combine() {
-    let repo = Repo::new();
-    repo.write("a", "first\ncall\nend\n");
-    repo.write("b", "second\nend\n");
-    repo.ok(&["land"]);
-    repo.write("notes", "earlier save\n");
-    repo.ok(&["record"]);
-    repo.move_second_line("a", "b", 2);
-    let draft = repo.full_change();
-    for combine in [false, true] {
-        let clone = Repo::clone(repo.user(), repo.root().to_str().expect("UTF-8 path"), &[]);
-        clone.ok(&["fetch", "--change", &draft]);
-        if combine {
-            clone.ok(&["combine", &draft]);
-        } else {
-            clone.ok(&["edit", &draft]);
-            clone.write("local", "new work\n");
-            clone.ok(&["record"]);
-            assert_eq!(clone.read("local"), "new work\n");
-        }
-        assert_eq!(clone.read("notes"), "earlier save\n");
-        assert_eq!(clone.read("b"), "second\ncall\nend\n");
     }
 }
 
@@ -5055,16 +5051,16 @@ fn convergence_checks_the_entire_vote_on_part_of_a_larger_dispute() {
             Some("\nU2\nU3\n"),
         ),
         (
-            "U1\nX\nU2\nU3\n",
-            "D1\ntwo\nD3\ntail\n",
-            &["U1\nX\n", "Y\nU3\n"],
-            Some("U1\nX\nU2\nY\nU3\n"),
-        ),
-        (
             "U1\nU2\nU3\n",
             "D1\ntwo\nD3\ntail\n",
             &["extra\nU1\n", "U3\n"],
             Some("extra\nU1\n"),
+        ),
+        (
+            "U1\nX\nU2\nU3\n",
+            "D1\ntwo\nD3\ntail\n",
+            &["U1\nX\n", "Y\nU3\n"],
+            Some("U1\nX\nU2\nY\nU3\n"),
         ),
         (
             "U1\nU2\nextra\nU3\n",
@@ -6405,6 +6401,32 @@ fn a_lazy_clone_can_pull_a_draft_that_already_pulled() {
 }
 
 #[test]
+fn a_lazy_clone_loads_intermediate_saves_for_record_and_combine() {
+    let repo = Repo::new();
+    repo.write("a", "first\ncall\nend\n");
+    repo.write("b", "second\nend\n");
+    repo.ok(&["land"]);
+    repo.write("notes", "earlier save\n");
+    repo.ok(&["record"]);
+    repo.move_second_line("a", "b", 2);
+    let draft = repo.full_change();
+    for combine in [false, true] {
+        let clone = Repo::clone(repo.user(), repo.root().to_str().expect("UTF-8 path"), &[]);
+        clone.ok(&["fetch", "--change", &draft]);
+        if combine {
+            clone.ok(&["combine", &draft]);
+        } else {
+            clone.ok(&["edit", &draft]);
+            clone.write("local", "new work\n");
+            clone.ok(&["record"]);
+            assert_eq!(clone.read("local"), "new work\n");
+        }
+        assert_eq!(clone.read("notes"), "earlier save\n");
+        assert_eq!(clone.read("b"), "second\ncall\nend\n");
+    }
+}
+
+#[test]
 fn two_separate_overwrites_do_not_swap_files() {
     for (rename, planned, pull) in [
         (false, false, false),
@@ -7246,6 +7268,7 @@ fn a_swap_cannot_leave_an_edit_on_the_other_file() {
         repo.ok(&["land"]);
         repo.ok(&["edit", &draft]);
         assert!(!repo.ok(&["pull"]).contains("Conflicts:"));
+        assert!(!repo.ok(&["show", "--operations"]).contains("rename"));
         repo.ok(&["land"]);
         if round_trip {
             repo.apply_operations(rename);
@@ -12312,6 +12335,28 @@ fn moving_a_block_cannot_switch_which_copy_the_draft_deleted() {
 }
 
 #[test]
+fn undo_preserves_the_original_lines_of_a_move() {
+    let repo = Repo::new();
+    repo.write("src", "start\ncall\nnext\nother\nend\n");
+    repo.write("dst", "existing\n");
+    repo.ok(&["land"]);
+    let deletion = repo.change();
+    repo.write("src", "start\nnext\nother\nend\n");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("src", "intro\nnotes\nstart\ncall\nnext\nother\nend\n");
+    repo.ok(&["record"]);
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"src","range":{"start":4,"count":1},"to":"dst","before":1}
+    ]));
+    repo.ok(&["describe", "Temporary"]);
+    repo.ok(&["undo"]);
+    repo.ok(&["land"]);
+    let result = repo.ok(&["land", &deletion]);
+    assert!(result.contains("conflicts in"), "{result}");
+    assert!(repo.read("dst").starts_with("call\n"));
+}
+
+#[test]
 fn moving_lines_from_a_draft_still_disputes_a_deletion() {
     for (base, draft, start, target) in [
         ("a\nb\nc\nd\n", "a\nB\nc\nD\n", 2, "a\nc\nd\n"),
@@ -12335,28 +12380,6 @@ fn moving_lines_from_a_draft_still_disputes_a_deletion() {
         assert!(repo.ok(&["land"]).contains("conflicts in dst"));
         assert!(repo.ok(&["pull"]).contains("Conflicts: dst"));
     }
-}
-
-#[test]
-fn undo_preserves_the_original_lines_of_a_move() {
-    let repo = Repo::new();
-    repo.write("src", "start\ncall\nnext\nother\nend\n");
-    repo.write("dst", "existing\n");
-    repo.ok(&["land"]);
-    let deletion = repo.change();
-    repo.write("src", "start\nnext\nother\nend\n");
-    repo.ok(&["new", "--on", "main"]);
-    repo.write("src", "intro\nnotes\nstart\ncall\nnext\nother\nend\n");
-    repo.ok(&["record"]);
-    repo.apply_operations(serde_json::json!([
-        {"op":"move","from":"src","range":{"start":4,"count":1},"to":"dst","before":1}
-    ]));
-    repo.ok(&["describe", "Temporary"]);
-    repo.ok(&["undo"]);
-    repo.ok(&["land"]);
-    let result = repo.ok(&["land", &deletion]);
-    assert!(result.contains("conflicts in"), "{result}");
-    assert!(repo.read("dst").starts_with("call\n"));
 }
 
 #[test]
@@ -12728,4 +12751,50 @@ fn one_resolution_rewrites_only_the_selected_chain_and_checks_the_tip_first() {
         repo.ok(&["edit", &sibling]);
         assert_eq!(repo.read("file"), original);
     }
+}
+
+#[test]
+fn operation_review_keeps_the_input_gap_after_inserting_a_header() {
+    let repo = Repo::new();
+    repo.write("a", "first\ncall\nend\n");
+    repo.write("dst", "helper\nend\n");
+    repo.ok(&["land"]);
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"a","range":{"start":2,"count":1},"to":"dst","before":2},
+        {"op":"replace","path":"dst","range":{"start":1,"count":0},"text":"header\n"}
+    ]));
+    assert_eq!(repo.read("dst"), "header\nhelper\ncall\nend\n");
+    assert!(
+        repo.ok(&["show", "--operations"])
+            .contains("a:2 → dst before input line 2")
+    );
+}
+
+#[test]
+fn operation_review_pairs_only_unique_transfers_and_keeps_the_file_list() {
+    let repo = Repo::new();
+    repo.write("a", "head\nfirst\nsecond\ntail\n");
+    repo.write("old", "original\n");
+    repo.ok(&["land"]);
+    fs::remove_file(repo.path("old")).expect("remove original");
+    repo.write("sub/new", "original\n");
+    repo.write("a", "head\ntail\n");
+    repo.write("b", "first\nsecond\n");
+    let inspect = || {
+        serde_json::from_str::<serde_json::Value>(&repo.ok(&["show", "--operations", "--json"]))
+            .expect("review")
+    };
+    let report = inspect();
+    assert_eq!(report["recorded"], serde_json::json!([]));
+    assert_eq!(
+        report["inferred"],
+        serde_json::json!([
+            {"op":"rename", "from":"old","to":"sub/new"},
+            {"op":"move","from":"a","start":2,"count":2,"to":"b","before":1}
+        ])
+    );
+    assert_eq!(report["files"].as_array().expect("changes").len(), 4);
+    repo.write("copy", "first\nsecond\n");
+    repo.write("another", "original\n");
+    assert_eq!(inspect()["inferred"], serde_json::json!([]));
 }

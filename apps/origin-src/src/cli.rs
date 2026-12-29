@@ -171,8 +171,14 @@ enum WorkspaceCommand {
     Diff,
     /// Show a change and its diff (the working copy's change by default).
     Show {
-        /// The change.
+        /// A change, or a revision when inspecting operations.
         change: Option<String>,
+        /// Show recorded operations, inferred transfers and changed ranges.
+        #[arg(long)]
+        operations: bool,
+        /// Print a machine-readable operation report.
+        #[arg(long, requires = "operations")]
+        json: bool,
     },
     /// Finish the current change, and start a new one on top of it.
     New {
@@ -706,7 +712,12 @@ impl WorkspaceCommand {
         match self {
             Self::Status => workspace.status()?,
             Self::Diff => workspace.diff()?,
-            Self::Show { change } => workspace.show(change.as_deref())?,
+            Self::Show {
+                change,
+                operations: true,
+                json,
+            } => workspace.review(change.as_deref(), json)?,
+            Self::Show { change, .. } => workspace.show(change.as_deref())?,
             Self::New { description, on } => match on {
                 Some(target) => workspace.new_on(&target, &description)?,
                 None => workspace.new_change(&description)?,
