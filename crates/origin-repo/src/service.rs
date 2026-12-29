@@ -476,6 +476,7 @@ impl OriginService {
         let skip = usize::try_from(request.skip).unwrap_or(usize::MAX);
         let ids: Vec<ObjectId> = added
             .iter()
+            .filter(|placed| !request.trees_only || placed.entry.kind.is_tree())
             .skip(skip)
             .map(|placed| placed.entry.id)
             .collect();

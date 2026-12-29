@@ -206,6 +206,9 @@ pub struct FetchSnapshot {
     /// and the trees on the way to them. Defaults to everything.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<RepoPath>,
+    /// Return only directory trees, omitting file contents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trees_only: bool,
     /// How many objects to skip, because earlier parts brought them. A response
     /// that stops short has the [`MORE`] header.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -220,6 +223,7 @@ impl FetchSnapshot {
             of: record,
             have: Vec::new(),
             paths: Vec::new(),
+            trees_only: false,
             skip: 0,
         }
     }

@@ -143,7 +143,7 @@ fn append_policy(server: &Repo, state: TreeId) {
 #[test]
 fn fetches_verified_chains_and_what_they_landed_but_not_snapshots() {
     let server = Repo::new(MAIN_RULES);
-    let landed = server.change_on_main(1, &[("a", "a")]);
+    let landed = server.change_on_main(1, &[("a", "a"), ("b", "b")]);
     let result = server
         .annotations()
         .issue(&ci_test(landed, "node:ci"), None)
@@ -197,8 +197,32 @@ fn fetches_verified_chains_and_what_they_landed_but_not_snapshots() {
             .expect("the store answers"),
         "snapshots are lazy"
     );
-    let tip = RecordId::Acceptance(server.tip(&TargetName::MAIN).acceptance);
+    let acceptance = server.tip(&TargetName::MAIN).acceptance;
+    let tip = RecordId::Acceptance(acceptance);
+    let blob = EncodedObject::blob(b"a").id();
+    client
+        .sync()
+        .need_trees(tip, &[])
+        .expect("the tree is fetched");
+    assert!(
+        client
+            .store
+            .contains(state.into())
+            .expect("the store answers")
+    );
+    client
+        .sync()
+        .fetch_paths(tip, vec![RepoPath::new("b").expect("valid path")])
+        .expect("one file is fetched");
+    assert!(
+        client
+            .store
+            .contains(EncodedObject::blob(b"b").id())
+            .expect("the store answers")
+    );
+    assert!(!client.store.contains(blob).expect("the store answers"));
     assert!(client.sync().need(tip, &[]).expect("the need is computed"));
+    assert!(client.store.contains(blob).expect("the store answers"));
     assert!(
         !client.sync().need(tip, &[]).expect("the need is computed"),
         "once"
@@ -1182,12 +1206,7 @@ fn transfers_go_in_parts_in_dependency_order() {
         }
     );
     let record = RecordId::Revision(first);
-    let request = FetchSnapshot {
-        of: record,
-        have: Vec::new(),
-        paths: Vec::new(),
-        skip: 0,
-    };
+    let request = FetchSnapshot::whole(record);
     let part = other
         .remote
         .snapshot(&request)

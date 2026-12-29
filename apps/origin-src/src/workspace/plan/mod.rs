@@ -209,8 +209,7 @@ impl Workspace {
             );
             trees.push(revision.snapshot);
             let revision = self
-                .store
-                .replay_replacements(&revision)?
+                .replay_replacements(id, &revision, None)?
                 .ok_or_else(|| incompatible(id))?;
             if let Work::Plan(recipe) = &revision.work {
                 let mut originals = BTreeMap::new();
@@ -830,6 +829,27 @@ impl Workspace {
         Ok(())
     }
 
+    /// Read the saves needed to replay, combine or extend a draft.
+    pub(super) fn replay_replacements<'a>(
+        &self,
+        id: RevisionId,
+        revision: &'a Revision,
+        changes: Option<&[FileChange]>,
+    ) -> Result<Option<std::borrow::Cow<'a, Revision>>, WorkspaceError> {
+        let base = self.store.base_snapshot(revision.base)?;
+        self.store.replay_replacements(
+            (id, revision),
+            changes,
+            |id| {
+                if let Some(remote) = self.remote()? {
+                    self.sync(remote).need_record(id)?;
+                }
+                Ok(())
+            },
+            self.replay_files([revision.snapshot, base]),
+        )
+    }
+
     /// Keep transfers across manual edits. Replay destination edits against
     /// the original move so that a later save can relocate or remove it.
     pub(super) fn snapshot_work(&self, copy: &mut WorkingCopy) -> Result<Work, WorkspaceError> {
@@ -858,14 +878,11 @@ impl Workspace {
                 steps: self.writes(&changes, &origins, true)?,
             })))
         };
-        if !origins.is_empty() || self.store.reuses_removal(&copy.revision, &changes)? {
+        if !origins.is_empty() {
             return record();
         }
-        if matches!(copy.revision.work, Work::Snapshot) {
-            return Ok(Work::Snapshot);
-        }
         let Some(std::borrow::Cow::Borrowed(revision)) =
-            self.store.replay_replacements(&copy.revision)?
+            self.replay_replacements(copy.id, &copy.revision, Some(&changes))?
         else {
             return record();
         };

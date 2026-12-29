@@ -159,12 +159,7 @@ fn land(service: &OriginService, caller: &Caller, change: ChangeId) {
 fn walk(bencher: Bencher<'_, '_>, who: Who) {
     let setup = &*SETUP;
     let service = setup.service(who);
-    let request = FetchSnapshot {
-        of: RecordId::Acceptance(tip(service)),
-        have: Vec::new(),
-        paths: Vec::new(),
-        skip: 0,
-    };
+    let request = FetchSnapshot::whole(RecordId::Acceptance(tip(service)));
     let caller = who.caller();
     bencher.bench(|| {
         service

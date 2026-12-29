@@ -32,7 +32,7 @@ mod remote;
 pub use annotate::{Annotated, Payload};
 pub use plan::{Decision, Operation, OperationPlan};
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -42,6 +42,7 @@ use std::sync::OnceLock;
 
 use origin_os::{LockMode, LockedFile, Native};
 use origin_shared::api::{LogQuery, RevisionEntry, Revisions};
+use origin_shared::object::work::{Recipe, Step, Transfer, Work};
 use origin_shared::{
     AcceptanceId, AttachmentId, Base, ChangeId, EncodedObject, Kind, ObjectKind, Principal, Record,
     RecordId, RepoPath, Revision, RevisionId, Source, Statement, StatementId, TargetId, TargetName,
@@ -64,7 +65,7 @@ use crate::remote::{Remote, RemoteError, RemoteUrl};
 use crate::service::{Caller, Node, OriginService, ServiceError};
 use crate::store::{Store, StoreError};
 use crate::sync::SyncError;
-use crate::tree::FileChange;
+use crate::tree::{FileChange, Merge, Resolution, ResolutionOrigins, ResolutionReplay, Snapshots};
 use crate::worktree::{CloneSource, SnapshotError, StatCache, Worktree};
 
 /// A working copy and its repository.
@@ -85,6 +86,40 @@ pub struct Workspace {
     /// Held while the command that opened the working copy works in it, so only one
     /// command at a time does: see [`Workspace::open`].
     lock: Option<LockedFile>,
+}
+
+/// The common input and the upstream state used to compare divergent heads.
+#[derive(Default)]
+struct Convergence {
+    fork: Option<RevisionId>,
+    renames: bool,
+    tree: Option<TreeId>,
+    inherited: Conflicts,
+    origins: ResolutionOrigins,
+    replay: HashSet<RepoPath>,
+    renamed: HashMap<RepoPath, RepoPath>,
+    branches: HashMap<RevisionId, ResolutionReplay>,
+    input: Option<Base>,
+    tip: Option<AcceptanceId>,
+    movers: HashSet<RevisionId>,
+}
+
+impl Convergence {
+    /// Collect both endpoints of each move, including names used before a pull.
+    fn record_moves(
+        plan: &Recipe,
+        paths: &mut HashSet<origin_shared::Digest>,
+        mut visit: impl FnMut(&Transfer),
+    ) {
+        for step in &plan.steps {
+            if let Step::Move(t) = step {
+                for pair in std::iter::once(&t.paths).chain(&t.original) {
+                    paths.extend([pair.from, pair.to]);
+                }
+                visit(t);
+            }
+        }
+    }
 }
 
 /// The working copy as found by a snapshot.
@@ -232,7 +267,7 @@ impl Workspace {
 
         let revision = Revision {
             timestamp: store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Acceptance(main),
@@ -1092,7 +1127,7 @@ impl Workspace {
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
             timestamp: self.store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Revision(working_copy.id),
@@ -1238,7 +1273,7 @@ impl Workspace {
         let empty = EncodedObject::attachment(b"");
         let revision = Revision {
             timestamp: self.store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: abandoned.base,
@@ -1261,7 +1296,9 @@ impl Workspace {
     }
 
     /// Merges two snapshots and their conflicts against `base`, writes the
-    /// resulting objects and returns the merged tree ID and unresolved conflicts.
+    /// resulting objects and returns the merge with its unresolved conflicts.
+    /// Pass the left revision and right acceptance as `replay` to follow
+    /// recorded transfers from a clean, unchanged left snapshot.
     /// An inherited block stays a unit even when one side accepted it after
     /// editing it. Only an intact copy of that version inherits the resolution.
     /// Fails if a required object cannot be read, decoded or written.
@@ -1270,9 +1307,10 @@ impl Workspace {
         base: Option<TreeId>,
         inherited: &Conflicts,
         share_resolutions: bool,
+        replay: Option<(&Revision, AcceptanceId)>,
         sides: [(TreeId, Conflicts); 2],
         labels: [&str; 2],
-    ) -> Result<(TreeId, Conflicts), WorkspaceError> {
+    ) -> Result<Merge, WorkspaceError> {
         let [(ours, left), (theirs, right)] = sides;
         let prepare = |tree, conflicts: &Conflicts| -> Result<_, WorkspaceError> {
             let mut accepted = inherited.clone().after_edit(&self.store, tree)?;
@@ -1282,9 +1320,18 @@ impl Workspace {
         };
         let (a, accepted_left) = prepare(ours, &left)?;
         let (b, accepted_right) = prepare(theirs, &right)?;
-        let merge = self
-            .store
-            .merge_marked(base, ours, theirs, labels, [inherited, &a, &b])?;
+        let conflicts = [inherited, &a, &b];
+        let mut merge = match (base, replay) {
+            (Some(tree), Some((revision, target))) => {
+                self.store
+                    .replay_transfers(tree, revision, theirs, Some(target), || {
+                        crate::tree::OnConflict::Mark(labels, conflicts)
+                    })?
+            }
+            _ => self
+                .store
+                .merge_marked(base, ours, theirs, labels, conflicts)?,
+        };
         self.write(std::slice::from_ref(&merge.objects))?;
         let shared = if share_resolutions {
             inherited
@@ -1298,15 +1345,15 @@ impl Workspace {
                 conflicts.remove(&accepted.intact(&self.store, merge.tree)?);
             }
         }
-        Ok((merge.tree, conflicts.with(merge.conflicts)))
+        merge.conflicts = conflicts.with(merge.conflicts);
+        Ok(merge)
     }
 
     /// `origin converge <change>`: ends a change's divergence with a revision that
-    /// evolves from all its heads. It merges their files one by one, from the latest
-    /// revision they all evolve from, and keeps the base and description of the
-    /// working copy if it is one of the heads, or else of the newest head. Where
-    /// the merge leaves unresolved paths, the revision gets a `core.conflict` (see
-    /// [`conflict`](crate::conflict)).
+    /// evolves from all its heads. It keeps the working copy's description
+    /// if it is a head, otherwise the newest head's. When the heads track
+    /// one target, it brings their edits to the newest tip any head saw
+    /// before merging them. Unresolved paths get a `core.conflict`.
     ///
     /// # Errors
     ///
@@ -1324,38 +1371,59 @@ impl Workspace {
         } else {
             heads[heads.len() - 1]
         };
-        let kept_revision: Revision = self.store.get(kept)?;
         let records: Vec<_> = heads.iter().copied().map(RecordId::Revision).collect();
         self.need(&records)?;
-        let (base, inherited, ancestor_base) = self.merge_base(&heads, &mut working_copy.index)?;
-        let others = heads
+        let common = self.merge_base(&heads, &mut working_copy.index)?;
+        let mut prepare = |id| self.converge_head(&mut working_copy.index, id, &common);
+        let (_, kept_revision, mut conflicts) = prepare(kept)?;
+        let mut others = heads
             .iter()
             .copied()
             .filter(|&head| head != kept)
-            .map(|head| self.store.get(head).map(|revision| (head, revision)))
+            .map(prepare)
             .collect::<Result<Vec<_>, _>>()?;
-        let share_resolutions = ancestor_base == Some(kept_revision.base)
-            && others.iter().all(|(_, r)| r.base == kept_revision.base);
+        let share_resolutions = common.input == Some(kept_revision.base)
+            && others.iter().all(|(_, r, _)| r.base == kept_revision.base);
         let mut snapshot = kept_revision.snapshot;
-        let mut conflicts = self.conflicts(&mut working_copy.index, kept, &kept_revision)?;
-        for (merged_heads, (head, revision)) in others.into_iter().enumerate() {
+        for (merged_heads, (head, revision, theirs)) in others.iter_mut().enumerate() {
             let ours = if merged_heads == 0 {
                 kept.short()
             } else {
                 "merged heads".to_owned()
             };
-            let theirs = self.conflicts(&mut working_copy.index, head, &revision)?;
-            (snapshot, conflicts) = self.merge_work(
-                base,
-                &inherited,
+            let merge = self.merge_work(
+                common.tree,
+                &common.inherited,
                 share_resolutions,
-                [(snapshot, conflicts), (revision.snapshot, theirs)],
+                None,
+                [
+                    (snapshot, conflicts),
+                    (revision.snapshot, std::mem::take(theirs)),
+                ],
                 [&ours, &head.short()],
             )?;
+            (snapshot, conflicts) = (merge.tree, merge.conflicts);
+        }
+        if let Some(tree) = common.tree {
+            let branches = std::iter::once((kept, &kept_revision))
+                .chain(others.iter().map(|(id, r, _)| (*id, r)));
+            let checked = self.store.converging_moves(
+                [tree, snapshot],
+                branches,
+                common.fork.filter(|_| common.renames),
+                &common.movers,
+                &conflicts,
+                self.replay_files([tree, snapshot]),
+            )?;
+            if !checked.objects.is_empty() {
+                self.write(std::slice::from_ref(&checked.objects))?;
+            }
+            snapshot = checked.tree;
+            conflicts = checked.conflicts.with(conflicts);
         }
         let revision = Revision {
             timestamp: self.store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Snapshot,
             predecessors: heads.clone(),
             snapshot,
             author: self.config.user(),
@@ -1406,36 +1474,710 @@ impl Workspace {
         paths.join(", ")
     }
 
-    /// Returns the snapshot to merge `heads`, revisions of one change, from: the
-    /// snapshot of the newest revision they all evolve from. If several such
-    /// revisions exist and none evolves from another, returns their
-    /// [merge](Ancestry::merge_base). Returns the recorded conflicts and base
-    /// of a single best common ancestor, and neither a tree nor conflicts
-    /// if the heads share no revision. Fetches missing snapshots as needed.
-    /// Fails if a revision, snapshot or conflict record cannot be read or
-    /// the merge fails.
+    /// Find the most recent tip observed on a single target. An older
+    /// head will replay its edits from its own base to this tip.
+    fn convergence_tip(
+        &self,
+        heads: &[RevisionId],
+    ) -> Result<Option<AcceptanceId>, WorkspaceError> {
+        let mut tips = Vec::new();
+        for &head in heads {
+            let Base::Acceptance(id) = self.store.get(head)?.base else {
+                return Ok(None);
+            };
+            let acceptance = self.store.get(id)?;
+            let body = acceptance.body();
+            tips.push((body.seq, body.target, id));
+        }
+        let Some(&(_, target, tip)) = tips.iter().max_by_key(|t| t.0) else {
+            return Ok(None);
+        };
+        if tips.iter().any(|t| t.2 != tip) {
+            for (position, name, accepted) in tips {
+                if name != target || self.store.acceptance_at(name, position)? != Some(accepted) {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(tip))
+    }
+
+    /// Find the last save before the first pull that carried a branch's
+    /// move. Later pulls can carry private edits to the moved lines.
+    fn before_pull(
+        &self,
+        mut head: RevisionId,
+        tip: AcceptanceId,
+        shared: &HashSet<RevisionId>,
+        moved: impl Fn(RevisionId) -> bool,
+    ) -> Result<RevisionId, WorkspaceError> {
+        let mut base = Base::Acceptance(tip);
+        let mut last = None;
+        let mut input = None;
+        while !shared.contains(&head) {
+            let revision = self.store.get(head)?;
+            if revision.base != base {
+                last = Some(head);
+                base = revision.base;
+            }
+            if moved(head) {
+                input = last;
+            }
+            let Some(parent) = self.store.plan_parent(&revision)? else {
+                break;
+            };
+            head = parent;
+        }
+        Ok(input.or(last).unwrap_or(head))
+    }
+
+    /// Bring one head to the common tip without publishing an intermediate revision.
+    fn converge_head(
+        &self,
+        index: &mut Index,
+        id: RevisionId,
+        common: &Convergence,
+    ) -> Result<(RevisionId, Revision, Conflicts), WorkspaceError> {
+        let mut revision = self.store.get(id)?;
+        let mut conflicts = self.conflicts(index, id, &revision)?;
+        let empty = ResolutionReplay::default();
+        let branch = common.branches.get(&id).unwrap_or(&empty);
+        if let Some(tip) = common.tip
+            && (revision.base != Base::Acceptance(tip)
+                || common.replay.iter().any(|p| branch.pending(p)))
+        {
+            let current = revision.base == Base::Acceptance(tip);
+            let base = self.base_tree(revision.base)?;
+            let state = self.base_tree(Base::Acceptance(tip))?;
+            self.need_replay(id, &revision, tip, [base, state])?;
+            let mut inputs = [base, state];
+            let mut incoming = Conflicts::default();
+            if !common.replay.is_empty()
+                && let (Some(fork), Some(tree), Base::Acceptance(previous)) =
+                    (common.fork, common.tree, revision.base)
+            {
+                let draft = self.store.get(fork)?;
+                let mut paths = common.replay.clone();
+                paths.retain(|p| branch.pending(p) || !current && !branch.settled.contains(p));
+                let prior = if current {
+                    base
+                } else if draft.base == revision.base {
+                    draft.snapshot
+                } else {
+                    for path in common.inherited.paths() {
+                        if !branch.pending(&path) {
+                            paths.remove(&path);
+                        }
+                    }
+                    let replay = self.replay_base(fork, &draft, previous)?;
+                    for path in replay.conflicts.paths() {
+                        if branch.pending(&path) {
+                            continue;
+                        }
+                        paths.remove(&path);
+                        if let Some(name) = common.renamed.get(&path) {
+                            paths.remove(name);
+                        }
+                    }
+                    replay.tree
+                };
+                if let Some([left, right]) = self.store.convergence_inputs(
+                    [base, revision.snapshot, state],
+                    [prior, tree],
+                    &paths,
+                    (&common.inherited, &common.origins),
+                    branch,
+                    &common.renamed,
+                )? {
+                    self.write(&[left.objects, right.objects])?;
+                    inputs = [left.tree, right.tree];
+                    incoming = right.conflicts;
+                }
+            }
+            let [base, state] = inputs;
+            let merged = self.merge_work(
+                Some(base),
+                &Conflicts::default(),
+                false,
+                Some((&revision, tip)),
+                [(revision.snapshot, conflicts), (state, incoming)],
+                ["working copy", &self.describe_acceptance(tip)?],
+            )?;
+            if !current && merged.conflicts.is_empty() {
+                revision.work = self.store.rebased_work(&revision, [base, state], &merged)?;
+            }
+            revision.base = Base::Acceptance(tip);
+            revision.snapshot = merged.tree;
+            conflicts = merged.conflicts;
+        }
+        Ok((id, revision, conflicts))
+    }
+
+    /// Replay the common work onto the shared upstream state as a pull
+    /// would, keeping the draft lines within unresolved regions.
+    fn replay_base(
+        &self,
+        id: RevisionId,
+        draft: &Revision,
+        tip: AcceptanceId,
+    ) -> Result<Merge, WorkspaceError> {
+        let base = self.base_tree(draft.base)?;
+        let state = self.base_tree(Base::Acceptance(tip))?;
+        self.need_replay(id, draft, tip, [base, state])?;
+        let merged = self
+            .store
+            .replay_transfers(base, draft, state, Some(tip), || {
+                crate::tree::OnConflict::KeepLines
+            })?;
+        self.write(std::slice::from_ref(&merged.objects))?;
+        Ok(merged)
+    }
+
+    /// Follow renames and project the choice to the newest tip any branch has seen.
+    fn project_resolution(
+        &self,
+        (parent, mut marked): (RevisionId, Revision),
+        (id, mut resolved): (RevisionId, Revision),
+        pulls: &[(RevisionId, RevisionId)],
+        tip: AcceptanceId,
+        names: &mut [RepoPath],
+    ) -> Result<TreeId, WorkspaceError> {
+        for base in pulls
+            .iter()
+            .rev()
+            .map(|(pull, _)| self.store.get(*pull).map(|r| r.base))
+            .chain([Ok(Base::Acceptance(tip))])
+        {
+            let Base::Acceptance(target) = base? else {
+                continue;
+            };
+            if resolved.base == Base::Acceptance(target) && target != tip {
+                continue;
+            }
+            let before = self.replay_base(parent, &marked, target)?;
+            let after = self.replay_base(id, &resolved, target)?;
+            for name in &mut *names {
+                if let Some(to) = before.destination(name).or_else(|| after.destination(name)) {
+                    *name = to.clone();
+                }
+            }
+
+            for (state, tree) in [(&mut marked, before.tree), (&mut resolved, after.tree)] {
+                state.snapshot = tree;
+                state.work = Work::Snapshot;
+                state.base = Base::Acceptance(target);
+            }
+            if target == tip {
+                break;
+            }
+        }
+        Ok(resolved.snapshot)
+    }
+
+    /// Compare the saves where each branch settled a dispute, including
+    /// clean pulls that already contained the incoming change.
+    fn resolutions(
+        &self,
+        heads: &[RevisionId],
+        shared: &HashSet<RevisionId>,
+        index: &mut Index,
+        tip: AcceptanceId,
+        disputed: &[RepoPath],
+        common: &mut Convergence,
+    ) -> Result<HashMap<RepoPath, Vec<Resolution>>, WorkspaceError> {
+        let mut choices = HashMap::<_, Vec<Resolution>>::new();
+        let mut incoming = ResolutionOrigins::default();
+        let mut names = HashSet::new();
+        let mut branches = Vec::new();
+        for &head in heads {
+            let lagging = self.store.get(head)?.base != Base::Acceptance(tip);
+            let mut settled = HashSet::new();
+            let mut pulls = Vec::new();
+            let mut visited = HashSet::new();
+            let mut next = vec![head];
+            while let Some(id) = next.pop() {
+                if shared.contains(&id) || !visited.insert(id) {
+                    continue;
+                }
+                let save = self.store.get(id)?;
+                let Some(parent) = self.store.plan_parent(&save)? else {
+                    next.extend(save.predecessors);
+                    continue;
+                };
+                next.push(parent);
+                let prior = self.store.get(parent)?;
+                if prior.base != save.base {
+                    if !settled.is_empty() {
+                        for (path, hunks) in self.conflicts(index, id, &save)?.hunks() {
+                            let tree = self.base_tree(prior.base)?;
+                            let source = self.base_tree(save.base)?;
+                            for hunk in hunks {
+                                incoming.record(hunk.id, source, path, hunk.theirs);
+                                common.origins.record(hunk.id, tree, path, hunk.base);
+                            }
+                        }
+                    }
+                    pulls.push((id, parent));
+                    continue;
+                }
+                self.need(&[RecordId::Revision(parent)])?;
+                let before = self.conflicts(index, parent, &prior)?;
+                if before.is_empty() {
+                    continue;
+                }
+                let mut checked = HashMap::<_, Vec<_>>::new();
+                if let Work::Plan(recipe) = &save.work {
+                    for step in &recipe.steps {
+                        if let Step::Resolve(choice) = step {
+                            checked.entry(choice.path).or_default().push(choice.clone());
+                        }
+                    }
+                }
+                let after = self.conflicts(index, id, &save)?;
+                let pending: HashSet<_> = after
+                    .hunks()
+                    .flat_map(|(_, hunks)| hunks.iter().map(|h| h.id))
+                    .collect();
+                let mut resolved = HashMap::new();
+                for (path, hunks) in before.hunks() {
+                    let done: Vec<_> = hunks
+                        .iter()
+                        .copied()
+                        .filter(|h| !pending.contains(&h.id))
+                        .collect();
+                    if !done.is_empty() {
+                        resolved.insert(path, done);
+                    }
+                }
+                let mut paths = before.paths();
+                let remaining = after.paths();
+                paths.retain(|p| remaining.binary_search(p).is_err() || resolved.contains_key(p));
+                if paths.is_empty() {
+                    continue;
+                }
+                let mut names_at_tip = paths.clone();
+                let tree = self.project_resolution(
+                    (parent, prior.clone()),
+                    (id, save.clone()),
+                    &pulls,
+                    tip,
+                    &mut names_at_tip,
+                )?;
+                for (path, name) in paths.into_iter().zip(names_at_tip) {
+                    if path != name {
+                        common.renamed.insert(path.clone(), name.clone());
+                    }
+                    if path != name && disputed.contains(&path) && settled.insert(path.clone()) {
+                        let target = self.base_tree(Base::Acceptance(tip))?;
+                        choices.entry(path.clone()).or_insert_with(|| {
+                            vec![Resolution {
+                                head,
+                                later_pulls: pulls.len() + usize::from(lagging),
+                                tree: target,
+                                marked: None,
+                                source: target,
+                                path: path.clone(),
+                                hunks: Vec::new(),
+                                checked: Vec::new(),
+                            }]
+                        });
+                    }
+                    settled.insert(name.clone());
+                    let checked = checked.remove(&Recipe::key(&path)).unwrap_or_default();
+                    let hunks = resolved.remove(&path).unwrap_or_default();
+                    names.insert((path.clone(), name.clone()));
+                    choices.entry(name).or_default().push(Resolution {
+                        checked,
+                        head,
+                        later_pulls: pulls.len() + usize::from(lagging),
+                        tree,
+                        marked: Some([prior.snapshot, save.snapshot]),
+                        source: self.base_tree(prior.base)?,
+                        path,
+                        hunks,
+                    });
+                }
+            }
+            branches.push((head, lagging, pulls, settled));
+        }
+        let mut snapshots = Snapshots::new(&self.store);
+        for choice in choices.values_mut().flatten() {
+            snapshots.locate_incoming(choice, &incoming)?;
+        }
+        let mut additional = HashMap::<_, Vec<Resolution>>::new();
+        for (path, name) in &common.renamed {
+            if let Some(previous) = choices.get(path) {
+                additional
+                    .entry(name.clone())
+                    .or_default()
+                    .extend(previous.iter().filter(|d| !d.hunks.is_empty()).cloned());
+            }
+        }
+        for (head, lagging, pulls, mut settled) in branches {
+            let branch = common.branches.entry(head).or_default();
+            let history = lagging.then_some((head, head)).into_iter().chain(pulls);
+            for (later_pulls, (id, parent)) in history.enumerate() {
+                if names.is_empty() {
+                    break;
+                }
+                let prior = self.store.get(parent)?;
+                let saved = self.store.get(id)?;
+                let replay = self.replay_base(id, &saved, tip)?;
+                if lagging && later_pulls == 0 && !common.renamed.is_empty() {
+                    for file in self
+                        .store
+                        .diff(self.base_tree(saved.base)?, saved.snapshot)?
+                    {
+                        if let Some(to) = replay.destination(&file.path) {
+                            branch.sources.insert(to.clone(), file.path);
+                        }
+                    }
+                }
+                let unresolved = self
+                    .conflicts(index, id, &saved)?
+                    .with(replay.conflicts)
+                    .paths();
+                if lagging && later_pulls == 0 && unresolved.iter().all(|p| disputed.contains(p)) {
+                    branch.transfers = true;
+                }
+                for (path, name) in &names {
+                    let decisions = &choices[name];
+                    let local = snapshots.entry_at(prior.snapshot, path)?;
+                    let old = snapshots.entry_at(self.base_tree(prior.base)?, path)?;
+                    let matched = snapshots.clean_choices(
+                        head,
+                        later_pulls,
+                        replay.tree,
+                        [old, local],
+                        decisions,
+                    )?;
+                    if !matched.is_empty() {
+                        settled.insert(name.clone());
+                        additional.entry(name.clone()).or_default().extend(matched);
+                    }
+                    if settled.contains(name)
+                        || unresolved.contains(path)
+                        || unresolved.contains(name)
+                        || !disputed.contains(path)
+                            && (local == old || decisions.iter().any(|d| !d.hunks.is_empty()))
+                    {
+                        continue;
+                    }
+                    settled.insert(name.clone());
+                    additional
+                        .entry(name.clone())
+                        .or_default()
+                        .push(Resolution {
+                            head,
+                            later_pulls,
+                            tree: replay.tree,
+                            marked: None,
+                            source: prior.snapshot,
+                            path: path.clone(),
+                            hunks: Vec::new(),
+                            checked: Vec::new(),
+                        });
+                }
+            }
+            branch.settled = settled;
+            for (path, name) in &names {
+                if !branch.settled.contains(name)
+                    && !disputed.contains(name)
+                    && !disputed.contains(path)
+                {
+                    branch.untouched.extend([path.clone(), name.clone()]);
+                }
+            }
+        }
+        for (name, matched) in additional {
+            let decisions = choices.entry(name).or_default();
+            decisions.extend(matched);
+            decisions.sort_by_key(|decision| decision.later_pulls);
+        }
+        choices.retain(|path, decisions| {
+            disputed.contains(path)
+                || decisions.iter().any(|d| d.head != decisions[0].head)
+                || decisions.iter().any(|d| disputed.contains(&d.path))
+        });
+        Ok(choices)
+    }
+
+    /// Keep only moves shared by all branches and still present at pull time.
+    /// Compare each occurrence and its files independently of private saves.
+    fn shared_pull_moves(
+        &self,
+        parents: &[RevisionId],
+        shared: &HashSet<RevisionId>,
+        [fork, base]: [TreeId; 2],
+        tip: AcceptanceId,
+    ) -> Result<Option<TreeId>, WorkspaceError> {
+        let mut first = None;
+        let mut common = None;
+        let mut pending = parents.to_vec();
+        let mut seen = HashSet::new();
+        'branch: while let Some(parent) = pending.pop() {
+            if !seen.insert(parent) {
+                continue;
+            }
+            let mut moves = Vec::new();
+            let mut paths = HashSet::new();
+            let mut id = parent;
+            while !shared.contains(&id) {
+                let revision = self.store.get(id)?;
+                let Some(prior) = self.store.plan_parent(&revision)? else {
+                    if !moves.is_empty() || revision.predecessors.is_empty() {
+                        return Ok(None);
+                    }
+                    let snapshot = self.store.get(parent)?.snapshot;
+                    for head in revision.predecessors {
+                        if self.store.get(head)?.snapshot != snapshot {
+                            return Ok(None);
+                        }
+                        pending.push(head);
+                    }
+                    continue 'branch;
+                };
+                if let Work::Plan(plan) = &revision.work {
+                    let mut steps = Vec::new();
+                    Convergence::record_moves(plan, &mut paths, |t| steps.push(t.clone()));
+                    if !steps.is_empty() {
+                        self.need_move_input(&revision)?;
+                        moves.push((id, (plan.input, steps)));
+                    }
+                }
+                id = prior;
+            }
+            moves.reverse();
+            moves.dedup_by(|a, b| a.1 == b.1);
+            let Some(&(last, _)) = moves.last() else {
+                return Ok(None);
+            };
+            let changes = |snapshot| -> Result<Vec<_>, WorkspaceError> {
+                Ok(self
+                    .store
+                    .diff(fork, snapshot)?
+                    .into_iter()
+                    .filter(|file| paths.contains(&Recipe::key(&file.path)))
+                    .collect())
+            };
+            let saved = self.store.get(last)?;
+            let edits = changes(self.base_tree(Base::Revision(last))?)?;
+            if edits.is_empty()
+                || parent != last && changes(self.base_tree(Base::Revision(parent))?)? != edits
+            {
+                return Ok(None);
+            }
+            let mut sequence = Vec::new();
+            for (_, (input, steps)) in moves {
+                sequence.push((changes(input)?, steps));
+            }
+            let signature = (saved.base, edits, sequence);
+            if first
+                .as_ref()
+                .is_some_and(|expected| *expected != signature)
+            {
+                return Ok(None);
+            }
+            first = Some(signature);
+            let replay = self.replay_base(last, &saved, tip)?;
+            let Some(projected) = replay.move_base(&self.store, base, paths)? else {
+                return Ok(None);
+            };
+            if common.is_some_and(|tree| tree != projected.tree) {
+                return Ok(None);
+            }
+            if common.is_none() {
+                self.write(&[projected.objects])?;
+                common = Some(projected.tree);
+            }
+        }
+        Ok(common)
+    }
+
+    /// Find the fork, replay its snapshot onto the latest observed tip
+    /// and collect moves made since the fork. Multiple common ancestors
+    /// use their merged snapshot. Fetches missing snapshots as needed.
+    /// Fails if a required object cannot be read or merged.
     fn merge_base(
         &self,
         heads: &[RevisionId],
         index: &mut Index,
-    ) -> Result<(Option<TreeId>, Conflicts, Option<Base>), WorkspaceError> {
+    ) -> Result<Convergence, WorkspaceError> {
+        let mut renames = Vec::new();
+        let mut transfers = HashMap::new();
         let ancestry = Ancestry::walk(heads, |id| {
             let revision: Revision = self.store.get(id)?;
+            if let Work::Plan(plan) = &revision.work
+                && plan
+                    .steps
+                    .iter()
+                    .any(|step| matches!(step, Step::Rename(_) | Step::WriteFrom(_)))
+            {
+                renames.push(id);
+            }
+            if let Work::Plan(plan) = &revision.work
+                && plan.steps.iter().any(|step| matches!(step, Step::Move(_)))
+            {
+                transfers.insert(
+                    id,
+                    (
+                        (plan.input, plan.digest),
+                        self.store.plan_parent(&revision)?,
+                    ),
+                );
+            }
             Ok::<_, StoreError>((revision.predecessors, revision.snapshot))
         })?;
         let groups: Vec<_> = heads.iter().map(std::slice::from_ref).collect();
-        if let [id] = ancestry.best_common(&groups)[..] {
+        let bases = ancestry.best_common(&groups);
+        let mut shared = ancestry.reachable(bases.iter().copied());
+        let mut common = Convergence::default();
+        if let [id] = bases[..] {
+            common.renames = renames.iter().any(|id| !shared.contains(id));
+            let draft = self.store.get(id)?;
             let base = Base::Revision(id);
-            return Ok((
-                Some(self.base_tree(base)?),
-                self.base_conflicts(index, base)?,
-                Some(self.store.get(id)?.base),
-            ));
+            let mut tree = self.base_tree(base)?;
+            let mut conflicts = self.base_conflicts(index, base)?;
+            let mut input = draft.base;
+            if conflicts.is_empty()
+                && let Some(tip) = self.convergence_tip(heads)?
+                && draft.base != Base::Acceptance(tip)
+            {
+                common.tip = Some(tip);
+                let merged = self.replay_base(id, &draft, tip)?;
+                let parents = if transfers.is_empty() {
+                    Vec::new()
+                } else {
+                    heads
+                        .iter()
+                        .map(|&head| {
+                            self.before_pull(head, tip, &shared, |id| transfers.contains_key(&id))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                };
+                if !parents.is_empty()
+                    && let Some(moved) =
+                        self.shared_pull_moves(&parents, &shared, [tree, merged.tree], tip)?
+                {
+                    tree = moved;
+                    shared.extend(ancestry.reachable(parents));
+                } else {
+                    tree = merged.tree;
+                }
+                if merged.conflicts.is_empty() {
+                    input = Base::Acceptance(tip);
+                }
+                let disputed = merged.conflicts.paths();
+                let choices =
+                    self.resolutions(heads, &shared, index, tip, &disputed, &mut common)?;
+                for &head in heads {
+                    let revision = self.store.get(head)?;
+                    if revision.base == Base::Acceptance(tip) {
+                        common.replay.extend(
+                            self.conflicts(index, head, &revision)?
+                                .paths()
+                                .into_iter()
+                                .filter(|p| disputed.contains(p) && !choices.contains_key(p)),
+                        );
+                    }
+                }
+                if !choices.is_empty() {
+                    let clean = Conflicts::default();
+                    let target = self.base_tree(Base::Acceptance(tip))?;
+                    let marked = self.store.replay_transfers(
+                        self.base_tree(draft.base)?,
+                        &draft,
+                        target,
+                        Some(tip),
+                        || crate::tree::OnConflict::Mark(["draft", "target"], [&clean; 3]),
+                    )?;
+                    self.write(std::slice::from_ref(&marked.objects))?;
+                    let all = disputed.iter().all(|p| choices.contains_key(p));
+                    if let Some(resolved) = marked.resolution_base(
+                        &self.store,
+                        [tree, target],
+                        choices,
+                        &mut common.origins,
+                        &mut common.replay,
+                        &mut common.branches,
+                    )? {
+                        self.write(&[resolved.objects])?;
+                        tree = resolved.tree;
+                        conflicts = resolved.conflicts.intact(&self.store, tree)?;
+                        common.replay.extend(conflicts.paths());
+                        if all {
+                            input = Base::Acceptance(tip);
+                        }
+                    }
+                }
+            }
+            common.fork = Some(id);
+            common.tree = Some(tree);
+            common.inherited = conflicts;
+            common.input = Some(input);
         }
-        let tree = ancestry.merge_base(&self.store, heads, |id| {
-            self.need(&[RecordId::Revision(id)])
-        })?;
-        Ok((tree, Conflicts::default(), None))
+        let mut carried = HashMap::new();
+        let mut inherited = Vec::new();
+        for (&id, &(plan, parent)) in &transfers {
+            if shared.contains(&id) {
+                inherited.push(id);
+            } else if let Some(mut prior) = parent {
+                let pulled = self.store.get(prior)?.base != self.store.get(id)?.base;
+                while pulled && !transfers.contains_key(&prior) {
+                    let revision = self.store.get(prior)?;
+                    if revision.snapshot == plan.0 {
+                        break;
+                    }
+                    let Some(next) = self.store.plan_parent(&revision)? else {
+                        break;
+                    };
+                    prior = next;
+                }
+                if transfers
+                    .get(&prior)
+                    .is_some_and(|(previous, _)| *previous == plan)
+                {
+                    carried.entry(prior).or_insert_with(Vec::new).push(id);
+                }
+            }
+        }
+        while let Some(id) = inherited.pop() {
+            transfers.remove(&id);
+            if let Some(children) = carried.remove(&id) {
+                inherited.extend(children);
+            }
+        }
+        let mut fetched = HashSet::new();
+        let mut endpoints = HashMap::new();
+        for (&id, &(plan, _)) in &transfers {
+            if fetched.insert(plan) {
+                let revision = self.store.get(id)?;
+                self.need_move_input(&revision)?;
+                if !common.replay.is_empty()
+                    && let Work::Plan(recipe) = &revision.work
+                {
+                    Convergence::record_moves(recipe, endpoints.entry(plan).or_default(), |_| {});
+                }
+            }
+            common.movers.insert(id);
+        }
+        if !endpoints.is_empty() {
+            for &head in heads {
+                for ancestor in ancestry.reachable([head]) {
+                    if let Some((plan, _)) = transfers.get(&ancestor)
+                        && let Some(paths) = endpoints.get(plan)
+                    {
+                        common.branches.entry(head).or_default().moved.extend(paths);
+                    }
+                }
+            }
+        }
+        if common.fork.is_none() {
+            common.tree = ancestry.merge_base(&self.store, heads, |id| {
+                self.need(&[RecordId::Revision(id)])
+            })?;
+        }
+        Ok(common)
     }
 
     /// `origin log [<target>]`: prints the working copy's stack of changes
@@ -1983,7 +2725,7 @@ mod tests {
             .expect("the objects are stored");
         let draft = working_copy.revision.clone();
         let revision = |predecessor: RevisionId, snapshot: TreeId| Revision {
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Snapshot,
             predecessors: vec![predecessor],
             snapshot,
             ..draft.clone()

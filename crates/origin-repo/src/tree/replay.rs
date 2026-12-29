@@ -5056,17 +5056,48 @@ impl<P: Platform> Store<P> {
     }
 
     /// Return a single recipe for replay, or `None` when a move or a
-    /// recreated file still needs an intermediate snapshot.
+    /// recreated file still needs an intermediate snapshot. Pass the new
+    /// edits when saving a draft and `None` when combining revisions.
     ///
     /// # Errors
     ///
     /// Fails if a predecessor or its files cannot be read.
-    pub fn replay_replacements<'a>(
+    pub fn replay_replacements<'a, E: From<StoreError>>(
         &self,
-        revision: &'a Revision,
-    ) -> Result<Option<Cow<'a, Revision>>, StoreError> {
+        (id, revision): (RevisionId, &'a Revision),
+        changes: Option<&[FileChange]>,
+        mut fetch: impl FnMut(ObjectId) -> Result<(), E>,
+        mut need: impl FnMut(RecordId, Vec<RepoPath>) -> Result<(), E>,
+    ) -> Result<Option<Cow<'a, Revision>>, E> {
+        if let Some(changes) = changes {
+            if self.reuses_removal((revision, id), changes, &mut fetch, &mut need)? {
+                return Ok(None);
+            }
+            if matches!(revision.work, Work::Snapshot) {
+                return Ok(Some(Cow::Borrowed(revision)));
+            }
+        }
         let mut drafts = DraftMoves::default();
-        let replay = self.pending_moves(revision, None, &mut drafts)?;
+        let replay = self.written_moves(
+            revision,
+            (Some(id), None),
+            &mut drafts,
+            None,
+            &mut fetch,
+            &mut need,
+        )?;
+        if changes.is_none() && !drafts.folded.renames.is_empty() {
+            let files = self.diff(self.base_snapshot(revision.base)?, revision.snapshot)?;
+            let inferred = FileChange::manual_renames(
+                files
+                    .iter()
+                    .filter(|file| file.old.is_none() || file.new.is_none()),
+            );
+            drafts
+                .folded
+                .renames
+                .retain(|to, from| inferred.get(to) != Some(from));
+        }
         Ok((!drafts.needs_history()).then_some(replay))
     }
 
@@ -5768,14 +5799,14 @@ impl<P: Platform> Store<P> {
     }
 
     /// Whether a write reuses a removed entry or a name used before a rename.
-    ///
-    /// # Errors
-    /// Returns a store error if the base or saved tree cannot be read.
-    pub fn reuses_removal(
+    fn reuses_removal<E: From<StoreError>>(
         &self,
-        revision: &Revision,
+        (revision, saved): (&Revision, RevisionId),
         changes: &[FileChange],
-    ) -> Result<bool, StoreError> {
+        fetch: &mut impl FnMut(ObjectId) -> Result<(), E>,
+        need: &mut impl FnMut(RecordId, Vec<RepoPath>) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        need(revision.base.into(), Vec::new())?;
         let base = self.base_snapshot(revision.base)?;
         if base == revision.snapshot {
             return Ok(false);
@@ -5793,14 +5824,7 @@ impl<P: Platform> Store<P> {
         if !added && !changes.iter().any(|file| file.new.is_none()) {
             return Ok(false);
         }
-        let mut rewind = || {
-            self.rewind_names(
-                (revision, None),
-                None,
-                &mut |id| Err(StoreError::NotFound(id)),
-                &mut |_, _| Ok(()),
-            )
-        };
+        let mut rewind = || self.rewind_names((revision, Some(saved)), None, fetch, need);
         let paths = self.path_changes(base, revision.snapshot)?;
         let removed = self.missing_files(base, revision.snapshot, paths)?;
         if !self

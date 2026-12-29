@@ -280,18 +280,13 @@ fn pushes_cannot_place_unreadable_objects_where_they_read() {
     );
     assert!(!store.contains(id.into()).expect("the store answers"));
 
-    let request = FetchSnapshot {
-        of: RecordId::Snapshot(
-            fixture
-                .at_main("secrets")
-                .expect("main has a revision")
-                .subtree()
-                .expect("the subtree is read"),
-        ),
-        have: Vec::new(),
-        paths: Vec::new(),
-        skip: 0,
-    };
+    let request = FetchSnapshot::whole(RecordId::Snapshot(
+        fixture
+            .at_main("secrets")
+            .expect("main has a revision")
+            .subtree()
+            .expect("the subtree is read"),
+    ));
     assert!(matches!(
         fixture.service.snapshot(&eve, &request),
         Err(ServiceError::NotASnapshot(_))

@@ -4340,6 +4340,10 @@
             "format": "int64",
             "description": "How many objects to skip, because earlier parts brought them. A response\nthat stops short has the [`MORE`] header.",
             "minimum": 0
+          },
+          "trees_only": {
+            "type": "boolean",
+            "description": "Return only directory trees, omitting file contents."
           }
         }
       },

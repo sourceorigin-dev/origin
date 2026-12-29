@@ -94,10 +94,17 @@ Every revision carries a work tag after the author's timestamp.
 Tag `0` records a snapshot alone. Tag `1` introduces a version 1 recipe
 with the input tree ID, the plan digest and a list of steps. Positions
 and lengths are little-endian u64 values. Path keys are BLAKE3 digests
-of the repository paths. A write references the result entry, a move
-or rename names both paths, and a resolution references a byte range
+of the repository paths. A write references the result entry and can
+include the original path key when the file changed names. A move
+or rename names both paths. A move records the number of source lines
+and the number of destination lines it replaced just before the gap.
+The latter is zero for an insertion. A resolution references a byte range
 in the result. When a rebase follows a rename, the move also keeps
 the original pair of path keys. File contents stay in the snapshot.
+
+The pre-0.1.0 move format changed when the replacement count was added.
+Upgrade the CLI, SDK, server and CI plugin together. Earlier draft
+move records have no migration.
 
 Upgrade readers before sharing a new recipe version. A client reading
 a newer recipe asks for a client update. A server rejecting one on push
@@ -192,8 +199,74 @@ points that mattered, not every command run while editing.
   heads. This is a normal state, not an error. The node that notices it
   (locally after a save, the server on a push, a client on a fetch) issues a
   `core.divergent` statement, which fires an event. `origin converge <change>`
-  merges every head into one revision. The landing queue never lands a
-  divergent change.
+  merges every head into one revision. When the workspaces track the
+  same target, Origin brings the common draft and each older head to
+  the newest tip any workspace has seen. If one workspace pulled through
+  main #2 and another went directly from #1 to #3, Origin compares their
+  edits on #3, whichever workspace runs `converge`. A file deleted after
+  pulling #3 stays deleted unless a peer edited it. In that case the
+  workspaces must resolve the conflict. An earlier dispute over one
+  line leaves independent edits elsewhere in the file intact. If both
+  workspaces resolve the same file the same way, Origin compares later
+  edits with that resolution. One workspace can even restore the draft
+  text. This also works when the workspaces resolved the conflict at
+  different tips or a third workspace has yet to pull it. Origin follows
+  the choice through a target rename. It also compares resolutions of
+  conflicts that arose after the workspaces diverged. If a workspace
+  independently made all or part of the incoming edit and the rest of
+  the block merges cleanly to the incoming text, that counts as a
+  choice of that version. This includes an insertion next to another
+  edit, even if the workspace pulled an earlier tip and has yet to
+  pull the insertion.
+  Origin compares those decisions one block at a time, whether the
+  workspace used markers or a structured pull. If two workspaces each
+  resolved a different block, the result keeps both answers. A third
+  workspace that edited another block has no say in either choice.
+  If that workspace is behind, its own edits still have to merge with
+  the latest target. A later change or deletion can require another
+  decision even when the workspaces agree elsewhere in the file.
+  Each workspace's latest choice for a block counts, even when that
+  edit matched the target and the pull was clean. Changing a neighboring
+  line or resolving another block leaves that choice in force. Deleting
+  the same lines as the target also counts, even when the file ends up
+  empty.
+  A workspace that hasn't pulled can still contribute independent edits.
+  When a third workspace moves a different line or renames the file,
+  the agreed text follows the file. Deleting it requires review.
+  Competing choices for the same block or binary file still need review,
+  even if each workspace changed a different line inside the block
+  and the target later edited a third line. If one answer adds a line
+  to the other answer, editing the next line does not make them agree.
+  A checked plan records exactly which bytes replaced the block, even
+  when the answer repeats neighboring lines. With markers, recording
+  one answer while another block is still marked preserves the first
+  choice for comparison. A manual save that also changes a line
+  bordering the block can leave the end of the answer unclear. Origin
+  compares the whole changed region in that case, so convergence may
+  require review. Use a checked plan or save the neighboring edit
+  separately to keep the boundary clear.
+  A later pull that changes another part of the file preserves
+  those boundaries. A later choice inside the block replaces only
+  that part of the answer. Lines inserted at the outer edges still
+  count when comparing the two answers. When a workspace resolves
+  two separate blocks, its choices leave the lines between
+  them open to edits from other workspaces. For example, if one
+  workspace resolves the first and last lines and another resolves all
+  three, matching outer answers keep the middle edit, including lines
+  inserted beside it. Choices made on successive pulls still count
+  separately when the blocks touch. If one workspace deletes
+  a line and others rewrite a larger block around it, Origin
+  asks for review when it cannot tell whether they kept the deletion.
+  If another workspace rewrites a line its peers agreed on, Origin
+  reports the conflict at the file’s current name and keeps independent
+  changes to the executable bit.
+  A conflict leaves move and rename checks active, including moves
+  out of the conflicted file.
+  When a workspace and the target both renamed a file before a pull,
+  later renames start at the name they agreed on. If an old name now
+  holds another file, a peer edit to the original may need review even
+  when both files had identical contents.
+  The landing queue never lands a divergent change.
 - **Pushing.** When a node is online, a push first compares the change's
   heads with the remote's and refuses a stale change before uploading
   anything. The upload itself carries the heads it expects, and the server
@@ -268,8 +341,20 @@ can break constructors and affect layout even when the syntax is valid.
 When one side renames a regular file within a directory and the other
 edits it, Origin carries the edit to the new name. The original blob
 must occur once in the base directory and once, with the same mode,
-under a vacant name on the renaming side. Origin skips this inference
-in directories with withheld paths and when merging recorded conflicts.
+under a vacant name on the renaming side. Adding another identical
+copy anywhere in the same save makes the destination ambiguous.
+Editing or deleting one copy later, even after landing, does not
+identify the other as the original, even if an earlier landing
+edited the source. If you save both names together before deleting
+the original, Origin treats the new file as a copy. Landing the copy
+and deletion separately keeps the copy intact on pull.
+This also applies when you save a copy before restoring the original
+during conflict resolution. An edit to the deleted file then needs review.
+When a recorded rename identifies the destination, an edit follows
+the unchanged file even across directories. A saved copy never takes
+its place. If the renamed file also changed, resolve the conflict.
+Origin skips rename inference in directories with withheld paths
+and when merging recorded conflicts.
 A delete and an unrelated addition with identical contents can look
 like a rename. Review the destination before landing.
 
@@ -831,6 +916,66 @@ a nonempty range with an empty string. A move crosses files and leaves
 the source file in place, even if empty. A rename requires a vacant path.
 Resolve any conflicts first.
 
+If a plan renames the destination before and after a move, Origin
+records the move against the file's final name. Moving that same range
+again in the plan keeps the original source and the final insertion
+point. Moves that share a source or destination keep separate ranges.
+If you move part of an insertion again, each part keeps its original
+line numbers, even when you move it back to a different position in
+the original file. If you put a line back in its original position,
+an independent edit to that line can still land. If a replacement
+turns one line into two, you can move them to separate files and
+combine the plan with an unrelated change. When a replacement
+reorders lines, a distinct line keeps its source even if the line
+endings change or other lines repeat. A separate insertion has no source. If
+one line changes while the others rotate, Origin keeps its source
+until you move the edited text again. When several lines change
+places and spelling together, a line missing from one gap may be
+the source of an edit in another. Origin checks those possible
+sources too. A single replacement that removes a moved line and adds
+two lines elsewhere can look like an edit to the moved line. To end
+the move explicitly, delete the line in a separate operation before
+inserting the new lines.
+
+Replacing a line with an identical one from another file still
+records a move. You can delete the old line before inserting its
+replacement or insert the replacement first and delete the old
+line after it. Both orders record the gap after the input line
+that the replacement takes over. Origin checks each replacement
+separately, even when another line moves into the same file.
+Deleting the replacement or supplying it from a different source
+requires a decision. This also applies when you insert the new copy
+and delete the old one in separate plans or landings. If you expand a line into
+two and use them to replace two identical lines, Origin checks both
+destination lines. When a block also inserts new text, Origin checks
+the lines it replaces separately from those insertions. Two moves
+from different sources that replace overlapping lines need a decision,
+even when the ranges end at different positions. If two lines shrink
+to one, an edit to the line above the replacement can still land.
+Renaming the destination in the same plan or a later landing keeps
+the check against edits under its old name. For example, if the
+target replaces a call and then renames the file, a pending deletion
+of the original call still needs a decision. The same applies if
+the author first deletes the call and then moves an identical call
+into the gap, even if the deletion also changes a neighboring line.
+
+Inserting a line above a range shifts its position in the result.
+A replacement keeps the lines that all shortest diffs
+match unambiguously, ignoring changes in indentation and line endings.
+Deleting the range ends the move, even if an identical line takes its
+place. If the other side deleted a line, editing it before moving it or
+at its destination still requires a decision, even if the edit changes
+the number of lines. Moving the replacement onward after editing it at
+the destination starts a new edit.
+Two moves into the same gap can land alongside an unrelated edit
+if the result preserves the full insertion and the other edit.
+If both sides insert the same moved block and one also deletes the next
+line, the result includes the moved text once, even if one author
+also moved lines between other files. If an identical line was
+already there, the result keeps that line and one new copy. If the
+move replaces an existing line, a nearby deletion can still require
+a decision.
+
 A stale tree stops the plan. To carry an edit inside the moved lines,
 use `origin apply --rebase /tmp/edits.json`. The plan must start from
 the recorded revision's tree, one of its predecessors or its base.
@@ -840,14 +985,826 @@ an unchanged destination. Insertions at either boundary travel with the
 move. A replacement requires an unchanged file. Review the result with
 `origin diff`, especially when repeated lines admit several alignments.
 
+When that recorded revision is based directly on the merge base,
+`pull` and the landing queue can also carry a concurrent edit through
+its moves or renames. They verify the source and destination against
+the recorded snapshot before using the operation. This requires full
+read access and an unchanged destination. If a three-way merge would
+restore moved or renamed content at the destination while leaving the
+target's removal at the source unchanged, the destination needs an
+explicit decision. This applies even when the target edited other
+lines in either file. When lines repeat, Origin checks whether a shortest
+line diff can remove the moved range. An edit to a separate copy can
+still merge. An unrelated draft edit does not prevent replay.
+If a draft changed the source, Origin checks where each moved line
+could have come from in the base. It compares the source before and
+after the move. If the target could have deleted a moved line, Origin
+asks for a decision. A line both sides already deleted before the
+move need not cause a conflict. When several copies could account
+for that deletion, Origin compares the order and number of copies
+that could have survived on each side. It compares only copies that
+both sides could have deleted, separately for each run of those lines.
+An extra call in one function cannot cancel out a missing call in
+another. Deleting a distant function need not cause a conflict just
+because it has the same closing brace.
+
+Removing the moved block can change which copy the surrounding lines
+match. If a base line that could not match the draft now matches a
+line left from the draft, Origin asks for a decision before restoring
+the disputed text at the destination. A line brought in by a pull,
+such as a temporary blank line, does not count as a draft line.
+Within the run of lines that could have been dropped around the
+disputed deletion, Origin also checks for a line that every shortest
+diff now keeps. It checks both the original and rebased results.
+A separate reorder beyond a line the draft necessarily kept does
+not affect this check.
+
+Origin also checks lines the draft replaced before the move.
+For example, reindenting a function and moving it into an `impl`
+still conflicts if the target deleted it.
+This check ignores LF and CRLF line endings and applies even when
+the draft changed the destination. Replacing the source with a binary
+file, symlink or directory counts as removing its text. A recorded
+rename needs a decision at the new path if the target deleted the
+original file or replaced it with a directory or symlink. This also
+applies when the draft edited the file before renaming it. If the
+destination already holds the proposed contents but the original file
+still exists, Origin asks before removing it. Another file may have
+arrived at that name. If the draft reused a name without changing its
+contents, a competing deletion can appear as a conflict at the source.
+
+With full read access, a clean pull or queue rebase keeps a move if
+either path still differs from the target. It keeps a rename only when
+both paths changed. A write that records a rename stays in the plan
+while either path still differs. If the target independently added the
+source file and the rebase leaves it intact, only the destination is added.
+
+When the tree merge follows an exact rename of either file in a move,
+the move follows that file to its new path. This includes a source that
+looks unchanged because the draft added the lines it then moved out.
+It also includes a destination that looks unchanged because the move
+put back the lines the draft removed.
+Deleting the moved lines still requires a decision at the destination,
+even after it changes name.
+Positions refer to the original input. If the target advances, Origin
+checks the transfer against the new base. If a pending move picked up
+an edit from the target while waiting for CI, deleting the edited line
+still requires a decision. Origin checks which lines the rebased change
+removed from the source and added to the destination. If the draft
+edited a line before moving it, Origin also checks the version of
+the source the draft started from. If the target and the pending
+change both remove a line, Origin checks whether the draft could have
+replaced that text with a moved line.
+For example, one draft deletes a call, moves a block into the file and
+edits a line in that block to restore the call. A later copy of the
+old line can make the block look intact again. Origin checks the
+intervening edits before applying the other deletion, even after a
+clean pull or a separate landing. If a new line splits the moved
+block, the pieces alone cannot show that the block survived. An edit
+to an unrelated file can still land.
+
+For example, a draft moves one function and both sides delete
+another. If their positions distinguish the closing braces, the
+shared `}` alone need not cause a conflict. After a rebase, repeated
+lines can still require a decision. If the target adds a copy of the
+function and later deletes the moved line from the original, Origin
+checks the removal in the rebased source even when the destination
+still contains exactly the recorded insertion. A series of clean
+pulls can also leave the source back at its original contents while
+the pending move now removes a different copy. Origin checks which
+copy the pending change removes.
+
+If the target changed the destination, Origin checks whether the
+merge would remove a second copy of the moved text while combining
+two insertions into one. For example, two agents move identical calls
+from different files to the same spot. Removing both calls and inserting
+just one requires a decision, even if an agent also adds a helper
+elsewhere in the destination. Moving a third copy into the source
+can leave that file unchanged. Origin still checks that the destination
+kept both insertions, even if you also edited or renamed the source
+or refilled it in a separate landing. A replacement elsewhere in the
+destination can still merge independently. Origin checks for competing
+deletions even if the move replaced an identical line and left the
+destination unchanged. When both agents recorded the same moves from
+the same input, one copy at the destination suffices if the sources
+and inserted lines still agree. An unrelated edit elsewhere in the
+destination can land with that copy. Inserting a new copy by hand follows the usual
+rules for identical insertions.
+
+Origin checks moves into the same destination since the pending
+change's base, including moves that
+arrived when one target caught up with another. If the destination was
+renamed without changing its contents, Origin follows the name back
+through consecutive snapshots. When two targets share an earlier
+move, Origin checks the names that reached it through either target.
+If another target supplied a rename, Origin checks the name the
+editor saw when starting the change. This includes files swapped by
+hand in one snapshot when their contents identify each file uniquely.
+When workspaces converge, Origin follows renames back through the
+revision they share. A swap made before or after the workspaces
+diverged still counts. If two heads rename the same file to different
+names, convergence marks both destinations for review, even if a
+later save reused the original name for another file. Deleting a file
+on one head and renaming it on another requires review, as does renaming
+two files to the same destination, even with identical contents. If you keep both,
+a later edit to the original still needs review. Neither copy takes it.
+Saved deletions and recorded line moves still count across the fork,
+even when one workspace changed only the description. If both workspaces
+move the same line to the same gap, it appears once. Moving different
+lines with identical text to that gap, moving the same line to two
+places, or moving a line the other workspace deleted requires review.
+If another workspace renamed the destination, review the moved line
+under its new file name. Origin checks which occurrence each workspace
+moved even when both later changed the inserted text to the same
+words or pulled the same upstream files. When both workspaces made
+the same move before a shared pull, either can edit or delete the
+moved line afterward. Origin follows upstream edits to that line and
+ignores private saves to unrelated files when matching moves. Restoring
+both files before pulling cancels the move.
+Repeating an undone move after the fork counts as a new move. If one
+workspace deleted the line just after a shared insertion, the merged
+file keeps the insertion once. When a third head also changed the
+snapshot and a pair of heads would need to rewrite the merge, inspect
+the disputed file before landing. A clone fetches
+the earlier input of a move before comparing it with a deletion,
+since an edit before the move can shift the line numbers.
+Pulling after convergence carries the move to the name used on the target.
+Origin tracks a moved line from its position before the move through
+later renames on that branch, including a rename back to the original
+path. If the mover then deletes that line and a peer deletes it at
+the source, the landing queue treats the deletions as the same edit.
+If one workspace undoes a swap, changing the description in the
+other workspace does not bring the swap back. The same holds for
+an undone line move. When a peer edits the line and lands first,
+a clean move carries that edit to the destination even after the
+workspaces converge.
+A lazy clone can fetch the inputs to a move recorded before the
+author pulled, even after the workspaces converge. As with a
+single workspace, a peer editing a line that another change has
+already moved out of the file can still get a conflict at the source.
+Overwriting `a` with `b` in one save and
+`b` with the old contents of `a` in another leaves both names in place.
+When the destination target never received a swap or rename chain,
+an edit to a name that now belongs to another file stops for review.
+A move into a temporary name counts even if the file later returns
+to its original name and another file takes the temporary name in
+the same landing. When identical files change names together, a
+recorded rename identifies the pair if the landing removed the source
+and carried its contents to a changed destination. If a draft used
+an unrelated file as a temporary name, Origin also follows the exact
+rename between accepted snapshots. If the destination looks unchanged,
+its own history still counts. So does a move into another file that
+had identical contents before the landing reused its name.
+A manual rename or a rename combined with an edit can leave only
+writes in the plan. When a destination returns or replaces another
+file, Origin checks files that disappeared in that landing. A
+temporary name can also receive another file in a later landing.
+Origin still checks earlier moves into that name. If the file
+disappears and several writes match its contents, Origin follows
+each possible destination. This includes overwrites and manual renames
+saved alongside unrelated recorded operations.
+Reusing a temporary name in the same landing can leave no deletion
+in the snapshot. For example, a draft can edit a file, rename it
+and put another file at its old name. When several operations touch
+the same path, Origin follows the renames in order and records the
+original path with the write. Moving lines into a vacated name creates
+a new file. An edit to that file cannot follow the name back to its
+previous occupant on another target. Origin checks the input to the
+move even if the deletion and the move landed together. Renaming the
+new file preserves that distinction.
+A swap can leave both names occupied.
+If any part of a rename chain remains to land after a clean pull,
+Origin keeps the whole chain. Pulling an unrelated edit also keeps a
+swap of identical files while the draft still has work to land.
+If you delete a file and rename an identical file into its place,
+a clean pull preserves the replacement. A peer's edit or deletion
+of the old file stops for review.
+If you resolve a conflict in another file and then rename one of
+the swapped files again, Origin follows both moves. For example,
+rename `a` to `x` and `b` to `a`, resolve a conflict elsewhere,
+then rename `a` to `y`. An edit to the original `a` belongs at `x`,
+even if both files started with the same contents. Moving lines
+between unrelated files after the resolution preserves that history.
+If the target already recorded the same rename or swap, pulling it
+leaves only the remaining edits, even if the draft deleted and
+recreated an unrelated file. Origin compares names at the time of each
+pull. If both sides swapped `a` and `b`, then you rename `a` to `x` and
+`b` to `y`, a peer's edit to `a` based on the swap belongs at `x`.
+If the target put another file at the old name, resolving a conflict
+elsewhere cannot apply the rename twice. If a later draft uses the
+same names for different files, Origin checks what each draft pulled.
+A rename you record after a pull still counts even if the target
+deleted an earlier file at that name. If one pull removes a file and
+the next adds a new file at the same name, a rename from before the
+first pull still refers to the old file. If you rename `a` to `x` and
+the target edits `a`, a clean pull brings the edit to `x`. Adding
+a copy at `a` and renaming it to `z` keeps the original at `x`.
+If you save a copy before renaming the original, a peer's edit
+follows the recorded rename and leaves the copy alone.
+Opposite rotations of identical files still conflict because each
+file has a different origin.
+
+When a pull marks conflicts because the draft and target put different
+files at the same name, Origin follows the last version you restore
+exactly at that name until you record a move of that file. Renaming
+an unrelated file leaves your choice intact. Check
+`origin show --operations` after saving. If you see `write b from a`,
+restoring an earlier version at `b` edits the file that moved there.
+You can record a partial resolution and change
+your mind before renaming the file, even if a save in between removed
+it. Pulling unrelated changes while the conflict is open also keeps
+those choices. For example, suppose a partial save puts the target's `a` in
+`b` and its `b` in `a`. Restoring both files to their target paths
+finishes the resolution, even if a conflict from an earlier pull
+is still open in another file. If the target swaps a conflicted file
+with a second file on the next pull, restoring the target's two names
+also finishes the resolution. A later swap counts as a new move.
+If you keep the target's `a` and then rename it to `x`, a peer's
+deletion of that `a` requires a decision.
+If you keep the draft's file, Origin follows its original name
+through the target's renames. Suppose you renamed `a` to `x` while
+the target renamed it to `b`. Keeping only `x` means renaming `b`
+to `x` on the new base. A peer's edit to `b` follows it to `x`,
+and a peer's deletion of `b` conflicts with the rename. If the
+target also put another file at `a`, edits to that file stay separate.
+If you keep both `b` and `x` and then rename `b` to `y`, a peer can
+make the same rename. You keep both `x` and `y`.
+
+When a draft rotates three files and the target swaps two of them,
+the pull may mark only one file. Check the other two before resolving.
+If you restore all three target files, later renames follow the target's
+names, even when two of the files have identical contents. This includes
+the file the target left in place. If you rename that file, a peer's
+edit follows it and a peer's deletion conflicts with your rename. Restoring
+the files together does not record another swap. This applies to both
+plain and structured pulls. Origin still tracks unrelated files you
+rename in the same save. If you then copy the contents of `b` into
+`a` while keeping `b`, a peer's deletion of `a` still conflicts
+with a rename of `a`. If the duplicate is temporary while you restore
+the draft's rotation in several saves, Origin follows the draft once
+a single save contains the whole draft rotation. You can also restore
+two files from the draft and edit or delete the third. For example, if
+you first tried the target's files, edits to the two restored files
+now follow their draft names. An unrelated file that happens to match
+the hand edit has no effect on that choice. A structured pull can
+leave some of those files in place. Files that already match
+both sides count toward the two restored files. Once you restore the
+rotation, copying one file over another or deleting and recreating
+it does not undo your choice for the other files. You can pull
+unrelated changes before, during or after restoring a deleted file.
+If you try the target's files and pull an edit to one of them,
+you can still restore the draft rotation. Restoring the original
+contents of the edited file also undoes the edit you just pulled.
+Once the draft rotation is complete, a peer's edits follow the restored file.
+You can also keep two files from the target and edit or delete the third.
+If you then swap the first two, Origin tracks the swap whether you
+save with `record` or `resolve`, even if you only name the third file
+in `resolve` or recreate the third file in the same save. If you
+recreate it with a copy of one of the swapped files, record the swap
+first so the two copies cannot obscure the move. Swapping the files
+back restores the chosen names. If you move `b` over `a`,
+a peer's edit to the old `b` follows the file to `a`. This holds
+whether you move `c` to `b` or delete `c` in the same save. If you
+save `a` under a temporary name first, Origin tracks the whole chain
+when you move `b` to `a`, `c` to `b` and the temporary file to `c`. Check
+`origin show --operations` for the recorded sources. Once you save
+a move, writing different contents at its destination edits the moved
+file, even if those contents match an earlier version of another file.
+
+Origin checks the chain in either landing order. If the other side
+changed any of its paths, the draft and target must agree on every
+path in the chain. For example, if one draft swaps two files and
+another adds a license header to one of them, someone must decide
+which file gets the header. This also applies when landing one target
+on another. A swap of identical files still counts when it crosses
+targets. If both targets recorded the same swap, it counts once,
+even when one inherited it from a third target.
+An edit based on that swap can land from either target. Undoing a
+swap restores the original names for both targets if they inherited
+the swap from the same landing, even when both targets also merged
+another branch. Origin uses that shared history even when the
+two files have identical contents. Undoing a swap on one target
+leaves an independent swap on the other target in effect.
+Origin also follows a manual swap in one snapshot when each file
+matches exactly one changed file at the other end of the swap.
+Saving the swap before editing either file preserves that match,
+even if the next save changes its contents. This also works when
+you save each rename through a temporary name separately.
+The same rule applies to a chain such as moving `a` to a new name
+and moving `b` to `a` in the same snapshot. The chain still counts
+if the last step overwrites an existing file. Even a single rename
+from `b` over `a` replaces the file at `a`. An edit to the old `a`
+cannot silently change the former `b`.
+A recorded rename fixes where its source goes and what arrives at
+its destination. Other files can still move into the old source or
+out of the old destination in the same snapshot. Origin follows
+the entire chain, even through a temporary name. If a mix of recorded
+and manual swaps returns a file to its starting path, restoring the
+bytes alone cannot settle a competing edit. A clean pull, recorded
+operations on other files and later manual saves all preserve the
+manual swap. This also applies when the steps land separately or the
+file that occupied the original path was later deleted or overwritten.
+Renaming the file again in the same draft or after landing it does
+not settle the dispute. Neither does merging a target that independently
+restored the same name. When two targets make the same swap and a third
+undoes it, edits to the swapped files must still follow their original
+contents or stop for review.
+
+If a draft renames a file by hand before or after moving lines into it,
+Origin checks the move against deletions at the old name. This still
+applies when the author saves a deletion with the rename or in a
+separate revision and then fills the gap. A temporary name between
+the deletion and the move does not change which file Origin checks.
+Recording a move in another file before the rename, saving an unrelated
+edit or renaming the file again keeps that connection.
+A recorded rename refers to the file at its source when the operation
+ran. A manual rename may already have put a different file there.
+Reverting an unrelated edit does not undo the swap, even if the
+snapshot then has the same bytes as the base. Landing that target
+still records the swap. When two branches inherit the same swap
+through different targets, Origin compares the files by their names
+at the common ancestor. If a target gives a deleted file's name to
+another file, editing that replacement cannot change the original on
+another target. Origin asks for a decision if the replacement has no
+clear counterpart.
+Deleting one file afterward does not let a stale edit to that file
+change its replacement. When both sides recorded a rename to the same
+destination, Origin compares the original paths. If both renamed the same
+file and only one side edited it, the edit follows the rename. If both
+made different edits to the renamed file, the merge stops for review.
+If you rename a file and edit it in a later save while another author
+edits the original path, Origin can ask for review even when the edits
+touch different lines.
+Two files with identical contents can move together without ambiguity
+if both sides recorded the same pairs. If two targets rename the same file to
+different destinations, the merge stops for review. The same applies
+when one author renames a file and the other deletes it, in either
+landing order. This includes a rename recorded after a pull, even
+if you then edit the file at its new name. Matching edits at the
+destination do not settle that disagreement. If the first author
+also deletes the renamed file, both sides agree on the deletion,
+even if an earlier save moved lines between other files or a later
+save renamed another file.
+If another file then takes that name, its own history determines
+where edits belong.
+
+Once a file is gone, a later rename or a new file can reuse its path.
+An edit based on the previous occupant needs review even if the line
+it changes looks the same in both files. Saving a deletion before
+writing the replacement is enough, even when both changes land
+together. On the same target, you can undo a saved deletion by
+putting the original file back by hand before landing. Its name,
+contents and kind must still match when you land. Edits you receive
+from the target during a clean pull do not count as your edits.
+If the target renamed the file, this check follows it to its new
+name. Resolving a conflict in an unrelated file keeps the saved
+deletion in the history.
+If you edit the restored file, rename it or compare histories across
+targets, Origin checks the saved deletion again. A second move into
+or out of the new file does not restore the original. When you land
+an edit from another target, Origin checks the file under its name
+before any rename on that target.
+For example, rename `b` to `c`, delete `c` and create a new `c`.
+If you saved the deletion, an edit meant for `b` cannot follow the
+rename to the new `c`. This holds even if you recreate the original
+contents over several saves or move matching lines from another file.
+Renaming it back to `b` does not restore the original file.
+Likewise, if you create a new `b` before deleting `c`, the new `b`
+cannot take edits meant for the original. The order in which the
+edit and the replacement land does not change this check.
+If the entire draft tree matches its base again, there is nothing
+to land, even if the draft recorded renames. The target keeps its edits.
+
+If you copy `a` to `z` and delete `a` in one save, Origin can infer
+a rename. If you save the copy and the deletion separately, in
+either order, the copy cannot take edits meant for `a`. The same
+holds if one workspace saves the copy and another deletes the
+original before they converge. This also applies if you overwrite
+an existing `z` with the contents of `a`.
+Saving a backup of the old `z` first does not turn the separate
+steps into a chain of renames. Likewise, if you overwrite `a` with
+the contents of `z`, save, then overwrite `z` with the old contents
+of `a`, Origin treats these as two edits. An independent edit to
+`a` stays at `a` whichever change lands first. Renaming another
+file or moving lines elsewhere after the two saves does not turn
+the overwrites into a swap. This holds even if you use `origin apply`
+for one overwrite and `origin record` for the other. Pulling an
+unrelated change and saving more work before the rename also
+keeps the two edits separate.
+
+Editing `a` or its copy `z` before a pull keeps the two files
+separate, even if the target deleted `z` and you keep your copy
+when resolving the conflict. If you save a copy of a hand-edited
+resolution and then change the copy, the files stay separate too.
+If you then swap their names in one save, a peer's edit or deletion
+of the original needs review.
+If another author renames `a` to `z`, Origin asks you to resolve
+the disagreement even when both versions of `z` are identical.
+For example, after saving the copy at `z`, you might rename `a` to
+`tmp`, move another file into `a` and delete `tmp`. An edit to the
+original `a` still needs review. Neither the copy nor the file now
+at `a` can take that edit.
+Two authors can still add the same file at a new
+path, even if one copied the contents of a file they deleted in an
+earlier save.
+If the file survives, renaming it back by hand with identical contents
+can restore its identity. Each step must pair one removal with one addition.
+A recorded rename takes precedence over an identical copy created
+in the same step. If you rename `a` to `t` and save an identical copy
+at `a`, moving the copy later cannot undo the original rename.
+Even if you also delete an identical file, a peer's deletion of the
+original `a` still conflicts with the rename to `t`.
+
+When a revision lands, the authority checks the names and entry kinds
+in changed directories. It sets `path_changes` to unknown for a change
+of kind, a mix of additions and removals, or a possible exchange of file
+contents between changed paths. Target merges also use unknown.
+Otherwise a lazy clone can rule out manual swaps and renames without
+fetching those directories. Replay still checks additions and removals
+that could affect a tracked name. For consecutive landings that only
+add paths or only remove paths, Origin compares the names at the two
+ends of the run. Edits that leave names unchanged can occur anywhere
+in that run. A fork, merge, recorded transfer or switch between adding
+and removing names ends it.
+When a plan only renames files and its input exactly matches the
+previous landing, Origin can follow the recorded names directly.
+Recorded transfers still count, including swaps that keep every name.
+
+The same checks apply when one draft renames a file and fills its old
+path with lines from another file. An edit to the original file must
+not end up on the replacement.
+
+If another file takes the earlier move's name and the destination
+changes in the same snapshot, Origin checks whether the move ended
+up there. This can require review even after a manual rename.
+An exact rename still counts if someone restores a backup at the
+old name or edits the renamed file. Restoring `b` after saving a move
+from `b` over `a` leaves the overwrite in effect. An edit to the
+original `a` still needs review. When the only
+link is a possible overwrite, a shared import alone need not block
+two independent moves, even if one file gained the import later.
+Origin checks the versions of the destination under its own name
+and across renames. A moved call that appeared there in an earlier
+version still counts after edits to the call and its helper. A copy
+elsewhere in the file cannot account for another occurrence. If the
+line about to be replaced disappeared and came back, replay can
+require a decision even if the earlier call changed names before
+it reached this file. Origin also checks for the edited call when
+someone extracted the original body into another helper. Replay checks
+each line the draft replaces, its neighbors and the blocks around it.
+Moving the line into a nested block or replacing an adjacent call can
+require review even if someone later undoes that edit. Changing a
+helper's signature in place can leave the call unambiguous. Changing
+its visibility when restoring an extracted body can still require
+review. An unrelated edit farther up the block need not interfere.
+
+If the earlier move remains intact in a separate file, even a new one, a
+shared function name or a single shared line of a longer block need
+not block replay. The same applies if someone edits the pending site
+and reverts the edit without moving a call there. Adding a comment
+above the earlier move, renaming its file or keeping a call that was
+already present elsewhere need not block an unrelated move.
+If a manual copy leaves the destination byte for byte
+unchanged and records no rename, the snapshots show only the edits
+to the other files. Origin cannot infer that copy from those edits.
+
+For an inferred rename, Origin checks other files with the same
+contents. Either end can look unchanged when a replacement has
+identical contents. When a destination changes, Origin looks for
+its new contents even among files that stayed the same. If no
+tracked destination matches an older changed file, Origin skips
+the index. An ordinary edit can skip it even when the same landing
+deletes another file.
+Otherwise it indexes the names by content once and updates the
+index from snapshot differences. An unrelated file can have the same
+contents as the edited file, so Origin also considers an edit in
+place if the old name survives.
+
+An unrelated landing before or after a move does not hide it. During
+pull, a lazy clone fetches missing acceptances and revisions along these
+paths. A previous landing of another target includes every move through
+that target's sequence number at the time. Origin can stop there.
+When Origin finds where the incoming target forked, it can skip
+earlier history on the target it forked from. Indirect landings can
+require more history. To trace renames, a lazy clone requests just
+the directory trees between a move and the tip. For edited
+destinations it also requests the missing versions of those files.
+For earlier moves it fetches the source and destination files from
+the base, draft and accepted snapshots. If the differences do not
+identify every path, it fetches those snapshots in full. If a required
+record is unavailable, replay stops.
+
+A child already includes its parent's move.
+Landing that parent, even after a rebase, does not create a competing move.
+The same holds when a peer records the same transfer and the source
+and destination match in both bases and both drafts. The peer may
+have rebased over unrelated edits or worked on another target. If a
+peer recorded several moves together, Origin checks each one against
+the parents that made it.
+
+When one target lands on another, Origin checks recorded moves on
+both sides since their common base. If the targets moved identical
+lines from different files into the same gap, the merge must keep
+both copies or stop for review, even if the targets later renamed
+or deleted the source files. If both targets made the same edit to
+the destination before moving the same lines from the same source,
+the move counts once. A move that would restore lines the other
+target deleted also needs review, even if a later operation renamed
+the destination or moved the lines into another file.
+This includes an exact rename by hand. A moved block can both
+restore a deleted line and replace an adjacent line. Keeping the
+adjacent line alone does not settle the deletion. Origin checks the
+text inserted at the gap even if the same batch edited the lines
+just before or after moving them. If the batch moves
+the surrounding lines, Origin checks for moved text outside the
+original gap even when other text now fills it.
+If both sides removed the
+lines and the renamed destination has its original contents again,
+there is no insertion to dispute. Moving a call onward to a different
+file still counts as an insertion, even when that file happens to match
+the earlier contents of the staging file. When another edit shifts
+the lines before the next move, Origin checks the range against each
+parent of the landing, even if the same edit renames the staging file.
+If two identical lines move on to different files and either line
+could be the original, Origin checks both destinations. Editing or
+reordering a staged block can also leave more than one possible
+source for a later move. If a later landing moves only part of a block,
+Origin checks the new destination and the lines that stayed behind.
+When an edit makes it unclear which lines moved on, both files can
+require review. Origin follows the lines if you add a header or
+rename the staging file before the next move, even if the same
+batch moves the lines and renames the file again. If you edit a
+function in the staging file and move it again, an edit to another
+function can still land.
+
+Origin locates each insertion in the snapshot that recorded it, then
+tracks it into the merged file. If the target changed after a move,
+Origin also tracks the insertion through the current target. Copying
+the old spelling of an edited call into a new helper cannot account
+for the original move. A match across new text can put that move in
+the wrong helper, even if another edit made the file shorter. Origin
+checks whether a shortest diff could have added the pending call at
+that position. If the earlier move now appears beside a new block,
+a call at the edge of that block can be the edited move, even if the
+block contains its old spelling. Origin asks for a decision in that
+case. New lines on both sides of the old spelling can put it inside
+a new block. Even a unique setup call can be part of the copy or
+have disappeared and come back between the two calls. When unique
+lines still surround the earlier move and no new lines appear between them,
+removing a temporary comment in another helper can leave both calls
+intact. At the start or end of a file, distinct unique lines between
+the calls can separate the two helpers. A draft can also copy the
+lines around a call into a different helper. If both comparisons
+allow the pending call to be new, those copied lines do not prove
+that the earlier move survived.
+
+A move can replace a call even if the two have different spellings.
+For example, the draft may put the old call inside a new helper and
+move a different call into its place. Origin checks whether the new
+text could hide that replacement. A change to a separate helper can
+still land if the merge leaves the earlier move's section intact,
+even if the target has since deleted that move. If one later edit
+wraps the earlier call in a condition, distinct unchanged lines can
+still bound each helper. After several edits to the tracked files,
+even a whole conditional can disappear and return around a copy.
+Matching the original prefix or suffix then cannot show that the
+earlier call survived a replacement. For a replacement in another
+helper, Origin checks that the section the pending move would
+replace stayed beside its surviving neighbors through the intervening
+versions. For an insertion it tracks the gap between the two adjacent
+lines. At the start or end of the file, the one adjacent line must
+stay at that boundary. If the earlier move stayed intact at a distinct
+location, the lines between the moves can change. If the earlier call
+changed or disappeared, two distinct unchanged lines must separate
+the sites. Origin checks whether the earlier call, an edited version
+of it or a copy of the pending section appeared across those lines.
+Extracting a call together with its neighbors into another helper
+can leave a copy that looks intact while the original site has changed.
+When the earlier call no longer survives, Origin checks the run of
+surviving lines around the pending site for insertions that could
+have split it. In nested code Origin checks back to the outermost
+header. If that header disappeared, the next block can contain the
+replacement. Origin checks the changed header against its own
+replacement, so compacting a different helper cannot hide an
+extraction. An unrelated import above the block can still merge.
+
+A unique line next to a call can still identify its position after
+edits to the helper's signature and an unrelated file header.
+For example, adding a parameter and using it after the call can
+leave the call in the same place in the same helper.
+Changing a function signature while reordering identical bodies can
+make the surviving copy ambiguous. Origin asks for a decision if it
+cannot tell which copy survived. The same applies if someone edited
+the moved call and moved it again, even if a different line now
+occupies its previous position. For example, an author can restore a
+deleted call by editing a moved block and then splitting it around
+another line. Origin checks each block at the position saved with
+its move, using the file as it was immediately before that move.
+An earlier insertion can shift that position. The check still applies
+if the block replaced identical text and the author then rewrote it.
+For example, inserting a line between that identical text and the
+rest of the block splits the block, even if the insertion lands
+separately. Origin follows the destination through temporary names
+and checks intermediate saves in later landings, including manual
+edits made before a rebase that renamed the file. Resolving a conflict
+elsewhere in the same file or in another file does not reset this check.
+Adding a copy of the old text later cannot establish that the call survived.
+A pending deletion of the original call must stop for
+review before CI runs on a candidate that drops the restored call.
+
+Two helpers can still receive blocks that both end in `Ok(())` if
+the pending block adds its own copy. Origin sets that block aside
+and checks that every shortest diff from the target to the remaining
+lines preserves the earlier copies. Adjacent identical calls can
+exchange places only if the original run still fits beside the
+insertion. To check a new block that repeats an existing call,
+Origin compares the surrounding lines between the nearest unique
+lines that stayed in place. A copy in the draft can hide a lost
+call if the lines between them changed. Even a line that appears
+only once, such as a setup call, can end up in the copy. If the
+surrounding block grew or the lines leading to the copy changed,
+Origin checks whether the draft copy could match the earlier move.
+If so, it asks for a decision. Removing unrelated lines beside a run
+of identical calls can still merge if the remaining lines stay in
+order and the run keeps all copies of the moved lines. A new comment
+beside the pending block can still merge if the lines between the
+unique anchors stay intact and the comment is new to the target.
+A closing brace or blank line between those anchors can stay in place.
+A call that appeared only on the target in a separate helper does
+not prevent an edit beside the pending insertion. If the earlier move
+has stayed in place and the two moves share no lines, a comment
+beside an identical call need not cause a conflict.
+When checking whether an earlier move now occupies the pending
+position, Origin excludes lines that only the pending change added.
+
+When both agents move the same call, unrelated edits to the source
+or destination can still merge. For example, one agent can insert a
+header above the call while the other edits the end of the file.
+Matching line numbers alone do not identify the call.
+Deleting a function can shift the next function's call
+onto the same line in the other agent's draft. If the move puts
+back a deleted line, Origin checks whether the two moves started with
+the same source and destination files and selected the same call.
+A manual deletion can produce the same files and still require a
+decision. Missing records can also require review.
+
+A move can put back a line the draft deleted, leaving the destination
+unchanged. Even when the destination looks unchanged, Origin checks
+for a competing deletion at the source or a second move into the same
+spot. Even calls with different names compete if one replaces the
+other at that spot. Removing a file and adding it back unchanged in
+the same directory counts as keeping it, even if a copy stays behind.
+When the draft puts lines back, the merge must keep them at the
+recorded location. A moved block can both replace a line and
+restore a deleted neighbor, even if the draft rewrote both lines
+before moving them. Origin checks the gaps on both sides of the
+replacement for competing deletions.
+Deleting a call from a helper and adding two identical calls to
+other functions still puts the move in dispute.
+
+Another agent may have moved just one line of a block. For example,
+moving a call together with a second line still competes with moving
+the call alone. Origin ignores leading whitespace. It checks lines
+with more than punctuation when there are any, so a closing brace
+shared with an unrelated function does not by itself put the move
+in dispute. Otherwise it checks the nonblank lines, or a blank line
+if the entire move is blank.
+
+A competing revision can remove a call and add a separate copy at
+the destination. That copy accounts for the removal only when the
+merged destination also has an extra copy compared with the pending
+revision. Each revision contributes its own additions, even when
+another revision also changes the file.
+Repeated lines or missing file contents can still require a decision.
+
+You can remove an older version of a function from the destination
+before moving its replacement there. If the target left the destination
+alone, an edit inside the moved function can still follow it. If the
+target also changed the destination, Origin uses the snapshot merger
+instead of inserting at the original line number. If an earlier pull
+carried an edit with the move, Origin can verify the edited block
+against the removal at the source and the insertion at the destination.
+Repeated lines around a shifted insertion can still require a decision
+when the same result could come from inserting different blocks.
+
+After `origin apply`, editing the lines left in the source or a footer
+in the destination by hand keeps the recorded move. Restoring the
+entire source can turn the move into ordinary edits. Copying the
+moved lines back while editing other source lines can still require
+a decision. If a later edit shifts the moved lines to a different
+gap, Origin checks that location for a competing deletion. This
+includes insertions at either end of a file and moves that landed
+before the edit. If a later edit splits the block, Origin checks
+the surviving lines against the text saved with the move.
+Removing the inserted lines by hand in one cut leaves a deletion
+on a neighboring line free to land.
+A later plan can edit another file, rename it or move lines in it without
+hiding the earlier move. A clean pull or queue rebase keeps outstanding
+moves from those earlier plans. If a pull carries an edit into a
+moved block, a later change to the footer leaves that edit in place,
+even if a second pull shifted the block by adding a header.
+Origin follows both files through subsequent renames, including
+an exact rename by hand. If two files trade names across several
+landings, an edit based on the old names can require a decision.
+Renaming files in a separate plan before a move keeps the original
+names for checking competing edits, even when the file later returns
+to its old name. Two targets can agree on a move even if one renamed
+the destination before the move and the other renamed it afterward.
+The original lines, positions and resulting files must agree.
+Combining a move with another
+change also keeps the name of the file whose lines
+the move replaced, even if the author renamed it afterward.
+If a competing edit started between two renames, Origin checks the
+move against the name the editor saw. This also applies when another
+target supplied the rename before the edit began. If one author added
+a header first, Origin can still match the same move at the shifted
+gap. If the second author deletes those lines and
+moves an identical block from a different file into that gap,
+Origin asks which copy to keep. A shared footer edit alone
+doesn't show that both authors moved the lines. This matters when
+one author moved the block onward to a third file. Reordering an
+existing copy in the destination can also look like the same move.
+If one copy would disappear, Origin asks for a decision, even when
+another move added unrelated lines to the same file. When both plans
+record the same moves from the same input and produce identical source
+and destination files, the moves count once. This includes moves that
+both authors reindented or split in the same way.
+
+If a later move uses a line or gap that didn't exist in the earlier
+input, Origin can ask for a decision when the other revision
+touches the earlier source or destination, including an earlier
+name for either file. Landing an unrelated change on the same target
+doesn't clear that dispute.
+In that case, saving unrelated manual edits records the writes
+against the previous snapshot so replay can still check each move
+against its own input.
+
+If two plans move functions next to each other in the same file,
+a clean pull keeps both moves, even when a plan edits another file
+and someone else edits the footer. Deleting one insertion leaves
+the other move in effect. If a later edit splits or shortens a moved
+block, Origin still checks the surviving lines. A competing deletion
+at either source needs a decision, even if the move has already landed
+or the deletion comes with an edit elsewhere in either file.
+If a move replaces several lines and a later plan deletes just one,
+the remaining lines still need protection against a competing deletion.
+Identical replacements from the same source count once while the
+replacement survives. Two moves that replace the same lines with
+copies from different sources require a decision, even when the
+destination file stays identical to the base or takes a new name.
+Origin checks each disputed destination against every other revision
+in a combination. A shared move appears once even when the file
+has a conflict elsewhere. Resolving one path leaves the others
+unresolved.
+
+When a plan only deletes lines in a file with a single operation, the
+revision records that distinction even if the plan edits other files
+several times. If a later edit could instead have replaced a line on
+either side of the insertion, a competing edit to that line can require
+a decision. This can happen even if new text fills the same gap.
+Deleting a line after a moved call keeps one copy of the call, even
+if either side edits an unrelated file before or after the move.
+If the plans delete the call itself, the two versions need a decision.
+If you delete a call in one plan and move an identical
+call into the gap in the next, a competing deletion of the original
+call needs a decision. Otherwise both copies could disappear.
+With full read access, a recorded rename can still
+identify the source of a write. A pull that reports a conflict drops
+the plan, even if the conflict is in another file. Subsequent merges
+do not replay that move. They still check the saved snapshots for
+replaced files and restored lines.
+
+Pulling a child after its parent lands still checks recorded transfers
+when the child has resolved the conflicts it inherited.
+A transfer that only fits an earlier draft falls back to the snapshot
+merger. Automatic replay only carries
+edits that preserve the line count. A changed multiline block must
+keep the indentation of each interior line. Its first and last lines
+must still bound the edit and cannot recur inside it, even with
+different whitespace at the edges. These checks compare lines. They
+cannot distinguish a replacement with the same layout from an edit
+to the original code. Other changes go through the snapshot merger.
+Use an explicit plan to move more text after inspecting the result.
+
 Origin validates the batch before checkout and records one revision for
 the edits. Both kinds of plans produce an `origin.plan` statement whose
 attachment contains the printed digest. Push leaves this statement local
 if the user cannot annotate that kind on the remote. It describes
 provenance and grants no authority to run the plan. The revision records
 the input tree and normalized operations. Ordered edits that touch a
-path repeatedly become writes of the resulting files. Moves and renames
-on other paths retain their line positions or paths.
+path repeatedly become writes of the resulting files. If a move
+has a single edit to its source and a rename takes its destination
+elsewhere, Origin keeps the original move to check for deletions.
+If a sequence
+of renames took a file to another path, its write records both the
+initial and final path keys, even when the new contents match the
+previous file at the destination. Moves and renames on other paths
+retain their line positions or paths.
+When the source disappears, replay checks for a competing rename
+or deletion even if the file passed through a temporary name.
+With full read access, saving manual edits after a recorded rename
+keeps the original path with the write unless the destination was
+removed or the original contents were restored at the source.
 The submitted JSON stays local in
 `.origin/operations`. Pass the digest to `origin apply` to replay the
 plan on a matching input, or share the JSON directly.
@@ -861,12 +1818,36 @@ reads independent differences in parallel for large batches, groups
 them by path and builds the output directories once. Input order and
 repeated ids do not affect the result. The printed digest identifies
 the sorted set of revisions. The result records each changed file as a
-write. It also retains transfers with their original positions so later
-batches can detect competing destinations. Origin checks transfers
+write. A rename through a temporary path and a direct rename must
+agree on both endpoints. If two revisions share a rename in a chain
+or swap, they must agree on every connected rename. A rename also
+conflicts with a separate edit or deletion of its source or a separate
+write to its destination, even when both writes produce the same contents.
+The result also retains transfers with their original positions so
+later batches can detect competing destinations. Origin checks transfers
 against other changes in the batch even if a draft edited either path.
-The result retains a transfer only if both input paths match the common
-base. Otherwise only the writes remain.
+A single revision can move separate ranges out of the same file.
+Revisions that share a source must agree on all its transfers.
+Origin records each move against the common base. It can follow a
+source renamed in the preceding plan and map the moved lines, the
+destination gap or the replaced lines back to a unique position.
+For example, adding a header above a function before moving it
+doesn't prevent another revision from joining the batch.
+If the move depends on a new gap or otherwise needs a different
+input, `combine` stops before checkout. Land that revision separately
+so replay can check each move against its own input. The same applies
+if you saved a deletion and then created a file at that name. Replay
+needs the snapshot in which the name was vacant.
+If one revision copies a file to a new or existing path and another
+deletes the matching original, land them separately. Combining them
+could make the copy look like a rename of the original, even if the
+copy changed names before landing.
+Renaming or deleting other files with identical contents does not
+change this. You can combine a rename with a separate copy of the
+same file. Edits follow the rename and leave the copy intact.
 Replay verifies transfers first and uses writes for the remaining paths.
+When you record or combine a fetched change, a lazy clone requests
+the intermediate trees and file contents it needs for replay.
 
 This command requires full read access. Identical edits coalesce.
 Two moves with the same original positions must still agree on
@@ -878,8 +1859,9 @@ If a manual edit and a recorded move add the same line at the same
 spot, the batch stops before removing a second copy from the source.
 An identical line elsewhere in the destination does not replace it.
 If another revision removes the same text without the transfer, the
-batch stops for review, even if that revision also edits other lines
-in the source file. A move can also conflict if its author edited
+batch stops for review. This holds even when the two revisions have
+identical snapshots or the other revision also edits other lines in
+the source file. A move can also conflict if its author edited
 the deleted lines before moving them. If a draft both rewrites and
 relocates a block within its file before the recorded move, Origin can
 mistake the block for new text and miss a competing deletion.
@@ -995,7 +1977,10 @@ order: records written, landings left waiting, working-copy moves, target
 advances. It is never synced, and it serves three purposes:
 
 - `origin undo` and `origin op log`. Undo only moves this workspace's working
-  copy back; records and landings stay.
+  copy back. Records and landings stay. When undo writes a new
+  revision, its predecessors include the current heads followed by
+  the revision it restores. Replay follows that last predecessor
+  and skips the operations that were undone.
 - Crash recovery, together with the `moving` marker (see
   [On disk](#on-disk)).
 - The event stream.

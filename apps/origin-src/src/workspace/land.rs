@@ -14,10 +14,10 @@ use std::{mem, slice};
 
 use origin_shared::api::{LandRequest, Landings, NewTarget};
 use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
-use origin_shared::object::work::{Step, Work};
+use origin_shared::object::work::{Recipe, Step, Work};
 use origin_shared::{
-    Base, ChangeId, EncodedObject, Record, RecordId, Revision, RevisionId, Source, TargetName,
-    TreeId,
+    AcceptanceId, Base, ChangeId, EncodedObject, Record, RecordId, Revision, RevisionId, Source,
+    TargetName, TreeId,
 };
 
 use super::{Behind, WorkingCopy, Workspace, WorkspaceError};
@@ -26,6 +26,7 @@ use crate::index::Index;
 use crate::oplog::Why;
 use crate::remote::Remote;
 use crate::service::Caller;
+use crate::tree::{Merge, Snapshots};
 
 impl Workspace {
     /// `origin land [<change>] [--onto <target>]`: lands a change, by default the
@@ -118,12 +119,171 @@ impl Workspace {
         Ok(())
     }
 
-    fn need_move_input(&self, current: &Revision) -> Result<(), WorkspaceError> {
+    pub(super) fn need_move_input(&self, current: &Revision) -> Result<(), WorkspaceError> {
         if let Work::Plan(recipe) = &current.work
             && recipe.steps.iter().any(|s| matches!(s, Step::Move(_)))
             && let Some((parent, prior)) = self.store.plan_input(current, recipe)?
         {
             self.need(&[RecordId::Revision(parent), prior.base.into()])?;
+        }
+        Ok(())
+    }
+
+    /// Fetch the recorded moves on both sides of a pull or convergence.
+    pub(super) fn need_replay(
+        &self,
+        id: RevisionId,
+        current: &Revision,
+        tip: AcceptanceId,
+        [base, state]: [TreeId; 2],
+    ) -> Result<(), WorkspaceError> {
+        self.need_move_input(current)?;
+        if let Some(remote) = self.remote()? {
+            self.replay_replacements(id, current, None)?;
+            let sync = self.sync(remote);
+            self.store.competing_moves(
+                current,
+                tip,
+                [base, state],
+                |id| sync.need_record(id).map_err(WorkspaceError::from),
+                self.replay_files([state, base]),
+                |id, other, parents, _, _| {
+                    self.need_accepted_move(&sync, id, &other, [state, base])?;
+                    for parent in parents {
+                        self.need(&[parent.base.into()])?;
+                        self.need_move_input(parent)?;
+                    }
+                    Ok(None)
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Fetch each historical tree once and read blobs only at requested paths.
+    pub(super) fn replay_files(
+        &self,
+        have: [TreeId; 2],
+    ) -> impl FnMut(RecordId, Vec<origin_shared::RepoPath>) -> Result<(), WorkspaceError> {
+        let mut fetched = HashSet::new();
+        move |id, paths| {
+            if paths.is_empty() {
+                if !fetched.insert(id) {
+                    return Ok(());
+                }
+                if let Some(tree) = self.store.snapshot_of(id)?
+                    && self.store.holds(tree)?
+                {
+                    return Ok(());
+                }
+            }
+            let Some(remote) = self.remote()? else {
+                return Ok(());
+            };
+            let sync = self.sync(remote);
+            if paths.is_empty() {
+                sync.need_trees(id, &have)
+            } else {
+                sync.fetch_paths(id, paths)
+            }
+            .map_err(WorkspaceError::from)
+        }
+    }
+
+    /// Find an additional revision or pre-pull base to fetch for the recorded lines.
+    fn move_input(
+        &self,
+        revision: &Revision,
+        input: TreeId,
+    ) -> Result<Option<RecordId>, WorkspaceError> {
+        if self.store.holds(input)?
+            || input == revision.snapshot
+            || self.store.base_snapshot(revision.base)? == input
+        {
+            return Ok(None);
+        }
+        let mut next = revision.predecessors.clone();
+        let mut seen = HashSet::new();
+        while let Some(id) = next.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let prior = self.store.get(id)?;
+            if prior.snapshot == input {
+                return Ok(Some(RecordId::Revision(id)));
+            }
+            if prior.change == revision.change {
+                if self.store.base_snapshot(prior.base)? == input {
+                    return Ok(Some(prior.base.into()));
+                }
+                next.extend(prior.predecessors);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Reads only the source and destination files of a historical move.
+    fn need_accepted_move(
+        &self,
+        sync: &crate::sync::Sync<'_>,
+        id: RevisionId,
+        revision: &Revision,
+        have: [TreeId; 2],
+    ) -> Result<(), WorkspaceError> {
+        let Work::Plan(plan) = &revision.work else {
+            return Ok(());
+        };
+        let base = revision.base.into();
+        let input = self.move_input(revision, plan.input)?;
+        let records = [RecordId::Revision(id), base].into_iter().chain(input);
+        let mut trees = Vec::new();
+        for record in records {
+            let Some(tree) = self.store.snapshot_of(record)? else {
+                continue;
+            };
+            if !self.store.holds(tree)? && !trees.iter().any(|&(_, t)| t == tree) {
+                sync.need_trees(record, &have)?;
+                trees.push((record, tree));
+            }
+        }
+        if trees.is_empty() {
+            return Ok(());
+        }
+        let mut keys = HashSet::new();
+        for step in &plan.steps {
+            if let Step::Move(t) = step {
+                keys.extend([t.paths.from, t.paths.to]);
+                if let Some(old) = &t.original {
+                    keys.extend([old.from, old.to]);
+                }
+            }
+        }
+        let mut paths = Vec::new();
+        for file in self.store.diff(revision.snapshot, plan.input)? {
+            if keys.remove(&Recipe::key(&file.path)) {
+                paths.push(file.path);
+            }
+        }
+        if !keys.is_empty() {
+            for (record, _) in trees {
+                sync.need(record, &have)?;
+            }
+            return Ok(());
+        }
+        let mut snapshots = Snapshots::new(&self.store);
+        for (record, tree) in trees {
+            let mut missing = Vec::new();
+            for path in &paths {
+                if let Some(entry) = snapshots.entry_at(tree, path)?
+                    && !entry.kind.is_tree()
+                    && !self.store.contains(entry.id)?
+                {
+                    missing.push(path.clone());
+                }
+            }
+            if !missing.is_empty() {
+                sync.fetch_paths(record, missing)?;
+            }
         }
         Ok(())
     }
@@ -315,17 +475,21 @@ impl Workspace {
         self.need(&[RecordId::Acceptance(tip.acceptance)])?;
         let state = self.store.get(tip.acceptance)?.body().state;
         let tip_label = format!("{target} #{}", tip.seq);
-        let (snapshot, conflicts) = self.merge_edits(
+        let Merge {
+            tree: snapshot,
+            conflicts,
+            ..
+        } = self.merge_edits(
             working_copy,
             base,
             &working_copy.conflicts,
-            state,
+            (state, Some(tip.acceptance)),
             &tip_label,
         )?;
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
             timestamp: self.store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Acceptance(tip.acceptance),
@@ -349,27 +513,31 @@ impl Workspace {
     const OURS: &str = "working copy";
 
     /// Merges working copy edits since `base` onto `state`, labeling the
-    /// target side with `label`. Writes the merged tree and returns its id
-    /// and unresolved conflicts. A block from `inherited` accepted on the
-    /// target stays resolved if it survives the merge byte for byte.
+    /// target side with `label`. Writes the merged tree and returns the
+    /// merge. A block from `inherited` that the target accepted stays
+    /// resolved if it survives the merge byte for byte.
     /// Fails if a required object cannot be read, decoded or written.
     fn merge_edits(
         &self,
         working_copy: &WorkingCopy,
         base: TreeId,
         inherited: &Conflicts,
-        state: TreeId,
+        (state, tip): (TreeId, Option<AcceptanceId>),
         label: &str,
-    ) -> Result<(TreeId, Conflicts), WorkspaceError> {
+    ) -> Result<Merge, WorkspaceError> {
         let files = working_copy.files;
         let mut local = working_copy.conflicts.clone();
         if working_copy.revision.snapshot != files {
             local = local.after_edit(&self.store, files)?;
         }
+        let replay = (local.is_empty() && working_copy.revision.snapshot == files)
+            .then_some(&working_copy.revision)
+            .zip(tip);
         self.merge_work(
             Some(base),
             inherited,
             true,
+            replay,
             [(files, local), (state, Conflicts::default())],
             [Self::OURS, label],
         )
@@ -418,16 +586,20 @@ impl Workspace {
         if working_copy.files == working_copy.revision.snapshot {
             return self.move_to(working_copy, rebased, &theirs, &[], &Conflicts::default());
         }
-        let (snapshot, conflicts) = self.merge_edits(
+        let Merge {
+            tree: snapshot,
+            conflicts,
+            ..
+        } = self.merge_edits(
             working_copy,
             working_copy.revision.snapshot,
             &working_copy.conflicts,
-            theirs.snapshot,
+            (theirs.snapshot, None),
             &rebased.short(),
         )?;
         let revision = Revision {
             timestamp: self.store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Snapshot,
             predecessors: vec![rebased],
             snapshot,
             author: self.config.user(),
@@ -458,27 +630,40 @@ impl Workspace {
         self.need(&[RecordId::Acceptance(tip.acceptance)])?;
         let state = self.store.get(tip.acceptance)?.body().state;
         let current = &working_copy.revision;
+        self.need_replay(working_copy.id, current, tip.acceptance, [base, state])?;
         let inherited = self.base_conflicts(&mut working_copy.index, current.base)?;
         let tip_label = format!("{onto} #{}", tip.seq);
-        let (snapshot, conflicts) =
-            self.merge_edits(working_copy, base, &inherited, state, &tip_label)?;
+        let merge = self.merge_edits(
+            working_copy,
+            base,
+            &inherited,
+            (state, Some(tip.acceptance)),
+            &tip_label,
+        )?;
         let revision = Revision {
             timestamp: self.store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: if merge.conflicts.is_empty()
+                && working_copy.conflicts.is_empty()
+                && working_copy.files == current.snapshot
+            {
+                self.store.rebased_work(current, [base, state], &merge)?
+            } else {
+                Work::Snapshot
+            },
             predecessors: vec![working_copy.id],
             base: Base::Acceptance(tip.acceptance),
-            snapshot,
+            snapshot: merge.tree,
             author: self.config.user(),
             ..current.clone()
         };
         let encoded = revision.encode();
-        let layers = self.revision_layers(Vec::new(), &encoded, &conflicts);
+        let layers = self.revision_layers(Vec::new(), &encoded, &merge.conflicts);
         self.move_to(
             working_copy,
             encoded.id().into(),
             &revision,
             &layers,
-            &conflicts,
+            &merge.conflicts,
         )
     }
 

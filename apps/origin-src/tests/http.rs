@@ -766,19 +766,26 @@ async fn fetches_snapshots_by_walking_them() {
     };
 
     let snapshot = |have: Vec<TreeId>, paths: &[&str]| FetchSnapshot {
-        of: RecordId::Revision(made.id),
         have,
         paths: paths
             .iter()
             .map(|path| RepoPath::new(path).expect("`RepoPath::new(path)` succeeds"))
             .collect(),
-        skip: 0,
+        ..FetchSnapshot::whole(RecordId::Revision(made.id))
     };
     let whole = repo
         .fetch_snapshot(&snapshot(vec![], &[]))
         .await
         .expect("`fetch_snapshot(&snapshot(vec![], &[]))` succeeds");
     assert_eq!(whole.pack.objects, [tree.clone(), a.clone(), b.clone()]);
+    let directories = repo
+        .fetch_snapshot(&FetchSnapshot {
+            trees_only: true,
+            ..snapshot(vec![], &[])
+        })
+        .await
+        .expect("the server can omit blobs");
+    assert_eq!(directories.pack.objects, std::slice::from_ref(tree));
     let only_b = repo
         .fetch_snapshot(&snapshot(vec![], &["b.txt"]))
         .await
@@ -795,10 +802,8 @@ async fn fetches_snapshots_by_walking_them() {
         .expect("`put_records(&edited.pack())` succeeds");
     let changed = repo
         .fetch_snapshot(&FetchSnapshot {
-            of: RecordId::Revision(edited.id),
             have: vec![tree.id().into()],
-            paths: Vec::new(),
-            skip: 0,
+            ..FetchSnapshot::whole(RecordId::Revision(edited.id))
         })
         .await
         .expect("`fetch_snapshot` succeeds");
@@ -807,12 +812,7 @@ async fn fetches_snapshots_by_walking_them() {
         [edited.objects[2].clone(), edited.objects[1].clone()],
         "the new tree and the edited file"
     );
-    let subtree = FetchSnapshot {
-        of: RecordId::Snapshot(tree.id().into()),
-        have: Vec::new(),
-        paths: Vec::new(),
-        skip: 0,
-    };
+    let subtree = FetchSnapshot::whole(RecordId::Snapshot(tree.id().into()));
     let error = repo
         .fetch_snapshot(&subtree)
         .await
@@ -1531,12 +1531,7 @@ async fn reads_only_what_the_caller_may() {
     let anonymous = &server.anonymous;
 
     let walked = anonymous
-        .fetch_snapshot(&FetchSnapshot {
-            of: RecordId::Revision(public.id),
-            have: Vec::new(),
-            paths: Vec::new(),
-            skip: 0,
-        })
+        .fetch_snapshot(&FetchSnapshot::whole(RecordId::Revision(public.id)))
         .await
         .expect("the server answers");
     let ids: Vec<_> = walked.pack.objects.iter().map(EncodedObject::id).collect();
@@ -1594,12 +1589,7 @@ async fn reads_only_what_the_caller_may() {
         []
     );
     let error = anonymous
-        .fetch_snapshot(&FetchSnapshot {
-            of: RecordId::Revision(secret.id),
-            have: Vec::new(),
-            paths: Vec::new(),
-            skip: 0,
-        })
+        .fetch_snapshot(&FetchSnapshot::whole(RecordId::Revision(secret.id)))
         .await
         .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::NotFound);
