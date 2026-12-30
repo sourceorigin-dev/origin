@@ -4,7 +4,7 @@
 
 use divan::counter::BytesCount;
 use divan::{Bencher, black_box};
-use origin_shared::object::work::{Recipe, Step, Work};
+use origin_shared::object::work::{Recipe, Step, Work, Write};
 use origin_shared::{
     AcceptanceBody, Base, ChangeId, Digest, EncodedObject, EntryKind, EntryName, Inputs, Kind,
     NodeKey, Object, ObjectId, Record, RecordId, RepoPath, Revision, Source, Statement, TargetName,
@@ -168,10 +168,14 @@ fn verify_acceptance(bencher: Bencher<'_, '_>) {
 }
 
 fn written_revision(count: usize) -> Revision {
+    let entry = TreeEntry {
+        kind: EntryKind::File,
+        id: id("result"),
+    };
     let steps = (0..count)
         .map(|i| {
             let path = RepoPath::new(&format!("src/module-{i:06}/config.toml")).expect("path");
-            Step::Write(Recipe::key(&path))
+            Step::Write(Write { path, entry })
         })
         .collect();
     revision(Work::Plan(Box::new(Recipe {

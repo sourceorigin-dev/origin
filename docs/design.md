@@ -91,20 +91,27 @@ the format unchanged. Storage migrations must preserve the original
 record bytes, IDs and signed history.
 
 Every revision carries a work tag after the author's timestamp.
-Tag `0` records a snapshot alone. Tag `1` introduces a version 1 recipe
+Tag `0` records a snapshot alone. Tag `2` introduces a version 2 recipe
 with the input tree ID, the plan digest and a list of steps. Positions
-and lengths are little-endian u64 values. Path keys are BLAKE3 digests
-of the repository paths. A write references the result entry and can
-include the original path key when the file changed names. A move
-or rename names both paths. A move records the number of source lines
-and the number of destination lines it replaced just before the gap.
-The latter is zero for an insertion. A resolution references a byte range
-in the result. When a rebase follows a rename, the move also keeps
-the original pair of path keys. File contents stay in the snapshot.
+and lengths are little-endian u64 values. Each path is a repository-relative
+UTF-8 string prefixed by its byte length as a little-endian u32.
 
-The pre-0.1.0 move format changed when the replacement count was added.
-Upgrade the CLI, SDK, server and CI plugin together. Earlier draft
-move records have no migration.
+A write records the path, file kind and blob ID in the resulting snapshot.
+For example, editing `src/lib.rs` records that path, the regular file kind
+and the ID of the complete edited file. The bytes stay in the blob.
+Deleting lines leaves a file entry, even for an empty file. Deleting the
+file records just its path in a separate delete step. On push, Origin
+checks these entries and deletions against the snapshot.
+
+Renames and writes that follow a rename record the source and destination
+paths. A move records both paths, the number of source lines and the
+number of destination lines it replaced just before the gap. The latter
+is zero for an insertion. When a rebase follows a rename, the move also
+keeps the original pair of paths. A resolution references a byte range
+in the result.
+
+Upgrade the CLI, SDK, server and CI plugin together. The pre-0.1.0 recipes
+that stored path digests under tag `1` have no migration.
 
 Upgrade readers before sharing a new recipe version. A client reading
 a newer recipe asks for a client update. A server rejecting one on push
@@ -954,7 +961,8 @@ selects its unique head. Without an ID the report includes workspace edits.
 The report separates recorded steps from inferred transfers. Recorded
 steps describe the author's plan relative to its input, which can include
 earlier draft work. A move's `before` is the gap in the input file. Other
-edits in a batch can shift the moved text in the output. When a write
+edits in a batch can shift the moved text in the output. A `write` leaves
+a file at the path. A `delete` removes the file. When a write
 records a rename, the report includes its original path as `from` if
 that path is visible. Unsaved edits suppress the recorded section.
 The file list always describes the visible net changes from the revision base,
@@ -1866,12 +1874,12 @@ attachment contains the printed digest. Push leaves this statement local
 if the user cannot annotate that kind on the remote. It describes
 provenance and grants no authority to run the plan. The revision records
 the input tree and normalized operations. Ordered edits that touch a
-path repeatedly become writes of the resulting files. If a move
+path repeatedly record the resulting files and any deletions. If a move
 has a single edit to its source and a rename takes its destination
 elsewhere, Origin keeps the original move to check for deletions.
 If a sequence
 of renames took a file to another path, its write records both the
-initial and final path keys, even when the new contents match the
+initial and final paths, even when the new contents match the
 previous file at the destination. Moves and renames on other paths
 retain their line positions or paths.
 When the source disappears, replay checks for a competing rename
@@ -1891,8 +1899,8 @@ ids or change ids. Origin checks the bases and unresolved conflicts,
 reads independent differences in parallel for large batches, groups
 them by path and builds the output directories once. Input order and
 repeated ids do not affect the result. The printed digest identifies
-the sorted set of revisions. The result records each changed file as a
-write. A rename through a temporary path and a direct rename must
+the sorted set of revisions. The result records writes and deletions.
+A rename through a temporary path and a direct rename must
 agree on both endpoints. If two revisions share a rename in a chain
 or swap, they must agree on every connected rename. A rename also
 conflicts with a separate edit or deletion of its source or a separate
@@ -1919,7 +1927,7 @@ copy changed names before landing.
 Renaming or deleting other files with identical contents does not
 change this. You can combine a rename with a separate copy of the
 same file. Edits follow the rename and leave the copy intact.
-Replay verifies transfers first and uses writes for the remaining paths.
+Replay verifies transfers first and uses writes and deletions for the remaining paths.
 When you record or combine a fetched change, a lazy clone requests
 the intermediate trees and file contents it needs for replay.
 
@@ -2349,7 +2357,9 @@ Reading:
 - A revision is visible when it changes a path the caller reads.
 - Unreadable files keep their place in trees, but their content is never
   sent. A clone records the user's rights and leaves withheld paths out of the
-  working copy.
+  working copy. A visible revision includes its whole recipe, so readers
+  can see paths and blob IDs for withheld files. The operations report
+  filters paths by read access.
 - A statement and its attachment are visible with its subject. For a
   revision that also changes a readable path, this includes conflict paths,
   object ids and line ranges on withheld paths. The landing API omits

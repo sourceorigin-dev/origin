@@ -540,12 +540,12 @@ fn recorded_rename(bencher: Bencher<'_, '_>, count: usize) {
     let base = repo.file_tree("old", text.as_bytes());
     let onto = repo.file_tree("old", changed.as_bytes());
     let expected = repo.file_tree("new", changed.as_bytes());
-    let key = |s| Recipe::key(&RepoPath::new(s).expect("path"));
+    let key = |s| RepoPath::new(s).expect("path");
     let revision = Revision {
         timestamp: origin_shared::Timestamp(0),
         work: Work::Plan(Box::new(Recipe {
             input: base,
-            digest: key("plan"),
+            digest: origin_shared::Digest::of(b"plan"),
             steps: vec![Step::Rename(Paths {
                 from: key("old"),
                 to: key("new"),
@@ -1147,7 +1147,7 @@ impl Repo {
         rebase: Option<(&str, &str)>,
     ) {
         use origin_shared::RepoPath;
-        use origin_shared::object::work::{Paths, Recipe, Transfer};
+        use origin_shared::object::work::{Paths, Transfer};
         let moved = start..start + count;
         let mut remaining = String::new();
         let mut inserted = String::new();
@@ -1191,8 +1191,8 @@ impl Repo {
         let transfer = Transfer {
             original: None,
             paths: Paths {
-                from: Recipe::key(&src.path),
-                to: Recipe::key(&dst.path),
+                from: src.path.clone(),
+                to: dst.path.clone(),
             },
             start,
             count,

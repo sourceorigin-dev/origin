@@ -146,7 +146,9 @@ impl std::str::FromStr for EntryKind {
 }
 
 /// One entry of a tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
 pub struct TreeEntry {
     /// What the entry points to.
     pub kind: EntryKind,

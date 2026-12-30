@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::{
-    Alignment, Digest, FileChange, HashMap, HashSet, Merge, Platform, Recipe, Snapshots, Step,
+    Alignment, FileChange, HashMap, HashSet, Merge, Platform, Recipe, RepoPath, Snapshots, Step,
     Store, StoreError, Transfer, TreeEntry, TreeId,
 };
 use crate::tree::replay::{DestinationVersion, MovePath};
@@ -15,8 +15,8 @@ impl<P: Platform> Store<P> {
         &self,
         onto: TreeId,
         recipe: &Recipe,
-        changes: &HashMap<Digest, FileChange>,
-        drafts: &HashMap<Digest, FileChange>,
+        changes: &HashMap<RepoPath, FileChange>,
+        drafts: &HashMap<RepoPath, FileChange>,
     ) -> Result<bool, StoreError> {
         let mut snapshots = Snapshots::new(self);
         for step in &recipe.steps {
@@ -181,10 +181,10 @@ impl RecordedMove {
         }
         let mut other = self.transfer.clone();
         if from.is_some() && other.paths.from == input.from {
-            other.paths.from = t.paths.from;
+            other.paths.from = t.paths.from.clone();
         }
         if to.is_some() && other.paths.to == input.to {
-            other.paths.to = t.paths.to;
+            other.paths.to = t.paths.to.clone();
         }
         if other.original.is_none() {
             other.original.clone_from(&t.original);
@@ -242,13 +242,13 @@ impl RecordedMove {
                 .map(<[u8]>::to_vec)
                 .collect::<HashSet<_>>()
         };
-        let path = Recipe::key(&destination.path);
+        let path = destination.path.clone();
         for other in others {
             let versions = &versions[..other.intermediate.unwrap_or_default()];
             let history = DestinationVersion::history(
                 versions,
-                other.transfer.paths.to,
-                [transfer.paths.to, path],
+                other.transfer.paths.to.clone(),
+                [transfer.paths.to.clone(), path.clone()],
             );
             let base = store.base_snapshot(other.base)?;
             let old = snapshots.entry_at(base, &other.source.path)?;

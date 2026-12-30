@@ -1,6 +1,6 @@
 //! Operations that produced a revision, with file content in the snapshot.
 
-use super::{DecodeError, Field, Reader, fields, tagged};
+use super::{DecodeError, EntryKind, Field, Reader, TreeEntry, fields, tagged};
 use crate::{Digest, RepoPath, TreeId};
 
 /// Operations recorded with a revision.
@@ -18,7 +18,7 @@ impl Field for Work {
         match self {
             Self::Snapshot => out.push(0),
             Self::Plan(plan) => {
-                out.push(1);
+                out.push(2);
                 plan.write(out);
             }
         }
@@ -27,13 +27,14 @@ impl Field for Work {
     fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.u8()? {
             0 => Ok(Self::Snapshot),
-            1 => Ok(Self::Plan(Box::new(Recipe::read(reader)?))),
+            1 => Err(DecodeError::RetiredRecipe),
+            2 => Ok(Self::Plan(Box::new(Recipe::read(reader)?))),
             version => Err(DecodeError::UnsupportedRecipeVersion(version)),
         }
     }
 }
 
-/// A plan applied to an exact input. Paths are identified by their digests.
+/// A plan applied to an exact input.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct Recipe {
     /// Root immediately before applying the edits.
@@ -64,20 +65,16 @@ impl Recipe {
     pub fn snapshot_digest(tree: TreeId) -> Digest {
         Digest::of(tree.as_bytes())
     }
-
-    /// Returns the key for a repository-relative path.
-    #[must_use]
-    pub fn key(path: &RepoPath) -> Digest {
-        Digest::of(path.as_str().as_bytes())
-    }
 }
 
 /// One edit in a recipe.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
-    /// Install or remove the entry at this path as in the result.
-    Write(Digest),
+    /// Install the resulting file entry.
+    Write(Write),
+    /// Remove the file at this path.
+    Delete(RepoPath),
     /// Change a path without changing its content.
     Rename(Paths),
     /// Transfer lines from one file to another.
@@ -87,20 +84,60 @@ pub enum Step {
     /// Write a file renamed from another path in the same batch, possibly with edits.
     WriteFrom(Paths),
     /// Delete lines without inserting or editing other text in this file.
-    DeleteLines(Digest),
+    DeleteLines(Write),
 }
 
-tagged!(Step { Write = 1, Rename = 2, Move = 3, Resolve = 4, WriteFrom = 5, DeleteLines = 6 });
+tagged!(Step { Write = 1, Rename = 2, Move = 3, Resolve = 4, WriteFrom = 5, DeleteLines = 6, Delete = 7 });
 
-/// Source and destination path keys.
+impl Step {
+    /// Record the file at `path` after an edit, or its removal.
+    #[must_use]
+    pub fn change(path: RepoPath, entry: Option<TreeEntry>) -> Self {
+        match entry.and_then(TreeEntry::file) {
+            Some(entry) => Self::Write(Write { path, entry }),
+            None => Self::Delete(path),
+        }
+    }
+}
+
+/// A file and its entry in the resulting snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct Write {
+    /// Repository-relative file name.
+    pub path: RepoPath,
+    /// File kind and blob ID after the edit.
+    pub entry: TreeEntry,
+}
+
+fields!(Write { path, entry });
+
+impl Field for TreeEntry {
+    fn write(&self, out: &mut Vec<u8>) {
+        out.push(self.kind as u8);
+        self.id.write(out);
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let kind = EntryKind::from_byte(reader.u8()?)?;
+        if kind.is_tree() {
+            return Err(DecodeError::NonCanonical("directory write"));
+        }
+        Ok(Self {
+            kind,
+            id: Field::read(reader)?,
+        })
+    }
+}
+
+/// Source and destination paths.
 #[derive(
     Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
 )]
 pub struct Paths {
     /// Original path.
-    pub from: Digest,
+    pub from: RepoPath,
     /// New path.
-    pub to: Digest,
+    pub to: RepoPath,
 }
 
 fields!(Paths { from, to });
@@ -137,8 +174,8 @@ fields!(Transfer {
 /// A decision and the byte range containing its replacement in the result.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct Choice {
-    /// Path key in the result.
-    pub path: Digest,
+    /// Path in the result.
+    pub path: RepoPath,
     /// Conflict identity.
     pub id: Digest,
     /// Digest of the unresolved input.

@@ -183,7 +183,7 @@ impl<P: Platform> Store<P> {
         prior: &Revision,
         revision: &Revision,
         recipe: &Recipe,
-    ) -> Result<BTreeMap<Digest, TreeEntry>, StoreError> {
+    ) -> Result<BTreeMap<RepoPath, TreeEntry>, StoreError> {
         let mut originals = BTreeMap::new();
         if prior.base == revision.base {
             return Ok(originals);
@@ -192,13 +192,16 @@ impl<P: Platform> Store<P> {
             .steps
             .iter()
             .filter_map(|s| match s {
-                Step::Move(t) => Some((t.original.as_ref().unwrap_or(&t.paths).from, t.paths.from)),
+                Step::Move(t) => Some((
+                    t.original.as_ref().unwrap_or(&t.paths).from.clone(),
+                    t.paths.from.clone(),
+                )),
                 _ => None,
             })
             .collect();
         if !paths.is_empty() {
             for file in self.diff(self.base_snapshot(prior.base)?, recipe.input)? {
-                if let Some(&key) = paths.get(&Recipe::key(&file.path))
+                if let Some(key) = paths.get(&file.path).cloned()
                     && let Some(entry) = file.old
                 {
                     originals.insert(key, entry);
@@ -208,7 +211,7 @@ impl<P: Platform> Store<P> {
         Ok(originals)
     }
 
-    /// Returns differences from `base` to `recipe.input`, keyed by path digest.
+    /// Returns differences from `base` to `recipe.input`, keyed by path.
     /// For each renamed source or destination of a move, compares its current
     /// path in `base` with its original path in `recipe.input`.
     ///
@@ -219,48 +222,45 @@ impl<P: Platform> Store<P> {
         &self,
         base: TreeId,
         recipe: &Recipe,
-    ) -> Result<HashMap<Digest, FileChange>, StoreError> {
+    ) -> Result<HashMap<RepoPath, FileChange>, StoreError> {
         let mut changes: HashMap<_, _> = self
             .diff(base, recipe.input)?
             .into_iter()
-            .map(|c| (Recipe::key(&c.path), c))
+            .map(|c| (c.path.clone(), c))
             .collect();
-        let mut renamed = Vec::new();
+        let mut snapshots = Snapshots::new(self);
+        let visible = |path| self.read_access().is_none_or(|a| a.reads(path));
         for step in &recipe.steps {
-            if let Step::Move(t) = step
-                && let Some(input) = &t.original
-            {
-                for (before, now) in [(input.from, t.paths.from), (input.to, t.paths.to)] {
-                    if before != now {
-                        renamed.push((before, now));
-                    }
+            let Step::Move(t) = step else { continue };
+            let Some(input) = &t.original else { continue };
+            for (before, now) in [(&input.from, &t.paths.from), (&input.to, &t.paths.to)] {
+                if before == now || !visible(now) {
+                    continue;
                 }
-            }
-        }
-        if renamed.is_empty() {
-            return Ok(changes);
-        }
-        let missing: HashSet<_> = renamed
-            .iter()
-            .flat_map(|&(before, now)| [before, now])
-            .filter(|key| !changes.contains_key(key))
-            .collect();
-        if !missing.is_empty() {
-            for mut file in self.diff_at(&RepoPath::root(), None, Some(recipe.input))? {
-                let key = Recipe::key(&file.path);
-                if missing.contains(&key) {
-                    file.old = file.new;
-                    changes.insert(key, file);
+                let old = snapshots.entry_at(base, now)?.and_then(TreeEntry::file);
+                if old.is_none()
+                    && snapshots
+                        .entry_at(recipe.input, now)?
+                        .and_then(TreeEntry::file)
+                        .is_none()
+                {
+                    continue;
                 }
-            }
-        }
-        let inputs: Vec<_> = renamed
-            .into_iter()
-            .map(|(before, now)| (now, changes.get(&before).and_then(|c| c.new)))
-            .collect();
-        for (now, input) in inputs {
-            if let Some(file) = changes.get_mut(&now) {
-                file.new = input;
+                let new = if visible(before) {
+                    snapshots
+                        .entry_at(recipe.input, before)?
+                        .and_then(TreeEntry::file)
+                } else {
+                    None
+                };
+                changes.insert(
+                    now.clone(),
+                    FileChange {
+                        path: now.clone(),
+                        old,
+                        new,
+                    },
+                );
             }
         }
         changes.retain(|_, file| file.old != file.new);
@@ -1037,7 +1037,7 @@ impl FileChange {
     /// Map later moves back to the insertion before other edits in the plan.
     pub(super) fn insertion_ranges<P: Platform>(
         store: &Store<P>,
-        files: &HashMap<Digest, FileChange>,
+        files: &HashMap<RepoPath, FileChange>,
         t: &Transfer,
         later: &MoveRanges,
     ) -> Result<Option<MoveRanges>, StoreError> {
@@ -2111,7 +2111,7 @@ impl Alignment {
         let mut ranges = MoveRanges::new();
         let mut forwarded = vec![false; after.len()];
         let mut spans = Vec::with_capacity(later.len());
-        for &((start, count), to) in later {
+        for ((start, count), to) in later.iter().cloned() {
             let first = usize::try_from(start.checked_sub(1)?).ok()?;
             let span = first..first.checked_add(usize::try_from(count).ok()?)?;
             if to.is_some() {
@@ -2158,7 +2158,7 @@ impl Alignment {
             for run in matched.chunk_by(|a, b| a == b) {
                 let len = u64::try_from(run.len()).ok()?;
                 if run[0] {
-                    ranges.insert(((line, len), to));
+                    ranges.insert(((line, len), to.clone()));
                 }
                 line += len;
             }
@@ -2671,13 +2671,15 @@ impl Alignment {
 
 #[cfg(test)]
 mod tests {
-    use super::{Alignment, Digest};
+    use super::{Alignment, RepoPath};
 
     #[test]
     fn both_destinations_survive_a_duplicate_in_the_staging_file() {
-        let a = Some((Digest::of(b"a"), 1));
-        let b = Some((Digest::of(b"b"), 2));
-        let later = [((1, 1), a), ((2, 1), b)].into_iter().collect();
+        let a = Some((RepoPath::new("a").expect("path"), 1));
+        let b = Some((RepoPath::new("b").expect("path"), 2));
+        let later = [((1, 1), a.clone()), ((2, 1), b.clone())]
+            .into_iter()
+            .collect();
         let earlier = Alignment::rewind(&[b"call", b"call"], &[b"call"], &later);
         let earlier = earlier.expect("within the alignment budget");
         assert_eq!(earlier, [((1, 1), a), ((1, 1), b)].into_iter().collect());

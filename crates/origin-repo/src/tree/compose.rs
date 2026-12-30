@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use super::{
     Conflicted, Conflicts, Digest, EncodedObject, EntryKind, EntryName, HashMap, Merge, OnConflict,
-    PartialResolution, Platform, Recipe, Record, RepoPath, Resolution, ResolutionOrigins,
-    ResolutionReplay, RevisionId, Snapshots, Store, StoreError, Tree, TreeEntry, TreeId,
+    PartialResolution, Platform, Record, RepoPath, Resolution, ResolutionOrigins, ResolutionReplay,
+    RevisionId, Snapshots, Store, StoreError, Tree, TreeEntry, TreeId,
 };
 
 #[derive(Default)]
@@ -229,7 +229,7 @@ impl Merge {
     /// Follow a path through the target renames applied by this replay.
     #[must_use]
     pub fn destination(&self, path: &RepoPath) -> Option<&RepoPath> {
-        self.renamed.get(&Recipe::key(path))
+        self.renamed.get(path)
     }
 
     /// Use the choices all branches share as the input for later edits.
@@ -447,17 +447,17 @@ impl Merge {
         &self,
         store: &Store<P>,
         base: TreeId,
-        mut paths: HashSet<Digest>,
+        mut paths: HashSet<RepoPath>,
     ) -> Result<Option<Self>, StoreError> {
         for (old, new) in &self.renamed {
             if paths.contains(old) {
-                paths.insert(Recipe::key(new));
+                paths.insert(new.clone());
             }
         }
         let edits = store
             .diff(base, self.tree)?
             .into_iter()
-            .filter(|file| paths.contains(&Recipe::key(&file.path)))
+            .filter(|file| paths.contains(&file.path))
             .map(|file| (file.path, file.new))
             .collect();
         Self::clean(base).finish(store, edits)
@@ -532,8 +532,7 @@ impl<P: Platform> Store<P> {
             let from = replay.sources.get(path).unwrap_or(path);
             let old = snapshots.entry_at(prior, from)?;
             let local = snapshots.entry_at(head, from)?;
-            let transferred =
-                old.is_some() && local.is_none() || replay.moved.contains(&Recipe::key(path));
+            let transferred = old.is_some() && local.is_none() || replay.moved.contains(path);
             if local.is_none() && transferred && !inherited.at(path).is_empty() {
                 continue;
             }

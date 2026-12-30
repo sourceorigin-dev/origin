@@ -6,7 +6,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
-use origin_shared::object::work::{Paths as MovePaths, Recipe, Step, Transfer, Work};
+use origin_shared::object::work::{Paths as MovePaths, Recipe, Step, Transfer, Work, Write};
 use origin_shared::object::{PathChanges, TreeLayout};
 use origin_shared::{
     Acceptance, AcceptanceBody, AcceptanceId, Digest, ObjectId, RecordId, Revision, RevisionId,
@@ -30,24 +30,24 @@ pub enum MovePath {
     Possible,
 }
 
-type MoveGap = (Digest, u64);
+type MoveGap = (RepoPath, u64);
 /// Each input range can reach several later gaps or stay in its file (None).
 pub(super) type MoveRanges = BTreeSet<((u64, u64), Option<MoveGap>)>;
-type StagedRanges = HashMap<Digest, MoveRanges>;
-type Paths = HashMap<Digest, MovePath>;
-type Destinations = HashMap<Digest, Paths>;
-type Aliases = HashMap<Digest, BTreeMap<Digest, Option<RepoPath>>>;
-type RenamePairs = Vec<(Digest, Digest, MovePath)>;
+type StagedRanges = HashMap<RepoPath, MoveRanges>;
+type Paths = HashMap<RepoPath, MovePath>;
+type Destinations = HashMap<RepoPath, Paths>;
+type Aliases = HashMap<RepoPath, BTreeSet<RepoPath>>;
+type RenamePairs = Vec<(RepoPath, RepoPath, MovePath)>;
 
 /// Recorded transfers that can carry a moved line on to another file.
 #[derive(Default)]
 struct Transfers {
-    paths: HashMap<Digest, Vec<Digest>>,
-    renamed: HashMap<Digest, Digest>,
+    paths: HashMap<RepoPath, Vec<RepoPath>>,
+    renamed: HashMap<RepoPath, RepoPath>,
     ranges: StagedRanges,
-    incoming: HashSet<Digest>,
-    deleted: HashSet<Digest>,
-    edits: HashMap<Digest, Option<FileChange>>,
+    incoming: HashSet<RepoPath>,
+    deleted: HashSet<RepoPath>,
+    edits: HashMap<RepoPath, Option<FileChange>>,
 }
 
 impl Transfers {
@@ -55,13 +55,16 @@ impl Transfers {
         for step in &plan.steps {
             let paths = match step {
                 Step::Rename(p) | Step::WriteFrom(p) => {
-                    self.renamed.insert(p.from, p.to);
+                    self.renamed.insert(p.from.clone(), p.to.clone());
                     p
                 }
                 Step::Move(t) => &t.paths,
                 _ => continue,
             };
-            self.paths.entry(paths.from).or_default().push(paths.to);
+            self.paths
+                .entry(paths.from.clone())
+                .or_default()
+                .push(paths.to.clone());
         }
     }
 
@@ -70,20 +73,20 @@ impl Transfers {
         &mut self,
         store: &Store<P>,
         node: &MoveSnapshot,
-        peer: &HashMap<Digest, FileChange>,
+        peer: &HashMap<RepoPath, FileChange>,
     ) -> Result<(), StoreError> {
         for key in &node.deleted {
-            self.deleted.insert(*key);
+            self.deleted.insert(key.clone());
             self.renamed.remove(key);
             self.paths.remove(key);
             self.ranges.remove(key);
             self.edits.remove(key);
         }
         for (_, file) in &node.staging {
-            let key = Recipe::key(&file.path);
+            let key = file.path.clone();
             if peer.contains_key(&key) && file.drops_lines(store)? {
                 self.edits
-                    .entry(key)
+                    .entry(key.clone())
                     .or_insert_with(|| node.cuts.contains_key(&key).then(|| file.clone()));
             }
         }
@@ -92,21 +95,21 @@ impl Transfers {
             .map(|(from, to)| {
                 (
                     from,
-                    to,
+                    to.clone(),
                     (!self.deleted.contains(&to))
-                        .then(|| self.renamed.get(&to).copied().unwrap_or(to)),
+                        .then(|| self.renamed.get(&to).cloned().unwrap_or(to.clone())),
                     self.ranges.get(&to).cloned(),
                 )
             })
             .collect::<Vec<_>>();
         for (from, immediate, to, ranges) in pairs {
-            self.incoming.insert(immediate);
-            self.paths.entry(from).or_default().push(immediate);
+            self.incoming.insert(immediate.clone());
+            self.paths.entry(from.clone()).or_default().push(immediate);
             if let Some(to) = to {
                 self.deleted.remove(&from);
-                self.renamed.insert(from, to);
+                self.renamed.insert(from.clone(), to);
             } else {
-                self.deleted.insert(from);
+                self.deleted.insert(from.clone());
                 self.renamed.remove(&from);
             }
             if let Some(ranges) = ranges {
@@ -139,7 +142,7 @@ impl Transfers {
                         store
                             .diff(plan.input, tree)?
                             .into_iter()
-                            .map(|file| (Recipe::key(&file.path), file))
+                            .map(|file| (file.path.clone(), file))
                             .collect(),
                     ),
                 };
@@ -166,7 +169,7 @@ impl Transfers {
                         .filter(|&&((start, count), _)| {
                             start <= span[0] && span[1] <= start.saturating_add(count)
                         })
-                        .map(|&(_, to)| to)
+                        .map(|(_, to)| to)
                         .collect::<BTreeSet<_>>();
                     if destinations.is_empty() {
                         steps.push((Step::Move(part), None));
@@ -174,7 +177,7 @@ impl Transfers {
                         steps.extend(
                             destinations
                                 .into_iter()
-                                .map(|to| (Step::Move(part.clone()), to)),
+                                .map(|to| (Step::Move(part.clone()), to.clone())),
                         );
                     }
                 }
@@ -191,7 +194,7 @@ impl Transfers {
         store: &Store<P>,
         tree: TreeId,
         plan: &mut Recipe,
-        [own, peer]: [&HashMap<Digest, FileChange>; 2],
+        [own, peer]: [&HashMap<RepoPath, FileChange>; 2],
         matching_moves: bool,
         inputs: &mut Vec<Transfer>,
     ) -> Result<bool, StoreError> {
@@ -208,7 +211,7 @@ impl Transfers {
             };
             let original = t.paths.clone();
             for key in [&mut t.paths.from, &mut t.paths.to] {
-                if let Some(&next) = self.renamed.get(key) {
+                if let Some(next) = self.renamed.get(key).cloned() {
                     let follow = match (own.get(key), own.get(&next)) {
                         (Some(old), Some(new)) if old.new.is_none() && new.old.is_none() => {
                             *key == original.to
@@ -226,26 +229,26 @@ impl Transfers {
                 if own.contains_key(key) || self.incoming.contains(key) {
                     continue;
                 }
-                let next = self.onward(*key);
+                let next = self.onward(key);
                 let mut live = next.into_iter().filter(|k| own.contains_key(k));
                 if let (Some(to), None) = (live.next(), live.next()) {
                     *key = to;
                 }
             }
-            let (to, before) = next_move.unwrap_or((t.paths.to, t.before));
+            let (to, before) = next_move.clone().unwrap_or((t.paths.to.clone(), t.before));
             let mut input = t.clone();
-            input.paths.from = original.from;
-            input.paths.to = to;
+            input.paths.from = original.from.clone();
+            input.paths.to = to.clone();
             input.before = before;
             inputs.push(input);
-            edges.push((original.from, original.to));
+            edges.push((original.from.clone(), original.to.clone()));
             if own.get(&to).is_some_and(|file| file.new.is_some()) {
                 t.paths.to = to;
             }
             if t.paths != original {
                 if t.paths.from == t.paths.to
                     || matching_moves
-                        && [t.paths.from, t.paths.to]
+                        && [t.paths.from.clone(), t.paths.to.clone()]
                             .iter()
                             .all(|k| own.get(k) == peer.get(k))
                 {
@@ -253,7 +256,7 @@ impl Transfers {
                 } else {
                     let input = t.original.get_or_insert(original);
                     if next_move.is_some() {
-                        input.to = t.paths.to;
+                        input.to = t.paths.to.clone();
                         t.replaced = 0;
                     }
                     t.before = before;
@@ -288,23 +291,23 @@ impl Transfers {
                 || (!matching_moves && !own.contains_key(&t.paths.to));
         }
         for (from, to) in edges {
-            self.incoming.insert(to);
+            self.incoming.insert(to.clone());
             self.paths.entry(from).or_default().push(to);
         }
         Ok(overlaps)
     }
 
-    fn onward(&self, destination: Digest) -> HashSet<Digest> {
+    fn onward(&self, destination: &RepoPath) -> HashSet<RepoPath> {
         let mut reached = HashSet::new();
-        let mut next = vec![destination];
+        let mut next = vec![destination.clone()];
         while let Some(path) = next.pop() {
-            if reached.insert(path)
+            if reached.insert(path.clone())
                 && let Some(paths) = self.paths.get(&path)
             {
-                next.extend(paths);
+                next.extend(paths.iter().cloned());
             }
         }
-        reached.remove(&destination);
+        reached.remove(destination);
         reached
     }
 }
@@ -312,12 +315,12 @@ impl Transfers {
 impl MovePath {
     /// A chain is only as certain as its weakest link. Keep the strongest
     /// chain to each destination when histories meet.
-    fn extend(self, names: &mut Destinations, from: Digest, paths: &Paths) {
+    fn extend(self, names: &mut Destinations, from: RepoPath, paths: &Paths) {
         let known = names.entry(from).or_default();
-        for (&name, &path) in paths {
+        for (name, &path) in paths {
             let chain = self.max(path);
             known
-                .entry(name)
+                .entry(name.clone())
                 .and_modify(|p| *p = chain.min(*p))
                 .or_insert(chain);
         }
@@ -327,8 +330,8 @@ impl MovePath {
 /// A changed destination on a path back from the target.
 pub enum DestinationVersion {
     File {
-        name: Digest,
-        at: Digest,
+        name: RepoPath,
+        at: RepoPath,
         path: MovePath,
         entry: TreeEntry,
     },
@@ -341,29 +344,26 @@ impl DestinationVersion {
         versions: &'a [Self],
         path: &'a RepoPath,
     ) -> Option<&'a RepoPath> {
-        let mut name = Recipe::key(path);
-        let mut latest = Some(path);
+        let mut latest = path;
         for version in versions.iter().rev() {
             if let Self::Renamed(pairs) = version
-                && let Some(destinations) = pairs.get(&name)
+                && let Some(destinations) = pairs.get(latest)
             {
                 if destinations.len() != 1 {
                     return None;
                 }
-                let (to, file) = destinations.first_key_value()?;
-                name = *to;
-                latest = file.as_ref();
+                latest = destinations.first()?;
             }
         }
-        latest
+        Some(latest)
     }
 
     /// Yields edits in landing order, marking which touched the earlier
     /// move's file under the name it had at the time.
     pub(super) fn history(
         versions: &[Self],
-        earlier: Digest,
-        names: [Digest; 2],
+        earlier: RepoPath,
+        names: [RepoPath; 2],
     ) -> impl Iterator<Item = (bool, MovePath, TreeEntry)> + Clone {
         let mut paths = HashSet::from([earlier]);
         versions.iter().rev().filter_map(move |v| match v {
@@ -371,7 +371,7 @@ impl DestinationVersion {
                 let mut renamed = Vec::new();
                 for (from, destinations) in pairs {
                     if paths.remove(from) {
-                        renamed.extend(destinations.keys().copied());
+                        renamed.extend(destinations.iter().cloned());
                     }
                 }
                 paths.extend(renamed);
@@ -405,23 +405,23 @@ struct PullEdits {
 
 struct SavedChoices {
     tree: TreeId,
-    renamed: Vec<Digest>,
+    renamed: Vec<RepoPath>,
     files: Vec<FileChange>,
 }
 
 struct PullSave {
     record: Option<RecordId>,
     tree: TreeId,
-    renamed: Vec<(Digest, Digest)>,
+    renamed: Vec<(RepoPath, RepoPath)>,
 }
 
 impl PullEdits {
-    fn carried_paths(&self) -> impl Iterator<Item = Digest> + '_ {
+    fn carried_paths(&self) -> impl Iterator<Item = RepoPath> + '_ {
         self.carried.iter().flat_map(|save| {
             save.files
                 .iter()
-                .map(|file| Recipe::key(&file.path))
-                .chain(save.renamed.iter().copied())
+                .map(|file| file.path.clone())
+                .chain(save.renamed.iter().cloned())
         })
     }
 
@@ -460,7 +460,7 @@ impl PullEdits {
         let saves = std::mem::take(&mut self.saves);
         let carried = std::mem::take(&mut self.carried);
         let mut resolution = PullResolution {
-            changes: pulled.iter().map(|file| Recipe::key(&file.path)).collect(),
+            changes: pulled.iter().map(|file| file.path.clone()).collect(),
             ..PullResolution::default()
         };
         if saves.is_empty() && carried.is_empty() {
@@ -476,23 +476,23 @@ impl PullEdits {
                 && let original = snapshots.entry_at(draft.1.snapshot, &file.path)?
                 && original != Some(target)
             {
-                let key = Recipe::key(&file.path);
+                let key = file.path.clone();
                 if file.new == original {
-                    resolution.start_draft(key, 0, original.is_some());
+                    resolution.start_draft(key.clone(), 0, original.is_some());
                     if original.is_none() || snapshots.entry_at(before, &file.path)? == Some(target)
                     {
-                        resolution.unchanged.insert(key);
+                        resolution.unchanged.insert(key.clone());
                     }
                 }
                 resolution
                     .versions
-                    .insert(key, [file.old, file.new, original]);
+                    .insert(key.clone(), [file.old, file.new, original]);
                 pending.insert(key, (target, original));
             }
         }
         if !pending.is_empty() {
             for file in &pulled {
-                let key = Recipe::key(&file.path);
+                let key = file.path.clone();
                 if file.old.is_none()
                     && !convergence.is_some_and(|history| history.after_pull.contains(&key))
                 {
@@ -511,7 +511,7 @@ impl PullEdits {
                 renamed: save
                     .renamed
                     .iter()
-                    .flat_map(|&(from, to)| [from, to])
+                    .flat_map(|(from, to)| [from.clone(), to.clone()])
                     .collect(),
                 files,
             };
@@ -521,31 +521,31 @@ impl PullEdits {
         for (i, save) in changes.chain(carried).enumerate() {
             let index = i + 1;
             let (mut save, renamed) = save?;
-            let inferred = FileOrigins::exchanges(save.files.iter(), renamed.iter().copied());
+            let inferred = FileOrigins::exchanges(save.files.iter(), renamed.iter().cloned());
             let mut destinations = HashMap::new();
             for (from, to) in renamed.into_iter().chain(inferred) {
                 destinations.insert(to, resolution.added.remove(&from));
             }
-            for (&to, &added) in &destinations {
+            for (to, &added) in &destinations {
                 if added {
-                    resolution.added.insert(to);
+                    resolution.added.insert(to.clone());
                 } else {
-                    resolution.added.remove(&to);
+                    resolution.added.remove(to);
                 }
             }
-            for &key in &save.renamed {
+            for key in &save.renamed {
                 resolution.end_draft(key, index);
-                pending.remove(&key);
+                pending.remove(key);
             }
             for file in &save.files {
-                let key = Recipe::key(&file.path);
+                let key = file.path.clone();
                 if file.old.is_none()
                     && !destinations.contains_key(&key)
                     && snapshots.entry_at(target_tree, &file.path)?.is_none()
                 {
-                    resolution.added.insert(key);
+                    resolution.added.insert(key.clone());
                 }
-                resolution.end_draft(key, index);
+                resolution.end_draft(&key, index);
                 let Some(&(target, original)) = pending.get(&key) else {
                     if file.new.is_none() {
                         resolution.added.remove(&key);
@@ -554,16 +554,16 @@ impl PullEdits {
                         && let Some(original) = snapshots.entry_at(draft.1.snapshot, &file.path)?
                     {
                         if file.old == Some(original) && !resolution.draft.contains_key(&key) {
-                            resolution.start_draft(key, 0, false);
-                            resolution.end_draft(key, index);
+                            resolution.start_draft(key.clone(), 0, false);
+                            resolution.end_draft(&key, index);
                         }
                         if file.new == Some(original) {
-                            resolution.start_draft(key, index, false);
+                            resolution.start_draft(key.clone(), index, false);
                         }
                         if let Some(entry) = snapshots.entry_at(pull.snapshot, &file.path)?
                             && snapshots.entry_at(before, &file.path)? == Some(original)
                         {
-                            resolution.unchanged.insert(key);
+                            resolution.unchanged.insert(key.clone());
                             if entry != original {
                                 resolution.target_edits.insert(key);
                             }
@@ -582,7 +582,7 @@ impl PullEdits {
                             for source in pulled.iter().filter(|f| f.old == original) {
                                 if snapshots.entry_at(save.tree, &source.path)? == original {
                                     kept = false;
-                                    resolution.copies.insert(key, index);
+                                    resolution.copies.insert(key.clone(), index);
                                     break;
                                 }
                             }
@@ -594,7 +594,7 @@ impl PullEdits {
                         resolution.start_draft(key, index, kept);
                     } else {
                         if file.old.is_none() {
-                            resolution.copies.insert(key, index);
+                            resolution.copies.insert(key.clone(), index);
                         }
                         resolution.start_entry(key, index, DraftMatch::Edited(file.new));
                     }
@@ -603,7 +603,7 @@ impl PullEdits {
             save.renamed
                 .retain(|key| resolution.unchanged.contains(key));
             save.files
-                .retain(|file| resolution.unchanged.contains(&Recipe::key(&file.path)));
+                .retain(|file| resolution.unchanged.contains(&file.path));
             if !save.files.is_empty() || !save.renamed.is_empty() {
                 self.carried.push(save);
             }
@@ -618,20 +618,20 @@ impl PullEdits {
 #[derive(Default)]
 struct PullResolution {
     /// Final names of new files after following renames in each save.
-    added: HashSet<Digest>,
+    added: HashSet<RepoPath>,
     /// Draft files whose identity survived the resolution, excluding replacements.
-    kept: HashSet<Digest>,
+    kept: HashSet<RepoPath>,
     /// Copies and hand-filled vacancies awaiting a complete draft rotation.
-    copies: HashMap<Digest, usize>,
-    unchanged: HashSet<Digest>,
+    copies: HashMap<RepoPath, usize>,
+    unchanged: HashSet<RepoPath>,
     /// Saves that can reach an earlier pull but cannot identify a rename at this pull.
-    target_edits: HashSet<Digest>,
-    changes: HashSet<Digest>,
-    restored: HashMap<Digest, usize>,
+    target_edits: HashSet<RepoPath>,
+    changes: HashSet<RepoPath>,
+    restored: HashMap<RepoPath, usize>,
     /// Target, pulled and draft entries for each disputed name.
-    versions: HashMap<Digest, [Option<TreeEntry>; 3]>,
+    versions: HashMap<RepoPath, [Option<TreeEntry>; 3]>,
     /// Saves matching the draft or containing an authored edit.
-    draft: HashMap<Digest, Vec<DraftEntry>>,
+    draft: HashMap<RepoPath, Vec<DraftEntry>>,
 }
 
 struct DraftEntry {
@@ -645,33 +645,33 @@ enum DraftMatch {
 }
 
 impl PullResolution {
-    fn start_draft(&mut self, key: Digest, index: usize, kept: bool) {
+    fn start_draft(&mut self, key: RepoPath, index: usize, kept: bool) {
         if kept {
-            self.kept.insert(key);
+            self.kept.insert(key.clone());
         }
         self.start_entry(key, index, DraftMatch::Exact);
     }
 
-    fn start_entry(&mut self, key: Digest, index: usize, content: DraftMatch) {
+    fn start_entry(&mut self, key: RepoPath, index: usize, content: DraftMatch) {
         self.draft.entry(key).or_default().push(DraftEntry {
             saves: index..usize::MAX,
             content,
         });
     }
 
-    fn end_draft(&mut self, key: Digest, index: usize) {
-        if let Some(range) = self
-            .draft
-            .get_mut(&key)
-            .and_then(|ranges| ranges.last_mut())
-        {
+    fn end_draft(&mut self, key: &RepoPath, index: usize) {
+        if let Some(range) = self.draft.get_mut(key).and_then(|ranges| ranges.last_mut()) {
             range.saves.end = range.saves.end.min(index);
         }
     }
 
     /// Last save to complete the rotation. Two exact draft entries can
     /// establish the rotation alongside hand edits or deletions.
-    fn completed(&self, group: &[Digest], sources: &HashMap<Digest, Digest>) -> Option<usize> {
+    fn completed(
+        &self,
+        group: &[RepoPath],
+        sources: &HashMap<RepoPath, RepoPath>,
+    ) -> Option<usize> {
         let versions = LazyCell::new(|| {
             group
                 .iter()
@@ -734,7 +734,7 @@ impl PullResolution {
     fn follow_rotation(
         &mut self,
         inherited: &InheritedNames,
-        pairs: impl Iterator<Item = (Digest, Digest)>,
+        pairs: impl Iterator<Item = (RepoPath, RepoPath)>,
     ) {
         if self.restored.is_empty() && self.copies.is_empty() {
             return;
@@ -742,11 +742,11 @@ impl PullResolution {
         let mut sources = HashMap::new();
         let mut rotations = Vec::new();
         for (from, to) in pairs {
-            if let Some(source) = inherited.source(from, to) {
-                sources.insert(to, source);
+            if let Some(source) = inherited.source(from.clone(), &to) {
+                sources.insert(to.clone(), source.clone());
                 rotations.push((source, to));
             } else if inherited.renamed.get(&from) == Some(&to) {
-                sources.insert(to, to);
+                sources.insert(to.clone(), to.clone());
                 rotations.push((from, to));
             }
         }
@@ -754,7 +754,7 @@ impl PullResolution {
             if let Some(index) = self.completed(&group, &sources) {
                 for key in group {
                     if self.copies.get(&key).is_some_and(|&save| save <= index) {
-                        self.kept.insert(key);
+                        self.kept.insert(key.clone());
                     }
                     if self.restored.get(&key).is_some_and(|&save| save < index) {
                         self.restored.remove(&key);
@@ -762,11 +762,11 @@ impl PullResolution {
                 }
             }
         }
-        let mut pending = self.restored.keys().copied().collect::<Vec<_>>();
+        let mut pending = self.restored.keys().cloned().collect::<Vec<_>>();
         while let Some(to) = pending.pop() {
-            if let Some(&from) = sources.get(&to)
+            if let Some(from) = sources.get(&to).cloned()
                 && (!self.changes.contains(&from) || self.unchanged.contains(&from))
-                && self.restored.insert(from, usize::MAX).is_none()
+                && self.restored.insert(from.clone(), usize::MAX).is_none()
             {
                 pending.push(from);
             }
@@ -776,17 +776,21 @@ impl PullResolution {
 
 struct DraftPull {
     bases: Pull,
-    carried: HashSet<Digest>,
-    created: HashSet<Digest>,
-    later: HashMap<Digest, Digest>,
+    carried: HashSet<RepoPath>,
+    created: HashSet<RepoPath>,
+    later: HashMap<RepoPath, RepoPath>,
     resolution: PullResolution,
 }
 
 impl DraftPull {
-    fn destination(names: &HashMap<Digest, Digest>, pulls: &[Self], path: Digest) -> Digest {
-        let path = names.get(&path).copied().unwrap_or(path);
+    fn destination(
+        names: &HashMap<RepoPath, RepoPath>,
+        pulls: &[Self],
+        path: RepoPath,
+    ) -> RepoPath {
+        let path = names.get(&path).cloned().unwrap_or(path);
         pulls.iter().rev().fold(path, |path, pull| {
-            pull.later.get(&path).copied().unwrap_or(path)
+            pull.later.get(&path).cloned().unwrap_or(path)
         })
     }
 }
@@ -794,19 +798,19 @@ impl DraftPull {
 /// File identities at the new base of a draft.
 #[derive(Default)]
 struct InheritedNames {
-    renamed: HashMap<Digest, Digest>,
-    replaced: HashSet<Digest>,
-    removed: HashSet<Digest>,
+    renamed: HashMap<RepoPath, RepoPath>,
+    replaced: HashSet<RepoPath>,
+    removed: HashSet<RepoPath>,
 }
 
 impl InheritedNames {
-    fn source(&self, from: Digest, to: Digest) -> Option<Digest> {
+    fn source(&self, from: RepoPath, to: &RepoPath) -> Option<RepoPath> {
         let source = self
             .renamed
             .get(&from)
-            .copied()
+            .cloned()
             .or_else(|| (!self.replaced.contains(&from)).then_some(from))?;
-        (source != to).then_some(source)
+        (source != *to).then_some(source)
     }
 }
 
@@ -828,12 +832,11 @@ enum AcceptedPlans<'a> {
 struct RenameIndex {
     source: Option<FileOrigins>,
     track_sources: bool,
-    known: HashMap<Digest, RepoPath>,
-    moved: HashSet<Digest>,
+    moved: HashSet<RepoPath>,
     versions: Vec<DestinationVersion>,
     missing: Vec<RepoPath>,
     tree: Option<TreeId>,
-    paths: HashMap<ObjectId, HashSet<Digest>>,
+    paths: HashMap<ObjectId, HashSet<RepoPath>>,
 }
 
 impl RenameIndex {
@@ -841,13 +844,13 @@ impl RenameIndex {
     fn renames(
         &mut self,
         changes: &[FileChange],
-        tracked: impl Fn(&Self, &Digest, &FileChange) -> bool,
+        tracked: impl Fn(&Self, &RepoPath, &FileChange) -> bool,
     ) -> RenamePairs {
         let mut pairs = Vec::new();
         let mut removed = HashMap::new();
         for file in changes {
             if let Some(old) = file.old
-                && let key = Recipe::key(&file.path)
+                && let key = file.path.clone()
                 && tracked(self, &key, file)
             {
                 removed.entry(old.id).or_insert_with(Vec::new).push(key);
@@ -857,11 +860,10 @@ impl RenameIndex {
             if let Some(new) = file.new
                 && let Some(keys) = removed.get(&new.id)
             {
-                let name = Recipe::key(&file.path);
-                self.known.insert(name, file.path.clone());
-                for &key in keys {
+                let name = file.path.clone();
+                for key in keys.iter().cloned() {
                     if key != name {
-                        pairs.push((key, name, MovePath::Exact));
+                        pairs.push((key, name.clone(), MovePath::Exact));
                     }
                 }
             }
@@ -870,8 +872,8 @@ impl RenameIndex {
     }
 
     /// An earlier move used this name on its way to a different destination.
-    fn reused(&self, names: &Destinations, key: Digest) -> bool {
-        self.moved.contains(&key) && names.get(&key).is_some_and(|keys| !keys.contains_key(&key))
+    fn reused(&self, names: &Destinations, key: &RepoPath) -> bool {
+        self.moved.contains(key) && names.get(key).is_some_and(|keys| !keys.contains_key(key))
     }
 
     /// Skips building the index if every tracked destination has different
@@ -887,13 +889,7 @@ impl RenameIndex {
             return Ok(true);
         }
         let mut snapshots = Snapshots::new(store);
-        for key in names.keys() {
-            let Some(path) = self.known.get(key) else {
-                if self.reused(names, *key) {
-                    continue;
-                }
-                return Ok(true);
-            };
+        for path in names.keys() {
             if snapshots
                 .entry_at(tree, path)?
                 .is_some_and(|entry| older.contains(&entry.id))
@@ -908,7 +904,7 @@ impl RenameIndex {
     /// subsequent lookups only the differences between snapshots matter.
     fn update<P: Platform>(&mut self, store: &Store<P>, tree: TreeId) -> Result<(), StoreError> {
         for file in store.diff_at(&RepoPath::root(), self.tree, Some(tree))? {
-            let path = Recipe::key(&file.path);
+            let path = file.path.clone();
             if let Some(old) = file.old
                 && let Entry::Occupied(mut set) = self.paths.entry(old.id)
             {
@@ -928,16 +924,16 @@ impl RenameIndex {
 
 /// Whether all later edits of each file only removed lines.
 #[derive(Default)]
-struct LineEdits(HashMap<Digest, bool>);
+struct LineEdits(HashMap<RepoPath, bool>);
 
 impl LineEdits {
-    fn record(&mut self, plan: &Recipe, final_path: impl Fn(&Digest) -> Digest) {
+    fn record(&mut self, plan: &Recipe, final_path: impl Fn(&RepoPath) -> RepoPath) {
         for step in &plan.steps {
             match step {
-                Step::DeleteLines(key) => {
+                Step::DeleteLines(Write { path: key, .. }) => {
                     self.0.entry(final_path(key)).or_insert(true);
                 }
-                Step::Write(key) => {
+                Step::Write(Write { path: key, .. }) | Step::Delete(key) => {
                     self.0.insert(final_path(key), false);
                 }
                 Step::Move(t) => {
@@ -952,15 +948,15 @@ impl LineEdits {
         }
     }
 
-    fn extend(&mut self, other: &Self, path: impl Fn(Digest) -> Digest) {
-        for (&key, &cut) in &other.0 {
-            *self.0.entry(path(key)).or_insert(true) &= cut;
+    fn extend(&mut self, other: &Self, path: impl Fn(RepoPath) -> RepoPath) {
+        for (key, &cut) in &other.0 {
+            *self.0.entry(path(key.clone())).or_insert(true) &= cut;
         }
     }
 
-    fn cut(&self, key: Digest, branch: Option<bool>) -> bool {
+    fn cut(&self, key: &RepoPath, branch: Option<bool>) -> bool {
         matches!(
-            (self.0.get(&key), branch),
+            (self.0.get(key), branch),
             (Some(true), None | Some(true)) | (None, Some(true))
         )
     }
@@ -972,9 +968,9 @@ struct DraftMoves {
     renames: Vec<DraftRenames>,
     /// Number of saves since a pull already folded the earlier renames.
     since_pull: Option<usize>,
-    deleted: HashSet<Digest>,
+    deleted: HashSet<RepoPath>,
     folded: FoldedMoves,
-    unmapped: HashSet<Digest>,
+    unmapped: HashSet<RepoPath>,
 }
 
 impl DraftMoves {
@@ -996,16 +992,16 @@ impl DraftMoves {
         &mut self,
         id: RevisionId,
         prior: &Revision,
-        names: &HashMap<Digest, Digest>,
+        names: &HashMap<RepoPath, RepoPath>,
         pulls: &[DraftPull],
         edits: &LineEdits,
     ) {
-        let later = |key| {
-            let path = DraftPull::destination(names, pulls, key);
+        let later = |key: RepoPath| {
+            let path = DraftPull::destination(names, pulls, key.clone());
             (key != path).then_some(path)
         };
         self.remember_move(id, prior, later, |key| {
-            edits.cut(later(key).unwrap_or(key), None)
+            edits.cut(&later(key.clone()).unwrap_or(key), None)
         });
     }
 
@@ -1013,8 +1009,8 @@ impl DraftMoves {
         &mut self,
         id: RevisionId,
         prior: &Revision,
-        later: impl Fn(Digest) -> Option<Digest>,
-        cut: impl Fn(Digest) -> bool,
+        later: impl Fn(RepoPath) -> Option<RepoPath>,
+        cut: impl Fn(RepoPath) -> bool,
     ) {
         if let Work::Plan(p) = &prior.work {
             let later_saves = self.renames.len();
@@ -1028,9 +1024,11 @@ impl DraftMoves {
                         .steps
                         .iter()
                         .flat_map(|s| match s {
-                            Step::Write(key) | Step::DeleteLines(key) => [Some(*key), None],
-                            Step::WriteFrom(p) => [Some(p.to), None],
-                            Step::Move(t) => [Some(t.paths.from), Some(t.paths.to)],
+                            Step::Write(Write { path: key, .. })
+                            | Step::DeleteLines(Write { path: key, .. })
+                            | Step::Delete(key) => [Some(key.clone()), None],
+                            Step::WriteFrom(p) => [Some(p.to.clone()), None],
+                            Step::Move(t) => [Some(t.paths.from.clone()), Some(t.paths.to.clone())],
                             _ => [None, None],
                         })
                         .flatten()
@@ -1045,17 +1043,17 @@ impl DraftMoves {
                     id,
                     revision: prior.clone(),
                     renamed: FileOrigins::rename_pairs(p)
-                        .filter_map(|(_, key)| Some((key, later(key)?)))
+                        .filter_map(|(_, key)| Some((key.clone(), later(key)?)))
                         .collect(),
                     cuts: HashSet::new(),
                 });
-                for key in [t.paths.from, t.paths.to] {
-                    if let Some(to) = later(key) {
+                for key in [t.paths.from.clone(), t.paths.to.clone()] {
+                    if let Some(to) = later(key.clone()) {
                         draft.renamed.insert(key, to);
                     }
                 }
-                if cut(t.paths.to) {
-                    draft.cuts.insert(t.paths.to);
+                if cut(t.paths.to.clone()) {
+                    draft.cuts.insert(t.paths.to.clone());
                 }
             }
             self.earlier.extend(earlier);
@@ -1065,7 +1063,7 @@ impl DraftMoves {
     fn converge(
         &mut self,
         history: &Convergence,
-        names: &HashMap<Digest, Digest>,
+        names: &HashMap<RepoPath, RepoPath>,
         pulls: &[DraftPull],
         edits: &mut LineEdits,
         inputs: &mut HashMap<TreeId, RecordId>,
@@ -1074,20 +1072,21 @@ impl DraftMoves {
             history
                 .restored
                 .iter()
-                .filter(|key| !names.contains_key(*key)),
+                .filter(|key| !names.contains_key(*key))
+                .cloned(),
         );
         self.folded.created.extend(
             history
                 .created
                 .iter()
-                .map(|k| names.get(k).copied().unwrap_or(*k)),
+                .map(|k| names.get(k).cloned().unwrap_or(k.clone())),
         );
         if history.moves.is_empty() && history.edits.0.is_empty() {
             return;
         }
-        let surviving: HashMap<_, _> = history.pairs.iter().copied().collect();
+        let surviving: HashMap<_, _> = history.pairs.iter().cloned().collect();
         let final_path = |key| {
-            let path = surviving.get(&key).copied().unwrap_or(key);
+            let path = surviving.get(&key).cloned().unwrap_or(key);
             DraftPull::destination(names, pulls, path)
         };
         for BranchMove {
@@ -1103,14 +1102,14 @@ impl DraftMoves {
             {
                 inputs.insert(plan.input, RecordId::Revision(parent));
             }
-            let origin = |key| origins.get(&key).copied().unwrap_or(key);
-            let later = |key| {
-                let path = final_path(origin(key));
+            let origin = |key| origins.get(&key).cloned().unwrap_or(key);
+            let later = |key: RepoPath| {
+                let path = final_path(origin(key.clone()));
                 (path != key).then_some(path)
             };
             self.remember_move(*id, save, later, |key| {
                 let from = origin(key);
-                edits.cut(final_path(from), later_edits.0.get(&from).copied())
+                edits.cut(&final_path(from.clone()), later_edits.0.get(&from).copied())
             });
         }
         edits.extend(&history.edits, final_path);
@@ -1119,14 +1118,14 @@ impl DraftMoves {
     fn remember_deletions(
         &mut self,
         changes: &[FileChange],
-        names: &HashMap<Digest, Digest>,
-        replaced: &HashSet<Digest>,
+        names: &HashMap<RepoPath, RepoPath>,
+        replaced: &HashSet<RepoPath>,
     ) {
         self.deleted.extend(
             changes
                 .iter()
                 .filter(|file| file.new.is_none())
-                .map(|file| Recipe::key(&file.path))
+                .map(|file| file.path.clone())
                 .filter(|key| !names.contains_key(key) && !replaced.contains(key)),
         );
     }
@@ -1145,46 +1144,49 @@ struct FoldedMoves {
     /// Record supplying the common input after remapping earlier moves.
     input: Option<RecordId>,
     /// Recorded destinations whose origins cannot be inferred from the final tree.
-    renames: HashMap<Digest, Digest>,
+    renames: HashMap<RepoPath, RepoPath>,
     /// Manual restorations with the same name and entry as the base.
-    restored: HashSet<Digest>,
-    created: HashSet<Digest>,
+    restored: HashSet<RepoPath>,
+    created: HashSet<RepoPath>,
     replacements: Vec<(TreeId, Transfer)>,
     /// Original destination by move order. Folding can change paths and line numbers.
     written: Vec<Option<WrittenMove>>,
     /// Manual destinations reached on the way to each final name.
-    manual: HashMap<Digest, Vec<Digest>>,
+    manual: HashMap<RepoPath, Vec<RepoPath>>,
 }
 
 impl FoldedMoves {
     /// Rebuild exact renames that survived resolution outside the last plan.
     fn resolved_renames(
         &self,
-        changes: &HashMap<Digest, FileChange>,
-        planned: &HashSet<Digest>,
+        changes: &HashMap<RepoPath, FileChange>,
+        planned: &HashSet<RepoPath>,
     ) -> Vec<Step> {
         let mut steps = Vec::new();
         let mut sources = HashSet::new();
-        for (&to, &from) in &self.renames {
-            if let Some(source) = changes.get(&from)
+        for (to, from) in &self.renames {
+            if let Some(source) = changes.get(from)
                 && source.new.is_none()
-                && let Some(file) = changes.get(&to)
+                && let Some(file) = changes.get(to)
                 && file.old.is_none()
                 && file.new == source.old
-                && !self.created.contains(&to)
+                && !self.created.contains(to)
             {
                 if !sources.insert(from) {
                     return Vec::new();
                 }
-                if !planned.contains(&from) && !planned.contains(&to) {
-                    steps.push(Step::Rename(MovePaths { from, to }));
+                if !planned.contains(from) && !planned.contains(to) {
+                    steps.push(Step::Rename(MovePaths {
+                        from: from.clone(),
+                        to: to.clone(),
+                    }));
                 }
             }
         }
         steps
     }
 
-    fn remember_origin(&mut self, to: Digest, origin: FileOrigin) {
+    fn remember_origin(&mut self, to: RepoPath, origin: FileOrigin) {
         if let FileOrigin::Original(from) = origin {
             self.renames.insert(to, from);
         } else {
@@ -1197,8 +1199,8 @@ struct DraftRenames {
     id: RevisionId,
     snapshot: TreeId,
     input: TreeId,
-    pairs: Vec<(Digest, Digest)>,
-    writes: Vec<Digest>,
+    pairs: Vec<(RepoPath, RepoPath)>,
+    writes: Vec<RepoPath>,
 }
 
 /// An ordinary save, or the shared revision and net renames of divergent heads.
@@ -1210,19 +1212,19 @@ struct ReplayParent {
 /// File identities and recorded transfers that survived a fork.
 #[derive(Default)]
 struct Convergence {
-    pairs: Vec<(Digest, Digest)>,
-    created: HashSet<Digest>,
-    restored: HashSet<Digest>,
+    pairs: Vec<(RepoPath, RepoPath)>,
+    created: HashSet<RepoPath>,
+    restored: HashSet<RepoPath>,
     moves: Vec<BranchMove>,
     edits: LineEdits,
-    after_pull: HashSet<Digest>,
+    after_pull: HashSet<RepoPath>,
 }
 
 /// Names at the fork for the paths written by a move on one branch.
 struct BranchMove {
     id: RevisionId,
     save: Revision,
-    origins: HashMap<Digest, Digest>,
+    origins: HashMap<RepoPath, RepoPath>,
     later_edits: LineEdits,
 }
 
@@ -1239,8 +1241,8 @@ impl Convergence {
         for (id, parents, changes) in order.into_iter().rev() {
             let mut later = pending.remove(&id).unwrap_or_default();
             if let Some(moved) = moves.next_if(|m| m.id == id) {
-                for &from in moved.origins.values() {
-                    if let Some(&cut) = later.0.get(&from) {
+                for from in moved.origins.values().cloned() {
+                    if let Some(cut) = later.0.get(&from).copied() {
                         moved.later_edits.0.insert(from, cut);
                     }
                 }
@@ -1272,13 +1274,13 @@ impl Convergence {
         for group in paths.chunk_by(|a, b| a.0 == b.0) {
             if let [(from, to)] = group {
                 if from != to {
-                    self.pairs.push((*from, *to));
+                    self.pairs.push((from.clone(), to.clone()));
                     if after_pull.contains(to) {
-                        self.after_pull.insert(*to);
+                        self.after_pull.insert(to.clone());
                     }
                 }
             } else {
-                self.created.extend(group.iter().map(|&(_, to)| to));
+                self.created.extend(group.iter().map(|(_, to)| to.clone()));
             }
         }
     }
@@ -1290,15 +1292,15 @@ impl DraftRenames {
         input: TreeId,
         snapshot: TreeId,
         changes: &[FileChange],
-        converged: Option<Vec<(Digest, Digest)>>,
+        converged: Option<Vec<(RepoPath, RepoPath)>>,
     ) -> Self {
         let pairs =
             converged.unwrap_or_else(|| FileOrigins::exchanges(changes.iter(), std::iter::empty()));
-        let renamed: HashSet<_> = pairs.iter().map(|&(_, to)| to).collect();
+        let renamed: HashSet<_> = pairs.iter().map(|(_, to)| to).collect();
         let writes = changes
             .iter()
             .filter(|file| file.new.is_some())
-            .map(|file| Recipe::key(&file.path))
+            .map(|file| file.path.clone())
             .filter(|key| !renamed.contains(key))
             .collect();
         Self {
@@ -1311,12 +1313,12 @@ impl DraftRenames {
     }
 
     /// Follow a destination forward through newer saves and yield each written version.
-    fn versions(history: &[Self], mut key: Digest) -> impl Iterator<Item = (&Self, Digest)> {
+    fn versions(history: &[Self], mut key: RepoPath) -> impl Iterator<Item = (&Self, RepoPath)> {
         history.iter().rev().filter_map(move |save| {
             if let Some((_, to)) = save.pairs.iter().find(|(from, _)| *from == key) {
-                key = *to;
+                key = to.clone();
             }
-            save.writes.contains(&key).then_some((save, key))
+            save.writes.contains(&key).then_some((save, key.clone()))
         })
     }
 
@@ -1346,11 +1348,11 @@ impl DraftRenames {
         let mut files = FileOrigins::default();
         let mut edited = HashSet::new();
         for prior in chain.into_iter().rev() {
-            files.apply(prior.pairs.iter().copied());
+            files.apply(prior.pairs.iter().cloned());
             for key in &prior.writes {
                 edited.insert(match files.paths.get(key) {
-                    Some(FileOrigin::Original(from)) => *from,
-                    _ => *key,
+                    Some(FileOrigin::Original(from)) => from.clone(),
+                    _ => key.clone(),
                 });
             }
         }
@@ -1363,7 +1365,7 @@ impl DraftRenames {
         let shifted = recipe.steps.iter().any(|step| {
             let Step::Move(t) = step else { return false };
             let paths = t.original.as_ref().unwrap_or(&t.paths);
-            [paths.from, paths.to]
+            [paths.from.clone(), paths.to.clone()]
                 .iter()
                 .any(|key| edited.contains(origins.get(key).unwrap_or(key)))
         });
@@ -1373,13 +1375,13 @@ impl DraftRenames {
         for step in &mut plan.steps {
             if let Step::Move(t) = step {
                 let mut original = t.original.clone().unwrap_or_else(|| t.paths.clone());
-                if let Some(&from) = origins.get(&original.from) {
-                    t.paths.from = from;
+                if let Some(from) = origins.get(&original.from).cloned() {
+                    t.paths.from = from.clone();
                     if !shifted {
                         original.from = from;
                     }
                 }
-                if !shifted && let Some(&to) = origins.get(&original.to) {
+                if !shifted && let Some(to) = origins.get(&original.to).cloned() {
                     original.to = to;
                 }
                 t.original = (t.paths != original).then_some(original);
@@ -1389,7 +1391,7 @@ impl DraftRenames {
             if let Step::Rename(paths) | Step::WriteFrom(paths) = step
                 && let Some(from) = origins.remove(&paths.from)
             {
-                paths.from = from;
+                paths.from = from.clone();
                 return from != paths.to;
             }
             true
@@ -1400,7 +1402,10 @@ impl DraftRenames {
             }
         }
         plan.steps.extend(origins.into_iter().map(|(to, from)| {
-            let paths = MovePaths { from, to };
+            let paths = MovePaths {
+                from: from.clone(),
+                to,
+            };
             if edited.contains(&from) {
                 Step::WriteFrom(paths)
             } else {
@@ -1415,8 +1420,8 @@ struct DraftMove {
     later_saves: usize,
     id: RevisionId,
     revision: Revision,
-    renamed: BTreeMap<Digest, Digest>,
-    cuts: HashSet<Digest>,
+    renamed: BTreeMap<RepoPath, RepoPath>,
+    cuts: HashSet<RepoPath>,
 }
 
 impl DraftMove {
@@ -1428,7 +1433,7 @@ impl DraftMove {
         let mut transfers = plan
             .steps
             .iter()
-            .filter(|s| !matches!(s, Step::Write(_) | Step::DeleteLines(_)));
+            .filter(|s| !matches!(s, Step::Write(_) | Step::Delete(_) | Step::DeleteLines(_)));
         let Step::Move(t) = transfers.next()? else {
             return None;
         };
@@ -1442,27 +1447,27 @@ struct MoveSnapshot {
     /// Input tree when renames account for the entire edit.
     rename_input: Option<TreeId>,
     id: AcceptanceId,
-    unmapped: HashSet<Digest>,
+    unmapped: HashSet<RepoPath>,
     tree: TreeId,
     parents: Vec<AcceptanceId>,
     /// Changes from the only parent, limited to two paths per plan step.
     changes: Option<Vec<FileChange>>,
     moved: Option<(RevisionId, Revision)>,
-    input_origins: HashMap<Digest, Digest>,
-    cuts: HashMap<Digest, TreeId>,
-    writes: Vec<(Digest, Digest)>,
+    input_origins: HashMap<RepoPath, RepoPath>,
+    cuts: HashMap<RepoPath, TreeId>,
+    writes: Vec<(RepoPath, RepoPath)>,
     folded: FoldedMoves,
-    draft_names: Vec<(Digest, Digest)>,
+    draft_names: Vec<(RepoPath, RepoPath)>,
     staging: Vec<(AcceptanceId, FileChange)>,
-    deleted: Vec<Digest>,
-    renames: HashMap<Digest, Digest>,
+    deleted: Vec<RepoPath>,
+    renames: HashMap<RepoPath, RepoPath>,
     names: Rc<Destinations>,
     edits: u8,
 }
 
 #[derive(PartialEq, Eq)]
 enum MoveEndpoint {
-    Path(Digest),
+    Path(RepoPath),
     Temporary(usize),
 }
 
@@ -1483,7 +1488,7 @@ impl MoveSnapshot {
             };
             for (id, file) in &self.staging {
                 if id == parent
-                    && let Some(ranges) = prior.get_mut(&Recipe::key(&file.path))
+                    && let Some(ranges) = prior.get_mut(&file.path)
                 {
                     file.rewind_ranges(store, ranges)?;
                 }
@@ -1491,20 +1496,20 @@ impl MoveSnapshot {
             let mut moved = StagedRanges::new();
             for t in inputs {
                 moved
-                    .entry(t.paths.from)
+                    .entry(t.paths.from.clone())
                     .or_default()
-                    .insert(((t.start, t.count), Some((t.paths.to, t.before))));
+                    .insert(((t.start, t.count), Some((t.paths.to.clone(), t.before))));
             }
             if !moved.is_empty()
                 && let Some((Work::Plan(plan), _)) = self.move_plan()
             {
-                for &(to, from) in &self.draft_names {
+                for (to, from) in self.draft_names.iter().cloned() {
                     if let Some(lines) = moved.get(&to) {
-                        prior.entry(from).or_default().extend(lines.iter().copied());
+                        prior.entry(from).or_default().extend(lines.iter().cloned());
                     }
                 }
                 for file in store.diff(store.get(*parent)?.body().state, plan.input)? {
-                    if let Some(lines) = moved.get_mut(&Recipe::key(&file.path)) {
+                    if let Some(lines) = moved.get_mut(&file.path) {
                         file.rewind_ranges(store, lines)?;
                     }
                 }
@@ -1530,8 +1535,8 @@ impl MoveSnapshot {
     /// absent from both final diffs, use the index of its first insertion.
     fn moves<'a>(
         nodes: &'a [Self],
-        changes: &'a HashMap<Digest, FileChange>,
-        peer: &'a HashMap<Digest, FileChange>,
+        changes: &'a HashMap<RepoPath, FileChange>,
+        peer: &'a HashMap<RepoPath, FileChange>,
     ) -> impl Iterator<Item = (MoveEndpoint, MoveEndpoint, u64, u64, u64, u64)> + 'a {
         let mut names = FileOrigins::default();
         let mut temporary = HashMap::new();
@@ -1540,8 +1545,8 @@ impl MoveSnapshot {
             if let Some((Work::Plan(plan), _)) = node.move_plan() {
                 for step in &plan.steps {
                     if let Step::Move(t) = step {
-                        let from = names.origin(t.paths.from);
-                        let to = names.origin(t.paths.to);
+                        let from = names.origin(t.paths.from.clone());
+                        let to = names.origin(t.paths.to.clone());
                         let source = temporary
                             .get(&from)
                             .copied()
@@ -1586,8 +1591,8 @@ impl MoveSnapshot {
             self.names = names;
         } else if !Rc::ptr_eq(&self.names, &names) {
             let map = Rc::make_mut(&mut self.names);
-            for (&name, keys) in names.iter() {
-                MovePath::Exact.extend(map, name, keys);
+            for (name, keys) in names.iter() {
+                MovePath::Exact.extend(map, name.clone(), keys);
             }
         }
     }
@@ -1597,20 +1602,22 @@ impl MoveSnapshot {
         let mut moved = false;
         for step in &recipe.steps {
             match step {
-                Step::DeleteLines(key) => {
-                    self.cuts.insert(*key, recipe.input);
+                Step::DeleteLines(Write { path: key, .. }) => {
+                    self.cuts.insert(key.clone(), recipe.input);
                 }
                 Step::WriteFrom(p) => {
-                    self.writes.push((p.to, p.from));
+                    self.writes.push((p.to.clone(), p.from.clone()));
                 }
                 Step::Rename(paths) => {
-                    self.renames.entry(paths.to).or_insert(paths.from);
+                    self.renames
+                        .entry(paths.to.clone())
+                        .or_insert(paths.from.clone());
                 }
                 Step::Move(t) => {
                     let Some(index) = &mut index else { continue };
-                    index.moved.insert(t.paths.to);
+                    index.moved.insert(t.paths.to.clone());
                     if index.track_sources {
-                        index.moved.insert(t.paths.from);
+                        index.moved.insert(t.paths.from.clone());
                     }
                     moved = true;
                 }
@@ -1622,18 +1629,18 @@ impl MoveSnapshot {
     }
 
     /// Returns recorded name changes in the direction of the original edit.
-    fn renamed_paths(&self) -> impl Iterator<Item = (Digest, Digest)> + Clone + '_ {
+    fn renamed_paths(&self) -> impl Iterator<Item = (RepoPath, RepoPath)> + Clone + '_ {
         self.renames
             .iter()
-            .map(|(&to, &from)| (from, to))
-            .chain(self.writes.iter().map(|&(to, from)| (from, to)))
+            .map(|(to, from)| (from.clone(), to.clone()))
+            .chain(self.writes.iter().cloned().map(|(to, from)| (from, to)))
             .filter(|(_, to)| !self.folded.created.contains(to))
     }
 
     /// A single hand rename records the removal and destination as two writes.
     fn only_renames(&self, recipe: &Recipe) -> bool {
         !self.renames.is_empty() && self.renames.len() == recipe.steps.len()
-            || matches!(&recipe.steps[..], [Step::Write(key), Step::WriteFrom(paths)]
+            || matches!(&recipe.steps[..], [Step::Delete(key), Step::WriteFrom(paths)]
                 if *key == paths.from && recipe.digest == Recipe::snapshot_digest(self.tree))
     }
 
@@ -1652,33 +1659,33 @@ impl MoveSnapshot {
             && plain(self)
     }
 
-    fn rename_source(&self, path: Digest) -> Option<Digest> {
-        self.renames.get(&path).copied().or_else(|| {
+    fn rename_source(&self, path: &RepoPath) -> Option<RepoPath> {
+        self.renames.get(path).cloned().or_else(|| {
             self.writes
                 .iter()
-                .find_map(|&(to, from)| (to == path).then_some(from))
+                .find_map(|(to, from)| (to == path).then(|| from.clone()))
         })
     }
 
     /// Follows exact renames back one landing. For identical files, a recorded
     /// rename picks the destination. Otherwise retain all possible matches.
     fn follow_back(
-        renames: &HashMap<Digest, Digest>,
+        renames: &HashMap<RepoPath, RepoPath>,
         mut pairs: RenamePairs,
         names: &mut Rc<Destinations>,
     ) {
-        pairs.extend(renames.iter().filter_map(|(&to, &from)| {
+        pairs.extend(renames.iter().filter_map(|(to, from)| {
             names
-                .contains_key(&to)
-                .then_some((to, from, MovePath::Exact))
+                .contains_key(to)
+                .then_some((to.clone(), from.clone(), MovePath::Exact))
         }));
         if pairs.is_empty() {
             return;
         }
-        let sources: HashSet<_> = renames.values().copied().collect();
+        let sources: HashSet<_> = renames.values().cloned().collect();
         let map = Rc::make_mut(names);
         let mut previous = Destinations::new();
-        for &(to, from, evidence) in &pairs {
+        for (to, from, evidence) in pairs.iter().cloned() {
             if to == from || !sources.contains(&from) || renames.get(&to) == Some(&from) {
                 evidence.extend(&mut previous, from, &map[&to]);
             }
@@ -1696,7 +1703,7 @@ impl MoveSnapshot {
 struct TargetReplay<'a> {
     tree: TreeId,
     transfers: &'a Transfers,
-    peer: &'a HashMap<Digest, FileChange>,
+    peer: &'a HashMap<RepoPath, FileChange>,
 }
 
 #[derive(Clone, Copy)]
@@ -1709,29 +1716,29 @@ enum TransferPeer<'a> {
 struct TransferHistory {
     identical: bool,
     replacement_conflicts: Vec<RepoPath>,
-    origins: HashMap<Digest, Digest>,
+    origins: HashMap<RepoPath, RepoPath>,
     versions: Vec<DestinationVersion>,
 }
 
 impl TransferHistory {
     /// Return the unique new path of a file removed from the peer's tree.
     fn renamed<'a>(
-        origins: &HashMap<Digest, Digest>,
-        old: Digest,
-        peer: &'a HashMap<Digest, FileChange>,
-    ) -> Option<(Digest, &'a FileChange)> {
+        origins: &HashMap<RepoPath, RepoPath>,
+        old: &RepoPath,
+        peer: &'a HashMap<RepoPath, FileChange>,
+    ) -> Option<(RepoPath, &'a FileChange)> {
         let mut names = origins
             .iter()
-            .filter(|&(&to, &from)| from == old && to != old);
-        let (&to, _) = names.next()?;
-        let file = peer.get(&to)?;
-        (names.next().is_none() && file.old.is_none()).then_some((to, file))
+            .filter(|(to, from)| **from == *old && **to != *old);
+        let (to, _) = names.next()?;
+        let file = peer.get(to)?;
+        (names.next().is_none() && file.old.is_none()).then_some((to.clone(), file))
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum FileOrigin {
-    Original(Digest),
+    Original(RepoPath),
     Vacant,
     Created,
 }
@@ -1739,18 +1746,18 @@ enum FileOrigin {
 /// Last recorded change at each path, in topological order.
 #[derive(Clone, Default)]
 struct FileOrigins {
-    paths: HashMap<Digest, FileOrigin>,
-    exchanged: HashSet<Digest>,
-    recorded: HashSet<Digest>,
-    displaced: HashSet<Digest>,
+    paths: HashMap<RepoPath, FileOrigin>,
+    exchanged: HashSet<RepoPath>,
+    recorded: HashSet<RepoPath>,
+    displaced: HashSet<RepoPath>,
 }
 
 /// A draft's outstanding renames between two pulls, traced from newest to oldest.
 struct BeforePull {
     resolution: PullResolution,
     bases: Pull,
-    paths: HashSet<Digest>,
-    superseded: HashSet<Digest>,
+    paths: HashSet<RepoPath>,
+    superseded: HashSet<RepoPath>,
     names: FileOrigins,
 }
 
@@ -1782,34 +1789,35 @@ impl BeforePull {
         let pairs = pairs
             .filter(|(to, _)| !self.resolution.restored.contains_key(to))
             .filter_map(|(to, from)| {
-                let name = inherited.source(from, to)?;
+                let name = inherited.source(from.clone(), &to)?;
                 if self.superseded.contains(&from) || inherited.removed.contains(&name) {
                     return None;
                 }
                 if name != from && !self.paths.contains(&name) {
-                    later.displaced.insert(name);
+                    later.displaced.insert(name.clone());
                 }
                 Some((to, name))
             })
             .collect::<Vec<_>>();
         later.apply(pairs.into_iter());
-        self.superseded.extend(&inherited.replaced);
-        self.superseded.extend(&inherited.removed);
-        self.superseded.extend(inherited.renamed.keys());
-        self.paths.extend(&self.resolution.target_edits);
+        self.superseded.extend(inherited.replaced.iter().cloned());
+        self.superseded.extend(inherited.removed.iter().cloned());
+        self.superseded.extend(inherited.renamed.keys().cloned());
+        self.paths
+            .extend(self.resolution.target_edits.iter().cloned());
         self.paths.retain(|p| !self.superseded.contains(p));
         Ok(())
     }
 }
 
 impl FileChange {
-    /// Groups connected path keys and reports whether each group has multiple renames.
+    /// Groups connected paths and reports whether each group has multiple renames.
     pub fn rename_groups(
-        pairs: impl Iterator<Item = (Digest, Digest)>,
-    ) -> impl Iterator<Item = (bool, Vec<Digest>)> {
+        pairs: impl Iterator<Item = (RepoPath, RepoPath)>,
+    ) -> impl Iterator<Item = (bool, Vec<RepoPath>)> {
         let mut links = BTreeMap::<_, Vec<_>>::new();
         for (from, to) in pairs {
-            links.entry(from).or_default().push(to);
+            links.entry(from.clone()).or_default().push(to.clone());
             links.entry(to).or_default().push(from);
         }
         std::iter::from_fn(move || {
@@ -1831,7 +1839,7 @@ impl FileChange {
     #[must_use]
     pub fn manual_renames<'a>(
         changes: impl Iterator<Item = &'a Self> + Clone,
-    ) -> BTreeMap<Digest, Digest> {
+    ) -> BTreeMap<RepoPath, RepoPath> {
         FileOrigins::exchanges(changes, std::iter::empty())
             .into_iter()
             .map(|(from, to)| (to, from))
@@ -1840,9 +1848,9 @@ impl FileChange {
 }
 
 impl FileOrigins {
-    fn rename_pairs(recipe: &Recipe) -> impl Iterator<Item = (Digest, Digest)> + Clone + '_ {
+    fn rename_pairs(recipe: &Recipe) -> impl Iterator<Item = (RepoPath, RepoPath)> + Clone + '_ {
         recipe.steps.iter().filter_map(|s| match s {
-            Step::WriteFrom(p) | Step::Rename(p) => Some((p.from, p.to)),
+            Step::WriteFrom(p) | Step::Rename(p) => Some((p.from.clone(), p.to.clone())),
             _ => None,
         })
     }
@@ -1851,8 +1859,8 @@ impl FileOrigins {
     /// and outputs of one diff.
     fn exchanges<'a>(
         changes: impl Iterator<Item = &'a FileChange> + Clone,
-        recorded: impl Iterator<Item = (Digest, Digest)>,
-    ) -> Vec<(Digest, Digest)> {
+        recorded: impl Iterator<Item = (RepoPath, RepoPath)>,
+    ) -> Vec<(RepoPath, RepoPath)> {
         if changes.size_hint().1.is_some_and(|count| count < 2) {
             return Vec::new();
         }
@@ -1861,18 +1869,18 @@ impl FileOrigins {
             let inputs: HashSet<_> = changes
                 .clone()
                 .filter(|file| file.old.is_some())
-                .map(|file| Recipe::key(&file.path))
+                .map(|file| file.path.clone())
                 .collect();
             recorded.retain(|from, _| inputs.contains(from));
         }
-        let destinations: HashSet<_> = recorded.values().copied().collect();
+        let destinations: HashSet<_> = recorded.values().cloned().collect();
         let mut deleted = Vec::new();
         let mut before = HashMap::new();
         let mut after = HashMap::new();
         for file in changes {
-            let key = Recipe::key(&file.path);
+            let key = file.path.clone();
             if file.new.is_none() {
-                deleted.push(key);
+                deleted.push(key.clone());
             }
             for (entry, paths, reserved) in [
                 (file.old, &mut before, recorded.contains_key(&key)),
@@ -1882,25 +1890,25 @@ impl FileOrigins {
                     paths
                         .entry(entry)
                         .and_modify(|p| *p = None)
-                        .or_insert(Some(key));
+                        .or_insert(Some(key.clone()));
                 }
             }
         }
         let mut pairs = before
             .into_iter()
-            .filter_map(|(entry, from)| Some((from?, (*after.get(&entry)?)?)))
+            .filter_map(|(entry, from)| Some((from?, after.get(&entry)?.clone()?)))
             .collect::<HashMap<_, _>>();
-        pairs.extend(recorded.iter().map(|(&from, &to)| (from, to)));
+        pairs.extend(recorded.iter().map(|(from, to)| (from.clone(), to.clone())));
         let mut swaps = Vec::new();
         for (start, chain) in deleted
             .into_iter()
             .map(|k| (k, true))
-            .chain(after.values().flatten().map(|&k| (k, false)))
+            .chain(after.values().flatten().map(|k| (k.clone(), false)))
         {
             let first = swaps.len();
-            let mut key = start;
+            let mut key = start.clone();
             while let Some(to) = pairs.remove(&key) {
-                swaps.push((key, to));
+                swaps.push((key, to.clone()));
                 key = to;
             }
             if key != start && !chain {
@@ -1911,34 +1919,33 @@ impl FileOrigins {
         swaps
     }
 
-    fn mixed_return(&self, path: Digest) -> bool {
-        self.displaced.contains(&path)
-            && self.exchanged.contains(&path)
-            && self.recorded.contains(&path)
+    fn mixed_return(&self, path: &RepoPath) -> bool {
+        self.displaced.contains(path)
+            && self.exchanged.contains(path)
+            && self.recorded.contains(path)
     }
 
     /// The original name of a file at this point in its history.
-    fn origin(&self, path: Digest) -> Digest {
+    fn origin(&self, path: RepoPath) -> RepoPath {
         match self.paths.get(&path) {
-            Some(&FileOrigin::Original(name)) => name,
+            Some(FileOrigin::Original(name)) => name.clone(),
             _ => path,
         }
     }
 
-    fn created_paths(&self) -> impl Iterator<Item = Digest> + '_ {
+    fn created_paths(&self) -> impl Iterator<Item = RepoPath> + '_ {
         self.paths
             .iter()
-            .filter_map(|(&key, origin)| (*origin == FileOrigin::Created).then_some(key))
+            .filter(|(_, origin)| **origin == FileOrigin::Created)
+            .map(|(key, _)| key.clone())
     }
 
     /// Pair each surviving original with the name it now has.
-    fn surviving_paths(&self) -> impl Iterator<Item = (Digest, Digest)> + Clone {
-        self.paths
-            .iter()
-            .filter_map(|(&path, origin)| match origin {
-                FileOrigin::Original(from) => Some((*from, path)),
-                _ => None,
-            })
+    fn surviving_paths(&self) -> impl Iterator<Item = (RepoPath, RepoPath)> + Clone {
+        self.paths.iter().filter_map(|(path, origin)| match origin {
+            FileOrigin::Original(from) => Some((from.clone(), path.clone())),
+            _ => None,
+        })
     }
 
     /// Remember ambiguous additions even if a later landing edits one copy.
@@ -1949,8 +1956,8 @@ impl FileOrigins {
         let mut additions = HashMap::new();
         for file in changes {
             if let (None, Some(entry)) = (file.old, file.new) {
-                let key = Recipe::key(&file.path);
-                if let Some(previous) = additions.insert(entry, key) {
+                let key = file.path.clone();
+                if let Some(previous) = additions.insert(entry, key.clone()) {
                     self.paths.entry(previous).or_insert(FileOrigin::Created);
                     self.paths.entry(key).or_insert(FileOrigin::Created);
                 }
@@ -1959,13 +1966,13 @@ impl FileOrigins {
     }
 
     /// Apply simultaneous renames using the names before this landing.
-    fn apply(&mut self, renames: impl Iterator<Item = (Digest, Digest)> + Clone) {
+    fn apply(&mut self, renames: impl Iterator<Item = (RepoPath, RepoPath)> + Clone) {
         let pairs = renames
             .clone()
             .map(|(from, to)| {
                 let origin = match self.paths.get(&from) {
                     Some(FileOrigin::Vacant) => FileOrigin::Created,
-                    Some(&origin) => origin,
+                    Some(origin) => origin.clone(),
                     None => FileOrigin::Original(from),
                 };
                 (to, origin)
@@ -2006,10 +2013,10 @@ impl FileOrigins {
         self.recorded.extend(other.recorded);
         self.displaced.extend(other.displaced);
         for (path, origin) in other.paths {
-            let old = self.paths.entry(path).or_insert(origin);
+            let old = self.paths.entry(path.clone()).or_insert(origin.clone());
             let shared = base
                 .and_then(|m| m.paths.get(&path))
-                .copied()
+                .cloned()
                 .unwrap_or(FileOrigin::Original(path));
             if *old == shared {
                 *old = origin;
@@ -2021,13 +2028,15 @@ impl FileOrigins {
 
     /// Match destination files to the editor's names through their common ancestor.
     /// Return the editor's names for files replaced on the destination.
-    fn relative_to(&mut self, source: &Self) -> HashSet<Digest> {
+    fn relative_to(&mut self, source: &Self) -> HashSet<RepoPath> {
         let mut names = HashMap::new();
-        for (&path, &origin) in &source.paths {
+        for (path, origin) in &source.paths {
             if let FileOrigin::Original(from) = origin {
-                names.insert(from, path);
+                names.insert(from.clone(), path.clone());
             }
-            self.paths.entry(path).or_insert(FileOrigin::Original(path));
+            self.paths
+                .entry(path.clone())
+                .or_insert_with(|| FileOrigin::Original(path.clone()));
         }
         for origin in self.paths.values_mut() {
             if let FileOrigin::Original(from) = origin {
@@ -2047,12 +2056,12 @@ impl FileOrigins {
     }
 
     /// Map renamed files to their base paths and replacements to themselves.
-    fn into_pairs(self) -> HashMap<Digest, Digest> {
+    fn into_pairs(self) -> HashMap<RepoPath, RepoPath> {
         self.paths
             .into_iter()
             .filter_map(|(to, origin)| match origin {
                 FileOrigin::Original(from) if from != to => Some((to, from)),
-                FileOrigin::Created | FileOrigin::Vacant => Some((to, to)),
+                FileOrigin::Created | FileOrigin::Vacant => Some((to.clone(), to)),
                 FileOrigin::Original(_) => None,
             })
             .collect()
@@ -2083,25 +2092,18 @@ impl<P: Platform> Snapshots<'_, P> {
     fn rewrote_move<E: From<StoreError>>(
         &mut self,
         (id, prior, tree): (RecordId, TreeId, TreeId),
-        (name, path): (Digest, &RepoPath),
+        (name, path): (RepoPath, &RepoPath),
         [old, input, source]: [Option<TreeEntry>; 3],
         t: &Transfer,
         need: &mut impl FnMut(RecordId, Vec<RepoPath>) -> Result<(), E>,
     ) -> Result<bool, E> {
-        let path = if name == Recipe::key(path) {
-            path.clone()
-        } else {
+        if &name != path {
             need(id, Vec::new())?;
-            let Some(file) = self
-                .store
-                .diff(prior, tree)?
-                .into_iter()
-                .find(|f| Recipe::key(&f.path) == name)
-            else {
+            if self.entry_at(prior, &name)? == self.entry_at(tree, &name)? {
                 return Ok(false);
-            };
-            file.path
-        };
+            }
+        }
+        let path = name;
         let new = self.historical_entry(id, tree, &path, need)?;
         let file = FileChange { path, old, new };
         Ok(file.may_change_block(self.store, t)?
@@ -2294,7 +2296,7 @@ impl<P: Platform> Store<P> {
         let changed: HashSet<_> = snapshots
             .diff_at(&RepoPath::root(), Some(onto), Some(merge.tree))?
             .into_iter()
-            .map(|change| Recipe::key(&change.path))
+            .map(|change| change.path.clone())
             .collect();
         let mut outstanding = HashSet::new();
         let mut absorbed = None;
@@ -2310,7 +2312,7 @@ impl<P: Platform> Store<P> {
                     None => absorbed.insert(
                         self.diff(base, onto)?
                             .into_iter()
-                            .map(|file| Recipe::key(&file.path))
+                            .map(|file| file.path.clone())
                             .collect::<HashSet<_>>(),
                     ),
                 };
@@ -2323,40 +2325,68 @@ impl<P: Platform> Store<P> {
             }
             outstanding.extend(group);
         }
-        let mut plan = Box::new(recipe.clone());
-        plan.steps.retain_mut(|step| {
-            if let Step::Move(t) = step {
-                let original = t.paths.clone();
-                for key in [&mut t.paths.from, &mut t.paths.to] {
-                    if let Some(path) = merge.renamed.get(key) {
-                        *key = Recipe::key(path);
-                    }
-                }
-                if t.paths != original {
-                    t.original.get_or_insert(original);
-                }
-            } else if let Step::WriteFrom(paths) = step {
-                if merge.absorbed.contains(&paths.to) && !outstanding.contains(&paths.from) {
-                    *step = Step::Write(paths.to);
-                } else if let Some(path) = merge.renamed.get(&paths.to) {
-                    paths.to = Recipe::key(path);
-                }
-            }
-            match step {
-                Step::Move(t) => changed.contains(&t.paths.to) || changed.contains(&t.paths.from),
-                Step::Rename(paths) => {
-                    outstanding.contains(&paths.from)
-                        || changed.contains(&paths.from) && changed.contains(&paths.to)
-                }
-                Step::WriteFrom(paths) => {
-                    outstanding.contains(&paths.from)
-                        || changed.contains(&paths.to)
-                        || changed.contains(&paths.from)
-                }
-                Step::Write(path) | Step::DeleteLines(path) => keep_chain || changed.contains(path),
-                Step::Resolve(_) => false,
-            }
+        let mut plan = Box::new(Recipe {
+            input: recipe.input,
+            digest: recipe.digest,
+            steps: Vec::with_capacity(recipe.steps.len()),
         });
+        for mut step in recipe.steps.iter().cloned() {
+            let path = match &mut step {
+                Step::Move(t) => {
+                    let original = t.paths.clone();
+                    for path in [&mut t.paths.from, &mut t.paths.to] {
+                        if let Some(new) = merge.renamed.get(path) {
+                            path.clone_from(new);
+                        }
+                    }
+                    if t.paths != original {
+                        t.original.get_or_insert(original);
+                    }
+                    if changed.contains(&t.paths.to) || changed.contains(&t.paths.from) {
+                        plan.steps.push(step);
+                    }
+                    continue;
+                }
+                Step::WriteFrom(p)
+                    if merge.absorbed.contains(&p.to) && !outstanding.contains(&p.from) =>
+                {
+                    p.to.clone()
+                }
+                Step::Rename(p) => {
+                    if outstanding.contains(&p.from)
+                        || changed.contains(&p.from) && changed.contains(&p.to)
+                    {
+                        plan.steps.push(step);
+                    }
+                    continue;
+                }
+                Step::WriteFrom(p) => {
+                    if let Some(new) = merge.renamed.get(&p.to) {
+                        p.to.clone_from(new);
+                    }
+                    if outstanding.contains(&p.from)
+                        || changed.contains(&p.to)
+                        || changed.contains(&p.from)
+                    {
+                        plan.steps.push(step);
+                    }
+                    continue;
+                }
+                Step::Write(w) | Step::DeleteLines(w) => w.path.clone(),
+                Step::Delete(path) => path.clone(),
+                Step::Resolve(_) => continue,
+            };
+            if keep_chain || changed.contains(&path) {
+                let entry = snapshots
+                    .entry_at(merge.tree, &path)?
+                    .and_then(TreeEntry::file);
+                match (entry, &mut step) {
+                    (Some(entry), Step::DeleteLines(w) | Step::Write(w)) => w.entry = entry,
+                    (entry, _) => step = Step::change(path, entry),
+                }
+                plan.steps.push(step);
+            }
+        }
         Ok(if !keep_chain && plan.steps.is_empty() {
             Work::Snapshot
         } else {
@@ -2373,16 +2403,10 @@ impl<P: Platform> Store<P> {
         after: TreeId,
         names: &Destinations,
         index: &mut RenameIndex,
-        history: Option<(&mut HashMap<Digest, Digest>, &mut u8)>,
+        history: Option<(&mut HashMap<RepoPath, RepoPath>, &mut u8)>,
     ) -> Result<RenamePairs, StoreError> {
         let changes = self.diff(before, after)?;
         let mut pairs = RenamePairs::default();
-        for file in &changes {
-            let key = Recipe::key(&file.path);
-            if names.contains_key(&key) || index.moved.contains(&key) {
-                index.known.insert(key, file.path.clone());
-            }
-        }
         let Some((renames, edits)) = history else {
             return Ok(index.renames(&changes, |_, key, file| {
                 file.new.is_none() && names.contains_key(key)
@@ -2391,23 +2415,23 @@ impl<P: Platform> Store<P> {
         if !renames.is_empty() {
             let by_path: HashMap<_, _> = changes
                 .iter()
-                .map(|file| (Recipe::key(&file.path), file))
+                .map(|file| (file.path.clone(), file))
                 .collect();
-            renames.retain(|&to, from| {
+            renames.retain(|to, from| {
                 let Some(source) = by_path.get(from).filter(|file| file.old.is_none()) else {
                     return false;
                 };
-                let destination = by_path.get(&to);
+                let destination = by_path.get(to);
                 if destination.is_some_and(|file| file.old == source.new) {
                     if index.reused(names, to) {
-                        pairs.push((to, to, MovePath::Possible));
+                        pairs.push((to.clone(), to.clone(), MovePath::Possible));
                     }
                     return true;
                 }
-                if names.contains_key(&to) {
-                    pairs.push((to, *from, MovePath::Exact));
+                if names.contains_key(to) {
+                    pairs.push((to.clone(), from.clone(), MovePath::Exact));
                     if destination.is_none_or(|file| file.new.is_some()) {
-                        pairs.push((to, to, MovePath::Exact));
+                        pairs.push((to.clone(), to.clone(), MovePath::Exact));
                     }
                 }
                 false
@@ -2421,7 +2445,7 @@ impl<P: Platform> Store<P> {
         let mut displaced = Vec::new();
         for file in &changes {
             if let Some(entry) = file.old
-                && let key = Recipe::key(&file.path)
+                && let key = file.path.clone()
                 && names.contains_key(&key)
                 && !renames.contains_key(&key)
                 && (file.new.is_some() || !older.contains(&entry.id))
@@ -2433,23 +2457,25 @@ impl<P: Platform> Store<P> {
                     }
                     index
                         .versions
-                        .extend(names[&key].iter().map(|(&name, &path)| {
-                            DestinationVersion::File {
-                                name,
-                                at: key,
-                                path,
-                                entry,
-                            }
-                        }));
+                        .extend(
+                            names[&key]
+                                .iter()
+                                .map(|(name, &path)| DestinationVersion::File {
+                                    name: name.clone(),
+                                    at: key.clone(),
+                                    path,
+                                    entry,
+                                }),
+                        );
                 }
-                if index.moved.iter().any(|&path| path != key) {
-                    displaced.push(key);
-                    pairs.push((key, key, MovePath::Exact));
+                if index.moved.iter().any(|path| *path != key) {
+                    displaced.push(key.clone());
+                    pairs.push((key.clone(), key.clone(), MovePath::Exact));
                     pairs.extend(
                         index
                             .moved
                             .iter()
-                            .map(|&path| (key, path, MovePath::Possible)),
+                            .map(|path| (key.clone(), path.clone(), MovePath::Possible)),
                     );
                 }
             }
@@ -2459,7 +2485,7 @@ impl<P: Platform> Store<P> {
         }
         if !displaced.is_empty() {
             for file in &changes {
-                let path = Recipe::key(&file.path);
+                let path = file.path.clone();
                 let evidence = if file.old.is_none() {
                     MovePath::Removed
                 } else if index.moved.contains(&path)
@@ -2469,12 +2495,11 @@ impl<P: Platform> Store<P> {
                 } else {
                     continue;
                 };
-                index.known.insert(path, file.path.clone());
                 pairs.extend(
                     displaced
                         .iter()
-                        .filter(|&&key| key != path)
-                        .map(|&key| (key, path, evidence)),
+                        .filter(|&key| *key != path)
+                        .map(|key| (key.clone(), path.clone(), evidence)),
                 );
             }
         }
@@ -2484,30 +2509,38 @@ impl<P: Platform> Store<P> {
         index.update(self, after)?;
         let mut touched = HashSet::new();
         for file in &changes {
-            let key = Recipe::key(&file.path);
-            touched.insert(key);
+            let key = file.path.clone();
+            touched.insert(key.clone());
             if let Some(entry) = file.old
                 && names.contains_key(&key)
                 && !renames.contains_key(&key)
                 && let Some(paths) = index.paths.get(&entry.id)
             {
                 if file.new.is_some() {
-                    pairs.push((key, key, MovePath::Exact));
-                } else if index.reused(names, key) {
-                    pairs.push((key, key, MovePath::Possible));
+                    pairs.push((key.clone(), key.clone(), MovePath::Exact));
+                } else if index.reused(names, &key) {
+                    pairs.push((key.clone(), key.clone(), MovePath::Possible));
                 }
-                pairs.extend(paths.iter().map(|&path| (key, path, MovePath::Exact)));
+                pairs.extend(
+                    paths
+                        .iter()
+                        .map(|path| (key.clone(), path.clone(), MovePath::Exact)),
+                );
             }
         }
         for id in older {
             let paths = &index.paths[&id];
             if paths.len() > 1 {
-                for &key in paths {
-                    if names.contains_key(&key)
-                        && !renames.contains_key(&key)
-                        && !touched.contains(&key)
+                for key in paths {
+                    if names.contains_key(key)
+                        && !renames.contains_key(key)
+                        && !touched.contains(key)
                     {
-                        pairs.extend(paths.iter().map(|&path| (key, path, MovePath::Exact)));
+                        pairs.extend(
+                            paths
+                                .iter()
+                                .map(|path| (key.clone(), path.clone(), MovePath::Exact)),
+                        );
                     }
                 }
             }
@@ -2589,7 +2622,7 @@ impl<P: Platform> Store<P> {
         stops: &HashSet<AcceptanceId>,
         fetch: &mut impl FnMut(ObjectId) -> Result<(), E>,
         need: &mut impl FnMut(RecordId, Vec<RepoPath>) -> Result<(), E>,
-    ) -> Result<HashMap<Digest, Digest>, E> {
+    ) -> Result<HashMap<RepoPath, RepoPath>, E> {
         if changes.paths.is_empty()
             && let incoming = self.get(id)?
             && incoming.body().path_changes != PathChanges::Unknown
@@ -2633,11 +2666,11 @@ impl<P: Platform> Store<P> {
         let renamed = history
             .paths
             .iter()
-            .filter_map(|(&to, &origin)| {
+            .filter_map(|(to, origin)| {
                 let FileOrigin::Original(from) = origin else {
                     return None;
                 };
-                (from != to).then_some((from, to))
+                (from != to).then_some((from.clone(), to.clone()))
             })
             .collect::<HashMap<_, _>>();
         if changes.paths.is_empty() && renamed.is_empty() {
@@ -2664,7 +2697,7 @@ impl<P: Platform> Store<P> {
             let other = history.paths.get(to);
             if changes.exchanged.contains(to)
                 && changes.recorded.contains(to)
-                && fork.is_some_and(|base| base.origin(*to) != *to)
+                && fork.is_some_and(|base| base.origin(to.clone()) != *to)
             {
                 *origin = FileOrigin::Created;
                 return true;
@@ -2674,7 +2707,7 @@ impl<P: Platform> Store<P> {
                     && let Some(original) = fork.paths.get(from)
                 {
                     return *original == FileOrigin::Created
-                        || *original != other.copied().unwrap_or(FileOrigin::Original(*to));
+                        || *original != other.cloned().unwrap_or(FileOrigin::Original(to.clone()));
                 }
                 *origin == FileOrigin::Created || other != Some(origin)
             })
@@ -2682,26 +2715,26 @@ impl<P: Platform> Store<P> {
         let mut names = HashMap::new();
         for fork in forks {
             let mut translated = HashSet::new();
-            for (&path, &origin) in &fork.paths {
+            for (path, origin) in &fork.paths {
                 if let FileOrigin::Original(from) = origin
-                    && let Some(&to) = renamed.get(&from)
+                    && let Some(to) = renamed.get(from).cloned()
                 {
                     translated.insert(from);
-                    if path != to {
-                        names.insert(path, to);
+                    if path != &to {
+                        names.insert(path.clone(), to);
                     }
                 }
             }
-            for (&from, &to) in &renamed {
-                if !translated.contains(&from) && !fork.paths.contains_key(&from) {
-                    names.insert(from, to);
+            for (from, to) in &renamed {
+                if !translated.contains(from) && !fork.paths.contains_key(from) {
+                    names.insert(from.clone(), to.clone());
                 }
             }
         }
         for (path, origin) in &mut changes.paths {
             if let FileOrigin::Original(from) = origin
-                && (path != from || fork.is_some_and(|base| base.origin(*path) != *path))
-                && let Some(&to) = names.get(from)
+                && (path != from || fork.is_some_and(|base| base.origin(path.clone()) != *path))
+                && let Some(to) = names.get(from).cloned()
             {
                 *from = to;
             }
@@ -2777,7 +2810,7 @@ impl<P: Platform> Store<P> {
                 node.revision = Some(r);
                 node.unmapped = drafts.unmapped;
                 node.folded = drafts.folded;
-                node.renames.extend(&node.folded.renames);
+                node.renames.extend(node.folded.renames.clone());
                 if let Work::Plan(recipe) = &other.work
                     && match plans {
                         AcceptedPlans::NamesOnly(_) => false,
@@ -2806,7 +2839,7 @@ impl<P: Platform> Store<P> {
                                     && removed
                                         .contains_key(&t.original.as_ref().unwrap_or(&t.paths).to)
                                 {
-                                    node.folded.created.insert(t.paths.to);
+                                    node.folded.created.insert(t.paths.to.clone());
                                 }
                             }
                         }
@@ -2841,8 +2874,8 @@ impl<P: Platform> Store<P> {
             let source = index.as_ref().and_then(|index| index.source.as_ref());
             for file in self.diff(base, tree)? {
                 if file.old.is_some() {
-                    let key = Recipe::key(&file.path);
-                    edited.insert(source.map_or(key, |names| names.origin(key)));
+                    let key = file.path.clone();
+                    edited.insert(source.map_or(key.clone(), |names| names.origin(key)));
                 }
             }
         }
@@ -2900,7 +2933,7 @@ impl<P: Platform> Store<P> {
                             }
                             ancestors.extend(&previous.parents);
                             for input in previous.input_origins.values_mut() {
-                                if let Some(&name) = names.get(input) {
+                                if let Some(name) = names.get(input).cloned() {
                                     *input = name;
                                 }
                             }
@@ -2922,9 +2955,10 @@ impl<P: Platform> Store<P> {
                     if let Step::Move(t) = step {
                         for input in std::iter::once(&t.paths)
                             .chain(&t.original)
-                            .flat_map(|paths| [paths.from, paths.to])
+                            .flat_map(|paths| [paths.from.clone(), paths.to.clone()])
                         {
-                            node.input_origins.insert(input, result.origin(input));
+                            node.input_origins
+                                .insert(input.clone(), result.origin(input));
                         }
                     }
                 }
@@ -2959,13 +2993,13 @@ impl<P: Platform> Store<P> {
                     }
                     for change in &changes {
                         if change.old.is_none()
-                            && let key = Recipe::key(&change.path)
+                            && let key = change.path.clone()
                             && (sources.contains(&key) || result.paths.contains_key(&key))
                         {
                             result.paths.insert(key, FileOrigin::Created);
                         }
                     }
-                    for &(from, _) in &swaps {
+                    for (from, _) in swaps.iter().cloned() {
                         result.exchanged.insert(result.origin(from));
                     }
                 }
@@ -2978,21 +3012,21 @@ impl<P: Platform> Store<P> {
             for (from, to) in node.renamed_paths() {
                 let origin = result.origin(from);
                 if let Some(names) = node.folded.manual.get(&to) {
-                    result.exchanged.insert(origin);
-                    if to != origin && names.contains(&origin) && result.mixed_return(origin) {
+                    result.exchanged.insert(origin.clone());
+                    if to != origin && names.contains(&origin) && result.mixed_return(&origin) {
                         disputed.push(origin);
                     }
                 } else {
                     result.recorded.insert(origin);
                 }
             }
-            let renames = node.renamed_paths().chain(swaps.iter().copied());
+            let renames = node.renamed_paths().chain(swaps.iter().cloned());
             for (from, to) in renames.clone() {
-                if result.origin(from) != to {
+                if result.origin(from.clone()) != to {
                     result.displaced.insert(to);
                 }
                 if result.paths.get(&from) == Some(&FileOrigin::Created)
-                    && result.mixed_return(from)
+                    && result.mixed_return(&from)
                 {
                     disputed.push(from);
                 }
@@ -3002,39 +3036,39 @@ impl<P: Platform> Store<P> {
             let comparing_targets = index
                 .as_ref()
                 .is_none_or(|i| i.track_sources || i.source.is_some());
-            for &key in node.folded.created.iter().chain(
+            for key in node.folded.created.iter().chain(
                 node.folded
                     .restored
                     .iter()
                     .filter(|key| comparing_targets || sources.contains(*key)),
             ) {
-                result.paths.insert(key, FileOrigin::Created);
-                result.displaced.insert(key);
+                result.paths.insert(key.clone(), FileOrigin::Created);
+                result.displaced.insert(key.clone());
             }
-            let joined = (node.parents.len() > 1).then(|| result.displaced.iter().copied());
+            let joined = (node.parents.len() > 1).then(|| result.displaced.iter().cloned());
             for to in renames
                 .map(|(_, to)| to)
                 .chain(joined.into_iter().flatten())
             {
-                if result.paths.get(&to) == Some(&FileOrigin::Original(to))
-                    && result.mixed_return(to)
+                if result.paths.get(&to) == Some(&FileOrigin::Original(to.clone()))
+                    && result.mixed_return(&to)
                 {
                     result.paths.insert(to, FileOrigin::Created);
                 }
             }
             node.unmapped.extend(disputed);
             for (_, to) in swaps {
-                let origin = result.origin(to);
+                let origin = result.origin(to.clone());
                 if let Some(input) = node.input_origins.get_mut(&to) {
-                    *input = origin;
-                    if let Some(from) = node.rename_source(to) {
+                    *input = origin.clone();
+                    if let Some(from) = node.rename_source(&to) {
                         node.input_origins.insert(from, origin);
                     }
                 }
             }
             for change in &changes {
                 if change.old.is_none() || change.new.is_none() {
-                    let key = Recipe::key(&change.path);
+                    let key = change.path.clone();
                     if change.new.is_none()
                         && !earlier.is_empty()
                         && node.path_changes == PathChanges::Unknown
@@ -3043,7 +3077,7 @@ impl<P: Platform> Store<P> {
                         && original != change.old
                         && original != snapshots.entry_at(tree, &change.path)?
                     {
-                        edited.insert(key);
+                        edited.insert(key.clone());
                     }
                     if change.new.is_none()
                         && (trace_names
@@ -3274,7 +3308,7 @@ impl<P: Platform> Store<P> {
                                         && index.moved.contains(key)
                                         && !sources.contains(key)
                                 }) {
-                                    node.draft_names.push((to, from));
+                                    node.draft_names.push((to.clone(), from.clone()));
                                     if !node.renamed_paths().any(|(key, _)| key == from) {
                                         let final_name = node
                                             .renamed_paths()
@@ -3291,19 +3325,19 @@ impl<P: Platform> Store<P> {
                             node.deleted = changes
                                 .iter()
                                 .filter(|file| file.new.is_none())
-                                .map(|file| Recipe::key(&file.path))
-                                .filter(|&key| !node.renamed_paths().any(|(from, _)| from == key))
+                                .map(|file| file.path.clone())
+                                .filter(|key| !node.renamed_paths().any(|(from, _)| from == *key))
                                 .collect();
                         }
                         if index.track_sources {
                             let renamed: HashMap<_, _> = node.renamed_paths().collect();
                             let outputs: HashMap<_, _> = changes
                                 .iter()
-                                .map(|file| (Recipe::key(&file.path), file.new))
+                                .map(|file| (file.path.clone(), file.new))
                                 .collect();
                             node.staging
                                 .extend(changes.into_iter().filter_map(|mut file| {
-                                    let key = Recipe::key(&file.path);
+                                    let key = file.path.clone();
                                     if !index.moved.contains(&key) || file.old.is_none() {
                                         return None;
                                     }
@@ -3331,15 +3365,15 @@ impl<P: Platform> Store<P> {
     /// Compare a move against the file at its new name, keeping the base path
     /// as the lookup key. A shared rename can shadow only an unchanged file.
     fn renamed_entry(
-        files: &mut HashMap<Digest, FileChange>,
-        from: Digest,
-        to: Digest,
+        files: &mut HashMap<RepoPath, FileChange>,
+        from: &RepoPath,
+        to: &RepoPath,
         unchanged_only: bool,
     ) {
-        if let Some(dst) = files.get(&to)
+        if let Some(dst) = files.get(to)
             && dst.old.is_none()
             && let Some(entry) = dst.new
-            && let Some(src) = files.get_mut(&from)
+            && let Some(src) = files.get_mut(from)
             && src.new.is_none()
             && (!unchanged_only || src.old == Some(entry))
         {
@@ -3353,9 +3387,9 @@ impl<P: Platform> Store<P> {
         &self,
         merge: &mut Merge,
         [base, source, onto]: [TreeId; 3],
-        pending: &HashMap<Digest, Digest>,
-        landed: &HashMap<Digest, Digest>,
-        replay: impl Fn(Digest) -> bool,
+        pending: &HashMap<RepoPath, RepoPath>,
+        landed: &HashMap<RepoPath, RepoPath>,
+        replay: impl Fn(RepoPath) -> bool,
     ) -> Result<(), StoreError> {
         let mut agreed = BTreeMap::new();
         let mut changes = None;
@@ -3363,7 +3397,7 @@ impl<P: Platform> Store<P> {
         let mut renamed = HashMap::new();
         let mut snapshots = Snapshots::new(self);
         for path in merge.conflicts.paths() {
-            let key = Recipe::key(&path);
+            let key = path.clone();
             if let Some(from) = pending.get(&key)
                 && landed.get(&key) == Some(from)
                 && let Some(file) = self.indexed_changes(&mut changes, base, source)?.get(from)
@@ -3388,7 +3422,7 @@ impl<P: Platform> Store<P> {
             let target = (onto, source, landed, &mut accepted);
             let other = (source, onto, pending, &mut changes);
             for (tree, edited, origins, cache) in
-                std::iter::once(target).chain(replay(key).then_some(other))
+                std::iter::once(target).chain(replay(key.clone()).then_some(other))
             {
                 if origins.is_empty() || snapshots.entry_at(tree, &path)?.is_some() {
                     continue;
@@ -3400,12 +3434,12 @@ impl<P: Platform> Store<P> {
                     continue;
                 }
                 let files = self.indexed_changes(cache, base, tree)?;
-                if let Some((_, file)) = TransferHistory::renamed(origins, key, files)
+                if let Some((_, file)) = TransferHistory::renamed(origins, &key, files)
                     && file.new == Some(old)
                     && snapshots.entry_at(edited, &file.path)?.is_none()
                 {
                     if tree == onto {
-                        renamed.insert(key, file.path.clone());
+                        renamed.insert(key.clone(), file.path.clone());
                     }
                     agreed.insert(path.clone(), None);
                     agreed.insert(file.path.clone(), Some(edit));
@@ -3471,17 +3505,22 @@ impl<P: Platform> Store<P> {
             let changed = self
                 .diff(source, onto)?
                 .into_iter()
-                .map(|file| Recipe::key(&file.path))
+                .map(|file| file.path.clone())
                 .collect::<HashSet<_>>();
             let untouched = |from, to| !changed.contains(&from) && !changed.contains(&to);
-            shared = pending.iter().all(|(&to, &from)| untouched(from, to))
-                && moves.iter().all(|t| untouched(t.paths.from, t.paths.to));
+            shared = pending
+                .iter()
+                .all(|(to, from)| untouched(from.clone(), to.clone()))
+                && moves
+                    .iter()
+                    .all(|t| untouched(t.paths.from.clone(), t.paths.to.clone()));
         }
         if shared {
             merge.absorbed.extend(
                 pending
                     .iter()
-                    .filter_map(|(&to, &from)| (to != from).then_some(to)),
+                    .filter(|(to, from)| to != from)
+                    .map(|(to, _)| to.clone()),
             );
         }
         let same_moves = shared
@@ -3500,7 +3539,7 @@ impl<P: Platform> Store<P> {
                 Ok::<_, StoreError>(
                     self.diff(base, tree)?
                         .into_iter()
-                        .map(|file| (Recipe::key(&file.path), file))
+                        .map(|file| (file.path.clone(), file))
                         .collect::<HashMap<_, _>>(),
                 )
             };
@@ -3517,10 +3556,8 @@ impl<P: Platform> Store<P> {
                     .iter()
                     .flat_map(|n| n.input_origins.values())
                     .collect();
-                for (&to, &from) in names {
-                    if peer.get(&to) == Some(&from)
-                        || !moved.contains(&from) && !moved.contains(&to)
-                    {
+                for (to, from) in names {
+                    if peer.get(to) == Some(from) || !moved.contains(from) && !moved.contains(to) {
                         Self::renamed_entry(edits, from, to, true);
                     }
                 }
@@ -3638,7 +3675,7 @@ impl<P: Platform> Store<P> {
         let changes = self
             .diff(base, source)?
             .into_iter()
-            .map(|file| (Recipe::key(&file.path), file))
+            .map(|file| (file.path.clone(), file))
             .collect();
         let (_, paths) =
             self.rename_chains(&pending, &landed, &changes, [base, onto], true, None)?;
@@ -3751,8 +3788,10 @@ impl<P: Platform> Store<P> {
                 if let Some(base) = shared
                     && !undos.is_empty()
                 {
-                    for &key in base.paths.keys() {
-                        side.paths.entry(key).or_insert(FileOrigin::Original(key));
+                    for key in base.paths.keys().cloned() {
+                        side.paths
+                            .entry(key.clone())
+                            .or_insert(FileOrigin::Original(key));
                     }
                 }
                 merged.join(side, shared);
@@ -3792,7 +3831,7 @@ impl<P: Platform> Store<P> {
                     && save.work != prior.work
                 {
                     if !reverted.contains(&id) {
-                        edits.record(plan, |key| names.origin(*key));
+                        edits.record(plan, |key| names.origin(key.clone()));
                     }
                     names.apply(FileOrigins::rename_pairs(plan));
                     if save.base != saves[&base].base {
@@ -3807,12 +3846,14 @@ impl<P: Platform> Store<P> {
                             .steps
                             .iter()
                             .flat_map(|step| match step {
-                                Step::Move(t) => [Some(t.paths.from), Some(t.paths.to)],
-                                Step::WriteFrom(p) | Step::Rename(p) => [Some(p.to), None],
+                                Step::Move(t) => {
+                                    [Some(t.paths.from.clone()), Some(t.paths.to.clone())]
+                                }
+                                Step::WriteFrom(p) | Step::Rename(p) => [Some(p.to.clone()), None],
                                 _ => [None, None],
                             })
                             .flatten()
-                            .map(|key| (key, names.origin(key)))
+                            .map(|key| (key.clone(), names.origin(key)))
                             .collect();
                         history.moves.push(BranchMove {
                             id,
@@ -3826,7 +3867,7 @@ impl<P: Platform> Store<P> {
                     need(RecordId::Revision(parent), Vec::new())?;
                     need(RecordId::Revision(id), Vec::new())?;
                     for file in self.diff(prior.snapshot, save.snapshot)? {
-                        let key = Recipe::key(&file.path);
+                        let key = file.path.clone();
                         if file.new.is_none() {
                             names.paths.insert(key, FileOrigin::Vacant);
                             continue;
@@ -3845,7 +3886,7 @@ impl<P: Platform> Store<P> {
                         {
                             continue;
                         }
-                        names.paths.insert(key, FileOrigin::Created);
+                        names.paths.insert(key.clone(), FileOrigin::Created);
                         if original == file.new
                             && !renamed.contains(&key)
                             && matches!(&save.work, Work::Plan(plan) if plan.digest == Recipe::snapshot_digest(save.snapshot))
@@ -3870,15 +3911,15 @@ impl<P: Platform> Store<P> {
     fn saved_versions<E: From<StoreError>>(
         &self,
         node: &MoveSnapshot,
-        names: &HashMap<AcceptanceId, Digest>,
+        names: &HashMap<AcceptanceId, RepoPath>,
         fetch: &mut impl FnMut(ObjectId) -> Result<(), E>,
         need: &mut impl FnMut(RecordId, Vec<RepoPath>) -> Result<(), E>,
-    ) -> Result<Vec<(RecordId, TreeId, Digest)>, E> {
+    ) -> Result<Vec<(RecordId, TreeId, RepoPath)>, E> {
         let mut saves = Vec::new();
         let Some(id) = node.revision else {
             return Ok(saves);
         };
-        let mut name = names[&node.id];
+        let mut name = names[&node.id].clone();
         let mut revision = self.get_or_fetch(id, fetch)?;
         while let Some(ReplayParent {
             id: parent,
@@ -3893,28 +3934,28 @@ impl<P: Platform> Store<P> {
                 && let origin_shared::Base::Acceptance(onto) = revision.base
                 && names.get(&onto) == Some(&name)
                 && let origin_shared::Base::Acceptance(base) = previous.base
-                && let Some(&prior) = names.get(&base)
+                && let Some(prior) = names.get(&base).cloned()
             {
                 if name != prior
                     && self
                         .rewind_names((&previous, Some(parent)), None, fetch, need)?
-                        .origin(prior)
+                        .origin(prior.clone())
                         != name
                 {
                     name = prior;
                 }
             } else if let Some(history) = converged {
-                if let Some((from, _)) = history.pairs.into_iter().find(|&(_, to)| to == name) {
+                if let Some((from, _)) = history.pairs.into_iter().find(|(_, to)| *to == name) {
                     name = from;
                 }
             } else if let Work::Plan(plan) = &revision.work
                 && plan.input == previous.snapshot
-                && let Some((from, _)) = FileOrigins::rename_pairs(plan).find(|&(_, to)| to == name)
+                && let Some((from, _)) = FileOrigins::rename_pairs(plan).find(|(_, to)| *to == name)
             {
                 name = from;
             }
             if previous.snapshot != revision.snapshot {
-                saves.push((RecordId::Revision(parent), previous.snapshot, name));
+                saves.push((RecordId::Revision(parent), previous.snapshot, name.clone()));
             }
             revision = previous;
         }
@@ -3927,8 +3968,8 @@ impl<P: Platform> Store<P> {
         &self,
         [base, onto]: [TreeId; 2],
         nodes: &[MoveSnapshot],
-        origins: &HashMap<Digest, Digest>,
-        changes: &HashMap<Digest, FileChange>,
+        origins: &HashMap<RepoPath, RepoPath>,
+        changes: &HashMap<RepoPath, FileChange>,
         peer: impl Iterator<Item = (TreeId, &'a Transfer)>,
         (fetch, need): (
             &mut impl FnMut(ObjectId) -> Result<(), E>,
@@ -3943,7 +3984,7 @@ impl<P: Platform> Store<P> {
                 continue;
             }
             replacements
-                .entry(t.original.as_ref().unwrap_or(&t.paths).to)
+                .entry(t.original.as_ref().unwrap_or(&t.paths).to.clone())
                 .or_insert_with(HashSet::new)
                 .insert((input, t));
         }
@@ -3951,8 +3992,8 @@ impl<P: Platform> Store<P> {
         let mut renamed = HashMap::new();
         if !origins.is_empty() {
             for file in self.diff(base, onto)? {
-                let key = Recipe::key(&file.path);
-                if let Some(&from) = origins.get(&key)
+                let key = file.path.clone();
+                if let Some(from) = origins.get(&key).cloned()
                     && key != from
                     && file.new.is_some()
                 {
@@ -3974,15 +4015,15 @@ impl<P: Platform> Store<P> {
                     }
                 }
             }
-            for (&key, &input) in &node.cuts {
-                if let Some(file) = changes.get(&key)
+            for (key, &input) in &node.cuts {
+                if let Some(file) = changes.get(key)
                     && let [parent] = node.parents[..]
                     && self.get(parent)?.body().state == input
                 {
                     need(RecordId::Acceptance(parent), Vec::new())?;
                     need(RecordId::Acceptance(node.id), Vec::new())?;
                     cuts.insert((
-                        key,
+                        key.clone(),
                         snapshots.entry_at(input, &file.path)?,
                         snapshots.entry_at(node.tree, &file.path)?,
                     ));
@@ -4019,16 +4060,16 @@ impl<P: Platform> Store<P> {
                 let Step::Move(t) = step else { continue };
                 let original = originals_by_move.next().flatten();
                 let paths = t.original.as_ref().unwrap_or(&t.paths);
-                let origin = |path| node.input_origins.get(&path).copied().unwrap_or(path);
-                let original_key = origin(paths.to);
-                let key = if let Some(from) = node.rename_source(t.paths.to) {
+                let origin = |path| node.input_origins.get(&path).cloned().unwrap_or(path);
+                let original_key = origin(paths.to.clone());
+                let key = if let Some(from) = node.rename_source(&t.paths.to) {
                     origin(from)
                 } else if renamed.contains_key(&original_key)
                     || node.renames.contains_key(&t.paths.to)
                 {
                     original_key
                 } else {
-                    origin(t.paths.to)
+                    origin(t.paths.to.clone())
                 };
                 let mut initial = |input,
                                    file: &FileChange,
@@ -4038,7 +4079,7 @@ impl<P: Platform> Store<P> {
                     let Some(record) = input_record()? else {
                         return Ok(file.old);
                     };
-                    let path = if input == Recipe::key(&file.path) {
+                    let path = if input == file.path {
                         &file.path
                     } else {
                         need(record, Vec::new())?;
@@ -4049,11 +4090,12 @@ impl<P: Platform> Store<P> {
                     snapshots.historical_entry(record, plan.input, path, need)
                 };
                 if let Some(source) = changes
-                    .get(&origin(paths.from))
-                    .or_else(|| changes.get(&origin(t.paths.from)))
+                    .get(&origin(paths.from.clone()))
+                    .or_else(|| changes.get(&origin(t.paths.from.clone())))
                     .or_else(|| changes.get(&t.paths.from))
                 {
-                    let original = initial(paths.from, source, &source.path, &mut snapshots)?;
+                    let original =
+                        initial(paths.from.clone(), source, &source.path, &mut snapshots)?;
                     let shared = if t.replaced > 0 {
                         replacements
                             .get(&key)
@@ -4062,12 +4104,10 @@ impl<P: Platform> Store<P> {
                         let path = renamed.get(&key).unwrap_or(&dst.path);
                         let insertion = FileChange {
                             old: snapshots.entry_at(onto, path)?,
-                            new: changes
-                                .get(&Recipe::key(path))
-                                .map_or(dst.new, |file| file.new),
+                            new: changes.get(path).map_or(dst.new, |file| file.new),
                             ..dst.clone()
                         };
-                        let initial = initial(paths.to, dst, &dst.path, &mut snapshots)?;
+                        let initial = initial(paths.to.clone(), dst, &dst.path, &mut snapshots)?;
                         (insertion.old == insertion.new
                             && insertions.contains(&(plan.input, t))
                             && source.new == snapshots.entry_at(onto, &source.path)?
@@ -4146,7 +4186,7 @@ impl<P: Platform> Store<P> {
                     new: snapshots.entry_at(onto, dest)?,
                 };
                 let mut other = file.clone();
-                let input = initial(paths.to, file, dest, &mut snapshots)?;
+                let input = initial(paths.to.clone(), file, dest, &mut snapshots)?;
                 let source = if input != landed.old
                     && landed.new != other.new
                     && let Some(record) = input_record()?
@@ -4190,16 +4230,17 @@ impl<P: Platform> Store<P> {
                     restored = Restoration::Disputed;
                 }
                 if restored == Restoration::CheckHistory {
-                    let mut names = HashMap::from([(node.id, t.paths.to)]);
+                    let mut names = HashMap::from([(node.id, t.paths.to.clone())]);
                     'history: for later in &nodes[i + 1..] {
-                        let Some(&from) = later.parents.iter().find_map(|p| names.get(p)) else {
+                        let Some(from) = later.parents.iter().find_map(|p| names.get(p)).cloned()
+                        else {
                             continue;
                         };
                         let name = later
                             .renamed_paths()
                             .find_map(|(old, to)| (old == from).then_some(to))
                             .unwrap_or(from);
-                        names.insert(later.id, name);
+                        names.insert(later.id, name.clone());
                         let saves = self.saved_versions(later, &names, fetch, need)?;
                         let accepted = (later.tree != onto && later.tree != tree).then_some((
                             RecordId::Acceptance(later.id),
@@ -4240,7 +4281,7 @@ impl<P: Platform> Store<P> {
                         self,
                         [other.old, other.new],
                         t,
-                        !cuts.contains(&(t.paths.to, later.old, later.new)),
+                        !cuts.contains(&(t.paths.to.clone(), later.old, later.new)),
                     )?
                     && !other.keeps_replacement(self, &replacement)?
                 {
@@ -4257,7 +4298,7 @@ impl<P: Platform> Store<P> {
         &self,
         base: TreeId,
         pending: &Recipe,
-        origins: &HashMap<Digest, Digest>,
+        origins: &HashMap<RepoPath, RepoPath>,
         nodes: &[MoveSnapshot],
     ) -> Result<bool, StoreError> {
         if pending.input != base {
@@ -4294,7 +4335,7 @@ impl<P: Platform> Store<P> {
         base: TreeId,
         node: &MoveSnapshot,
         plan: &Recipe,
-        names: &HashMap<Digest, Digest>,
+        names: &HashMap<RepoPath, RepoPath>,
     ) -> Result<Option<Vec<Transfer>>, StoreError> {
         let mut inputs = None;
         let files = self.indexed_changes(&mut inputs, base, plan.input)?;
@@ -4302,7 +4343,7 @@ impl<P: Platform> Store<P> {
         for mut t in Self::input_transfers(plan) {
             for path in [&mut t.paths.from, &mut t.paths.to] {
                 if let Some(file) = files.get(path) {
-                    let Some(&from) = names.get(path) else {
+                    let Some(from) = names.get(path).cloned() else {
                         return Ok(None);
                     };
                     if file.old.is_some()
@@ -4344,9 +4385,9 @@ impl<P: Platform> Store<P> {
             if let Step::Move(t) = step {
                 for paths in std::iter::once(&t.paths).chain(&t.original) {
                     destinations
-                        .entry(paths.to)
+                        .entry(paths.to.clone())
                         .or_default()
-                        .insert(t.paths.to, MovePath::Exact);
+                        .insert(t.paths.to.clone(), MovePath::Exact);
                 }
             }
         }
@@ -4366,23 +4407,12 @@ impl<P: Platform> Store<P> {
             }
         };
         let mut index = RenameIndex::default();
-        if let Some(plan) = plan.filter(|_| !destinations.is_empty()) {
+        if !destinations.is_empty() {
             for (old, name, _) in
                 self.destination_renames(base_tree, onto, &destinations, &mut index, None)?
             {
                 destinations.remove(&old);
-                destinations.insert(name, HashMap::from([(name, MovePath::Exact)]));
-            }
-            if destinations
-                .keys()
-                .any(|key| !index.known.contains_key(key))
-            {
-                for file in self.diff(plan.input, revision.snapshot)? {
-                    let key = Recipe::key(&file.path);
-                    if destinations.contains_key(&key) {
-                        index.known.insert(key, file.path);
-                    }
-                }
+                destinations.insert(name.clone(), HashMap::from([(name, MovePath::Exact)]));
             }
         }
         let mut inherited = HashSet::new();
@@ -4446,20 +4476,20 @@ impl<P: Platform> Store<P> {
             let mut changes: HashMap<_, _> = self
                 .diff(base_tree, revision.snapshot)?
                 .into_iter()
-                .map(|file| (Recipe::key(&file.path), file))
+                .map(|file| (file.path.clone(), file))
                 .collect();
             if let Work::Plan(pending) = &revision.work {
                 let moved: HashSet<_> = pending
                     .steps
                     .iter()
                     .filter_map(|s| match s {
-                        Step::Move(t) => Some(t.paths.to),
+                        Step::Move(t) => Some(t.paths.to.clone()),
                         _ => None,
                     })
                     .collect();
                 for (from, to) in FileOrigins::rename_pairs(pending) {
                     if !moved.contains(&to) || result.origins.get(&to) == Some(&from) {
-                        Self::renamed_entry(&mut changes, from, to, false);
+                        Self::renamed_entry(&mut changes, &from, &to, false);
                     }
                 }
             }
@@ -4477,9 +4507,7 @@ impl<P: Platform> Store<P> {
             result.replacement_conflicts.extend(
                 self.diff(base_tree, revision.snapshot)?
                     .into_iter()
-                    .filter(|file| {
-                        file.old.is_some() && replaced.contains(&Recipe::key(&file.path))
-                    })
+                    .filter(|file| file.old.is_some() && replaced.contains(&file.path))
                     .map(|file| file.path),
             );
         }
@@ -4493,7 +4521,11 @@ impl<P: Platform> Store<P> {
         let aliases: Vec<_> = result
             .origins
             .iter()
-            .filter_map(|(&to, from)| destinations.get(from).map(|paths| (to, paths.clone())))
+            .filter_map(|(to, from)| {
+                destinations
+                    .get(from)
+                    .map(|paths| (to.clone(), paths.clone()))
+            })
             .collect();
         for (to, paths) in aliases {
             MovePath::Exact.extend(&mut destinations, to, &paths);
@@ -4560,18 +4592,15 @@ impl<P: Platform> Store<P> {
                     )?;
                     if !aliases.is_empty() {
                         let mut paths = Aliases::new();
-                        for &(from, to) in &aliases {
-                            paths
-                                .entry(from)
-                                .or_default()
-                                .insert(to, index.known.get(&to).cloned());
+                        for (from, to) in aliases.iter().cloned() {
+                            paths.entry(from).or_default().insert(to);
                         }
                         index.versions.push(DestinationVersion::Renamed(paths));
                     }
-                    for &(to, from) in &node.writes {
+                    for (to, from) in node.writes.iter().cloned() {
                         if branch.contains_key(&to) {
-                            pairs.push((to, from, MovePath::Exact));
-                            pairs.push((to, to, MovePath::Exact));
+                            pairs.push((to.clone(), from, MovePath::Exact));
+                            pairs.push((to.clone(), to, MovePath::Exact));
                         }
                     }
                     if !index.missing.is_empty() {
@@ -4657,10 +4686,10 @@ impl<P: Platform> Store<P> {
         names: &Destinations,
         intermediate: Option<usize>,
         (differences, replacements): (
-            Option<&HashMap<Digest, FileChange>>,
-            &HashMap<Digest, Digest>,
+            Option<&HashMap<RepoPath, FileChange>>,
+            &HashMap<RepoPath, RepoPath>,
         ),
-        moves: &mut HashMap<Digest, Vec<RecordedMove>>,
+        moves: &mut HashMap<RepoPath, Vec<RecordedMove>>,
     ) -> Result<Option<TreeId>, StoreError> {
         let Work::Plan(mut plan) = other.work else {
             return Ok(None);
@@ -4678,7 +4707,7 @@ impl<P: Platform> Store<P> {
                 ),
             ] {
                 if a != b {
-                    changed.extend(self.diff(a, b)?.iter().map(|file| Recipe::key(&file.path)));
+                    changed.extend(self.diff(a, b)?.iter().map(|file| file.path.clone()));
                 }
             }
             plan.steps.retain(|step| {
@@ -4710,7 +4739,7 @@ impl<P: Platform> Store<P> {
             let base = self.base_snapshot(other.base)?;
             for change in self.diff(other.snapshot, base)? {
                 files
-                    .entry(Recipe::key(&change.path))
+                    .entry(change.path.clone())
                     .or_insert_with(|| change.unchanged());
             }
         }
@@ -4722,7 +4751,7 @@ impl<P: Platform> Store<P> {
                 let Some(destinations) = names.get(&t.paths.to) else {
                     continue;
                 };
-                let input_path = t.original.as_ref().unwrap_or(&t.paths).to;
+                let input_path = t.original.as_ref().unwrap_or(&t.paths).to.clone();
                 let mut recorded = RecordedMove {
                     path: MovePath::Exact,
                     source: file.clone(),
@@ -4733,12 +4762,12 @@ impl<P: Platform> Store<P> {
                     snapshot: other.snapshot,
                     intermediate,
                 };
-                for (&destination, &path) in destinations {
+                for (destination, &path) in destinations {
                     recorded.path = path;
                     let pending = replacements
-                        .get(&destination)
-                        .copied()
-                        .unwrap_or(destination);
+                        .get(destination)
+                        .cloned()
+                        .unwrap_or_else(|| destination.clone());
                     recorded.inputs = differences.and_then(|files| files.get(&pending)).cloned();
                     if pending != input_path
                         && let Some(input) = &mut recorded.inputs
@@ -4746,7 +4775,10 @@ impl<P: Platform> Store<P> {
                     {
                         input.new = peer.new;
                     }
-                    moves.entry(destination).or_default().push(recorded.clone());
+                    moves
+                        .entry(destination.clone())
+                        .or_default()
+                        .push(recorded.clone());
                 }
             }
         }
@@ -4760,13 +4792,13 @@ impl<P: Platform> Store<P> {
     /// replacements to `reconcile_drafts` so text conflicts keep their blocks.
     fn rename_chains(
         &self,
-        pending: &HashMap<Digest, Digest>,
-        landed: &HashMap<Digest, Digest>,
-        changes: &HashMap<Digest, FileChange>,
+        pending: &HashMap<RepoPath, RepoPath>,
+        landed: &HashMap<RepoPath, RepoPath>,
+        changes: &HashMap<RepoPath, FileChange>,
         [base, onto]: [TreeId; 2],
         complete_history: bool,
-        deferred: Option<&HashSet<Digest>>,
-    ) -> Result<(HashSet<Digest>, Vec<RepoPath>), StoreError> {
+        deferred: Option<&HashSet<RepoPath>>,
+    ) -> Result<(HashSet<RepoPath>, Vec<RepoPath>), StoreError> {
         let mut handled = HashSet::new();
         let mut conflicts = Vec::new();
         if pending.is_empty() && landed.is_empty() {
@@ -4775,25 +4807,27 @@ impl<P: Platform> Store<P> {
         let target: HashMap<_, _> = self
             .diff(base, onto)?
             .into_iter()
-            .map(|file| (Recipe::key(&file.path), file))
+            .map(|file| (file.path.clone(), file))
             .collect();
-        let live = |pairs: &HashMap<Digest, Digest>,
-                    own: &HashMap<Digest, FileChange>,
-                    edits: &HashMap<Digest, FileChange>| {
+        let live = |pairs: &HashMap<RepoPath, RepoPath>,
+                    own: &HashMap<RepoPath, FileChange>,
+                    edits: &HashMap<RepoPath, FileChange>| {
             pairs
                 .iter()
-                .filter_map(|(&to, &from)| {
-                    let source = own.get(&from).or_else(|| edits.get(&from));
-                    let gone = own.get(&to).map_or_else(
-                        || edits.get(&to).is_some_and(|c| c.old.is_none()),
+                .filter_map(|(to, from)| {
+                    let source = own.get(from).or_else(|| edits.get(from));
+                    let gone = own.get(to).map_or_else(
+                        || edits.get(to).is_some_and(|c| c.old.is_none()),
                         |c| c.new.is_none(),
                     );
                     if gone {
                         None
                     } else if source.is_some_and(|c| c.old.is_none()) {
-                        own.get(&to).filter(|c| c.old.is_some()).map(|_| (to, to))
+                        own.get(to)
+                            .filter(|c| c.old.is_some())
+                            .map(|_| (to.clone(), to.clone()))
                     } else {
-                        Some((to, from))
+                        Some((to.clone(), from.clone()))
                     }
                 })
                 .collect::<HashMap<_, _>>()
@@ -4821,13 +4855,19 @@ impl<P: Platform> Store<P> {
             (&accepted, &local, pending, &target, changes, false),
         ] {
             let mut destinations = HashMap::new();
-            for (&to, &from) in other {
-                destinations.entry(from).or_insert_with(Vec::new).push(to);
+            for (to, from) in other {
+                destinations
+                    .entry(from.clone())
+                    .or_insert_with(Vec::new)
+                    .push(to.clone());
             }
             let mut writes = HashMap::new();
-            for (&key, file) in edits {
+            for (key, file) in edits {
                 if let Some(new) = file.new {
-                    writes.entry(new.id).or_insert_with(Vec::new).push(key);
+                    writes
+                        .entry(new.id)
+                        .or_insert_with(Vec::new)
+                        .push(key.clone());
                 }
             }
             let inferred = LazyCell::new(|| {
@@ -4835,7 +4875,7 @@ impl<P: Platform> Store<P> {
                     .into_iter()
                     .collect::<HashSet<_>>()
             });
-            let renames = pairs.iter().map(|(&to, &from)| (from, to));
+            let renames = pairs.iter().map(|(to, from)| (from.clone(), to.clone()));
             for (chain, group) in FileChange::rename_groups(renames) {
                 let occupied = chain
                     || group.iter().any(|key| {
@@ -4852,7 +4892,7 @@ impl<P: Platform> Store<P> {
                         )
                     });
                 if occupied && draft {
-                    handled.extend(group.iter().copied());
+                    handled.extend(group.iter().cloned());
                 }
                 let same = group.iter().all(|k| target.get(k) == changes.get(k));
                 let different = group.iter().any(|to| {
@@ -4864,7 +4904,7 @@ impl<P: Platform> Store<P> {
                                 && (!same
                                     || from != to
                                         && (origins.contains_key(to)
-                                            || !inferred.contains(&(*from, *to))))
+                                            || !inferred.contains(&(from.clone(), to.clone()))))
                             || draft
                                 && destinations
                                     .get(from)
@@ -4910,9 +4950,7 @@ impl<P: Platform> Store<P> {
                                 Some(base),
                             )?),
                         };
-                        if let Some(file) =
-                            files.iter().find(|f| group.contains(&Recipe::key(&f.path)))
-                        {
+                        if let Some(file) = files.iter().find(|f| group.contains(&f.path)) {
                             conflicts.push(file.path.clone());
                         }
                     }
@@ -5015,7 +5053,7 @@ impl<P: Platform> Store<P> {
         tip: Option<AcceptanceId>,
         fallback: impl FnOnce() -> OnConflict<'a>,
     ) -> Result<Merge, StoreError> {
-        let merge = |origins: [Option<&HashMap<Digest, Digest>>; 2]| {
+        let merge = |origins: [Option<&HashMap<RepoPath, RepoPath>>; 2]| {
             self.merge_with(Some(base), revision.snapshot, onto, fallback(), origins)
         };
         if base == revision.snapshot
@@ -5147,16 +5185,19 @@ impl<P: Platform> Store<P> {
                             .any(|(from, to)| names.get(&from) != Some(&to)))
                 && let Work::Plan(plan) = &mut result.to_mut().work
             {
-                let origins: HashMap<_, _> = names.iter().map(|(&from, &to)| (to, from)).collect();
+                let origins: HashMap<_, _> = names
+                    .iter()
+                    .map(|(from, to)| (to.clone(), from.clone()))
+                    .collect();
                 plan.steps.retain_mut(|step| match step {
                     Step::Rename(p) | Step::WriteFrom(p) => {
-                        if let Some(&from) = drafts
+                        if let Some(from) = drafts
                             .folded
                             .renames
                             .get(&p.to)
                             .or_else(|| origins.get(&p.to))
                         {
-                            p.from = from;
+                            p.from = from.clone();
                         }
                         !drafts.deleted.contains(&p.to) && p.from != p.to
                     }
@@ -5220,7 +5261,9 @@ impl<P: Platform> Store<P> {
                         drafts.folded.replacements.push((input, t.clone()));
                     }
                     for paths in std::iter::once(&t.paths).chain(&t.original) {
-                        drafts.unmapped.extend([paths.from, paths.to]);
+                        drafts
+                            .unmapped
+                            .extend([paths.from.clone(), paths.to.clone()]);
                     }
                 }
             }
@@ -5238,7 +5281,7 @@ impl<P: Platform> Store<P> {
             };
             let record = RecordId::Revision(*id);
             need(record, Vec::new())?;
-            let Some(&input) = inputs.get(&plan.input) else {
+            let Some(input) = inputs.get(&plan.input).copied() else {
                 mark_unmapped(plan.input, &plan.steps);
                 continue;
             };
@@ -5252,12 +5295,12 @@ impl<P: Platform> Store<P> {
                 let mut transfer = t.clone();
                 let mut destination = None;
                 for key in [&mut transfer.paths.from, &mut transfer.paths.to] {
-                    if let Some(&last) = onward.get(key) {
+                    if let Some(last) = onward.get(key).cloned() {
                         transfer.original.get_or_insert(t.paths.clone());
                         *key = last;
                     }
                 }
-                let to = transfer.paths.to;
+                let to = transfer.paths.to.clone();
                 if let Some(file) = edits.get(&t.paths.to) {
                     let path = &file.path;
                     let mut later_file;
@@ -5271,7 +5314,7 @@ impl<P: Platform> Store<P> {
                         later_file.old = file.old;
                         &later_file
                     };
-                    let original = t.original.as_ref().unwrap_or(&t.paths).to;
+                    let original = t.original.as_ref().unwrap_or(&t.paths).to.clone();
                     let before = if original == t.paths.to {
                         path
                     } else {
@@ -5295,11 +5338,11 @@ impl<P: Platform> Store<P> {
                         )?;
                     }
                     let mut versions =
-                        DraftRenames::versions(&drafts.renames[..*later_saves], t.paths.to)
+                        DraftRenames::versions(&drafts.renames[..*later_saves], t.paths.to.clone())
                             .peekable();
                     let changed = file.may_change_block(self, t)?;
                     if t.replaced > 0 || changed || versions.peek().is_some() {
-                        let from = t.original.as_ref().unwrap_or(&t.paths).from;
+                        let from = t.original.as_ref().unwrap_or(&t.paths).from.clone();
                         let source = if let Some(src) = self
                             .indexed_changes(&mut renamed, plan.input, prior.snapshot)?
                             .get(&from)
@@ -5325,7 +5368,7 @@ impl<P: Platform> Store<P> {
                                 break;
                             }
                             if name != t.paths.to
-                                && let Some(&prior) = inputs.get(&save.input)
+                                && let Some(prior) = inputs.get(&save.input).copied()
                             {
                                 need(prior, Vec::new())?;
                             }
@@ -5375,7 +5418,10 @@ impl<P: Platform> Store<P> {
                             continue;
                         }
                         if let Some(to) = renamed.remove(&p.to) {
-                            let paths = MovePaths { from: p.from, to };
+                            let paths = MovePaths {
+                                from: p.from.clone(),
+                                to,
+                            };
                             moves.push(match step {
                                 Step::Rename(_) => Step::Rename(paths),
                                 _ => Step::WriteFrom(paths),
@@ -5401,7 +5447,7 @@ impl<P: Platform> Store<P> {
                         continue;
                     }
                     if !onward.is_empty() {
-                        let destinations: HashSet<_> = onward.values().copied().collect();
+                        let destinations: HashSet<_> = onward.values().cloned().collect();
                         current.steps.retain(|step| match step {
                             Step::Rename(p) | Step::WriteFrom(p) => !destinations.contains(&p.to),
                             _ => true,
@@ -5442,9 +5488,9 @@ impl<P: Platform> Store<P> {
             }
         }
         if !drafts.unmapped.is_empty() {
-            for (&from, &to) in &names {
-                if drafts.unmapped.contains(&to) {
-                    drafts.unmapped.insert(from);
+            for (from, to) in &names {
+                if drafts.unmapped.contains(to) {
+                    drafts.unmapped.insert(from.clone());
                 }
             }
         }
@@ -5461,7 +5507,7 @@ impl<P: Platform> Store<P> {
         base: TreeId,
         revision: &Revision,
         earlier: &[DraftMove],
-        peer: &HashMap<Digest, FileChange>,
+        peer: &HashMap<RepoPath, FileChange>,
     ) -> Result<bool, StoreError> {
         Ok(self
             .independent_insertions(base, revision, earlier, Some(peer), |_| {
@@ -5477,7 +5523,7 @@ impl<P: Platform> Store<P> {
         base: TreeId,
         revision: &Revision,
         earlier: &[DraftMove],
-        peer: Option<&HashMap<Digest, FileChange>>,
+        peer: Option<&HashMap<RepoPath, FileChange>>,
         mut load: impl FnMut(&FileChange) -> Result<(), E>,
     ) -> Result<Option<Vec<Step>>, E> {
         let latest =
@@ -5496,12 +5542,12 @@ impl<P: Platform> Store<P> {
             let Some(t) = DraftMove::insertion(work) else {
                 return Ok(None);
             };
-            if !sources.insert(t.paths.from)
+            if !sources.insert(t.paths.from.clone())
                 || peer.is_some_and(|files| files.contains_key(&t.paths.from))
             {
                 return Ok(None);
             }
-            groups.entry(t.paths.to).or_default().push(t);
+            groups.entry(t.paths.to.clone()).or_default().push(t);
         }
         let mut changes = None;
         let files = self.indexed_changes(&mut changes, base, revision.snapshot)?;
@@ -5588,7 +5634,7 @@ impl<P: Platform> Store<P> {
         if plan.input == input {
             return Ok(true);
         }
-        let Some(&prior) = inputs.get(&plan.input) else {
+        let Some(prior) = inputs.get(&plan.input).copied() else {
             return Ok(false);
         };
         let next = inputs[&input];
@@ -5611,7 +5657,7 @@ impl<P: Platform> Store<P> {
             let Step::Move(t) = step else { continue };
             let paths = t.original.as_ref().unwrap_or(&t.paths);
             let mut movement = t.clone();
-            for (key, source) in [(paths.from, true), (paths.to, false)] {
+            for (key, source) in [(paths.from.clone(), true), (paths.to.clone(), false)] {
                 if let Some(file) = differences.get(&key) {
                     snapshots.historical_entry(prior, plan.input, &file.path, need)?;
                     snapshots.historical_entry(next, input, &file.path, need)?;
@@ -5634,12 +5680,12 @@ impl<P: Platform> Store<P> {
         &self,
         base: TreeId,
         input: TreeId,
-    ) -> Result<HashMap<Digest, FileChange>, StoreError> {
+    ) -> Result<HashMap<RepoPath, FileChange>, StoreError> {
         Ok(self
             .diff(base, input)?
             .into_iter()
             .filter(|file| file.new.is_none())
-            .map(|file| (Recipe::key(&file.path), file))
+            .map(|file| (file.path.clone(), file))
             .collect())
     }
 
@@ -5648,7 +5694,7 @@ impl<P: Platform> Store<P> {
         base: TreeId,
         input: TreeId,
         paths: PathChanges,
-    ) -> Result<HashMap<Digest, FileChange>, StoreError> {
+    ) -> Result<HashMap<RepoPath, FileChange>, StoreError> {
         match paths {
             PathChanges::Removed | PathChanges::Unknown => self.removed_paths(base, input),
             _ => Ok(HashMap::new()),
@@ -5661,11 +5707,11 @@ impl<P: Platform> Store<P> {
         &self,
         base: TreeId,
         revision: &Revision,
-        missing: &HashMap<Digest, FileChange>,
+        missing: &HashMap<RepoPath, FileChange>,
         changes: &[FileChange],
-        sources: &HashMap<Digest, Digest>,
+        sources: &HashMap<RepoPath, RepoPath>,
         rewind: &mut impl FnMut() -> Result<FileOrigins, E>,
-    ) -> Result<Vec<(Digest, FileOrigin)>, E> {
+    ) -> Result<Vec<(RepoPath, FileOrigin)>, E> {
         let mut snapshots = Snapshots::new(self);
         let mut edited_copies = HashSet::new();
         if !missing.is_empty() {
@@ -5684,18 +5730,18 @@ impl<P: Platform> Store<P> {
         let renamed: HashSet<_> = changes
             .iter()
             .filter(|file| !sources.is_empty() && file.old.is_none())
-            .filter_map(|file| sources.get(&Recipe::key(&file.path)).copied())
+            .filter_map(|file| sources.get(&file.path).cloned())
             .collect();
         let mut removed = HashSet::new();
         let mut deleted = HashSet::new();
         let mut originals = Vec::new();
         for file in changes {
             if file.new.is_none() {
-                let key = Recipe::key(&file.path);
+                let key = file.path.clone();
                 if renamed.contains(&key) {
                     continue;
                 }
-                deleted.insert(key);
+                deleted.insert(key.clone());
                 if let Some(entry) = snapshots.entry_at(base, &file.path)? {
                     originals.push((key, entry));
                     removed.insert(entry);
@@ -5714,12 +5760,12 @@ impl<P: Platform> Store<P> {
             .map(|(_, path)| path)
             .collect::<HashSet<_>>();
         for file in &earlier {
-            let key = Recipe::key(&file.path);
+            let key = file.path.clone();
             refilled.remove(&key);
             originals.extend(file.old.map(|entry| (key, entry)));
         }
         for (key, entry) in originals {
-            let destination = names.origin(key);
+            let destination = names.origin(key.clone());
             if deleted.contains(&destination) {
                 removed.insert(entry);
             } else if destination != key {
@@ -5730,20 +5776,22 @@ impl<P: Platform> Store<P> {
         }
         let candidates: HashSet<_> = refilled
             .iter()
-            .map(|&path| names.origin(path))
+            .map(|path| names.origin(path.clone()))
             .filter(|original| !deleted.contains(original))
             .collect();
         if !candidates.is_empty()
             && earlier.iter().any(|file| {
                 file.old.is_none()
                     && file.new.is_some_and(|entry| removed.contains(&entry))
-                    && candidates.contains(&Recipe::key(&file.path))
+                    && candidates.contains(&file.path)
             })
         {
             for file in snapshots.diff_at(&RepoPath::root(), Some(base), None)? {
-                let from = Recipe::key(&file.path);
+                let from = file.path.clone();
                 if refilled.contains(&from) {
-                    carried.entry(names.origin(from)).or_insert((from, None));
+                    carried
+                        .entry(names.origin(from.clone()))
+                        .or_insert((from, None));
                 }
             }
         }
@@ -5752,23 +5800,23 @@ impl<P: Platform> Store<P> {
             .filter(|file| {
                 file.old.is_some() && file.new.is_some_and(|entry| removed.contains(&entry))
             })
-            .map(|file| Recipe::key(&file.path))
+            .map(|file| file.path.clone())
             .collect();
         let origin = |key| {
-            carried
-                .get(&key)
-                .map_or(FileOrigin::Created, |&(from, _)| FileOrigin::Original(from))
+            carried.get(&key).map_or(FileOrigin::Created, |(from, _)| {
+                FileOrigin::Original(from.clone())
+            })
         };
         let mut ambiguous = HashSet::new();
         let mut copies = Vec::new();
         for file in earlier.into_iter().filter(|file| file.old.is_none()) {
-            let key = Recipe::key(&file.path);
+            let key = file.path.clone();
             if overwritten.contains(&key) {
-                copies.push((key, origin(key)));
+                copies.push((key.clone(), origin(key)));
             } else if let Some(entry) = file.new.filter(|entry| removed.contains(entry)) {
                 if deleted.contains(&key) {
                     ambiguous.insert(entry);
-                } else if let Some(&(from, original)) = carried.get(&key) {
+                } else if let Some((from, original)) = carried.get(&key).cloned() {
                     if Some(entry) != original {
                         copies.push((key, FileOrigin::Original(from)));
                     }
@@ -5779,7 +5827,7 @@ impl<P: Platform> Store<P> {
         }
         if !ambiguous.is_empty() {
             for file in changes.iter().filter(|file| file.old.is_none()) {
-                let key = Recipe::key(&file.path);
+                let key = file.path.clone();
                 if file.new.is_some_and(|entry| ambiguous.contains(&entry))
                     && !sources.contains_key(&key)
                 {
@@ -5790,10 +5838,10 @@ impl<P: Platform> Store<P> {
         copies.extend(
             refilled
                 .into_iter()
-                .filter(|&key| {
-                    !names.displaced.contains(&key) && deleted.contains(&names.origin(key))
+                .filter(|key| {
+                    !names.displaced.contains(key) && deleted.contains(&names.origin(key.clone()))
                 })
-                .map(|key| (key, origin(key))),
+                .map(|key| (key.clone(), origin(key))),
         );
         Ok(copies)
     }
@@ -5845,7 +5893,7 @@ impl<P: Platform> Store<P> {
         }
         Ok(changes
             .iter()
-            .any(|file| file.old.is_none() && removed.contains_key(&Recipe::key(&file.path)))
+            .any(|file| file.old.is_none() && removed.contains_key(&file.path))
             || !self
                 .recreated_entries(revision, &removed, changes, &HashMap::new(), &mut rewind)?
                 .is_empty())
@@ -5869,8 +5917,13 @@ impl<P: Platform> Store<P> {
             let rebased = current.base != parent.base;
             edits.remember(current, &parent, saved.map(RecordId::Revision));
             if let Some(history) = &converged {
-                names.apply(history.pairs.iter().map(|&(from, to)| (to, from)));
-                for &key in &history.created {
+                names.apply(
+                    history
+                        .pairs
+                        .iter()
+                        .map(|(from, to)| (to.clone(), from.clone())),
+                );
+                for key in history.created.iter().cloned() {
                     names.paths.insert(key, FileOrigin::Created);
                 }
             } else if let Work::Plan(plan) = &current.work
@@ -5886,10 +5939,13 @@ impl<P: Platform> Store<P> {
                     let missing =
                         self.removed_paths(self.base_snapshot(current.base)?, parent.snapshot)?;
                     for step in &plan.steps {
-                        if let Step::Write(key) = step
+                        if let Step::Write(Write { path: key, .. }) = step
                             && missing.contains_key(key)
                         {
-                            names.paths.entry(*key).or_insert(FileOrigin::Created);
+                            names
+                                .paths
+                                .entry(key.clone())
+                                .or_insert(FileOrigin::Created);
                         }
                     }
                 }
@@ -5902,7 +5958,7 @@ impl<P: Platform> Store<P> {
                                 || paths.contains(from) && !earlier.superseded.contains(to)
                         })
                         .collect();
-                    earlier.names.apply(pairs.iter().copied());
+                    earlier.names.apply(pairs.iter().cloned());
                     for (to, _) in &pairs {
                         paths.remove(to);
                     }
@@ -6009,12 +6065,12 @@ impl<P: Platform> Store<P> {
         let removed: HashSet<_> = changes
             .iter()
             .filter(|file| file.new.is_none())
-            .map(|file| Recipe::key(&file.path))
+            .map(|file| file.path.clone())
             .collect();
         let mut replaced: HashSet<_> = changes
             .iter()
             .filter(|file| file.old.is_none())
-            .map(|file| Recipe::key(&file.path))
+            .map(|file| file.path.clone())
             .collect();
         if let origin_shared::Base::Acceptance(tip) = onto {
             let start = self.follow_base(base, fetch, |_| {})?;
@@ -6035,7 +6091,7 @@ impl<P: Platform> Store<P> {
             replaced.extend(names.created_paths());
             pairs.extend(names.surviving_paths().filter(|(from, to)| from != to));
         }
-        replaced.extend(pairs.values());
+        replaced.extend(pairs.values().cloned());
         Ok(Some(InheritedNames {
             removed,
             renamed: pairs,
@@ -6047,11 +6103,11 @@ impl<P: Platform> Store<P> {
     fn recreated_entries<E: From<StoreError>>(
         &self,
         revision: &Revision,
-        removed: &HashMap<Digest, FileChange>,
+        removed: &HashMap<RepoPath, FileChange>,
         changes: &[FileChange],
-        sources: &HashMap<Digest, Digest>,
+        sources: &HashMap<RepoPath, RepoPath>,
         rewind: &mut impl FnMut() -> Result<FileOrigins, E>,
-    ) -> Result<HashMap<Digest, FileOrigin>, E> {
+    ) -> Result<HashMap<RepoPath, FileOrigin>, E> {
         let entries: HashSet<_> = removed.values().filter_map(|file| file.old).collect();
         let mut added = changes
             .iter()
@@ -6072,27 +6128,28 @@ impl<P: Platform> Store<P> {
         let inputs: HashMap<_, _> = changes
             .iter()
             .filter(|file| !sources.is_empty() && file.old.is_some())
-            .map(|file| (Recipe::key(&file.path), &file.path))
+            .map(|file| (file.path.clone(), &file.path))
             .collect();
         let mut recreated = HashMap::new();
         let mut snapshots = Snapshots::new(self);
         for file in added {
-            let key = Recipe::key(&file.path);
+            let key = file.path.clone();
             let matches_removed = file.new.is_some_and(|entry| entries.contains(&entry));
             let matches_deleted = file.new.is_some_and(|entry| deleted.contains(&entry));
             let source = sources.get(&key);
             let prior = carried
                 .get(source.unwrap_or(&key))
-                .copied()
+                .cloned()
                 .filter(|path| source.is_some() || removed.contains_key(path));
-            let copied_from = if let Some(path) = prior {
+            let copied_from = if let Some(path) = prior.clone() {
                 matches_deleted && removed.get(&path).and_then(|f| f.old) != file.new
             } else {
                 matches_removed
             };
             if let Some(from) = source {
-                let refilled =
-                    removed.contains_key(&key) && rewound.origin(key) != *from && prior.is_none();
+                let refilled = removed.contains_key(&key)
+                    && rewound.origin(key.clone()) != *from
+                    && prior.is_none();
                 if !refilled && !copied_from {
                     continue;
                 }
@@ -6103,13 +6160,13 @@ impl<P: Platform> Store<P> {
                 if original.is_none() && prior.is_none() {
                     recreated.insert(key, FileOrigin::Created);
                 } else if matches_deleted && original != file.new {
-                    recreated.insert(key, FileOrigin::Original(prior.unwrap_or(*from)));
+                    recreated.insert(key, FileOrigin::Original(prior.unwrap_or(from.clone())));
                 }
                 continue;
             }
             let origin = rewound.paths.get(&key);
-            let renamed =
-                file.old.is_none() && origin.is_some_and(|from| *from != FileOrigin::Original(key));
+            let renamed = file.old.is_none()
+                && origin.is_some_and(|from| *from != FileOrigin::Original(key.clone()));
             let copied = !removed.contains_key(&key)
                 && copied_from
                 && (file.old.is_none()
@@ -6138,7 +6195,7 @@ impl<P: Platform> Store<P> {
         inputs: &mut HashMap<TreeId, RecordId>,
         fetch: &mut impl FnMut(ObjectId) -> Result<(), E>,
         need: &mut impl FnMut(RecordId, Vec<RepoPath>) -> Result<(), E>,
-    ) -> Result<HashMap<Digest, Digest>, E> {
+    ) -> Result<HashMap<RepoPath, RepoPath>, E> {
         let mut names = HashMap::new();
         let mut edits = LineEdits::default();
         let mut saw_transfer = false;
@@ -6200,7 +6257,10 @@ impl<P: Platform> Store<P> {
                 {
                     replaced.remove(path);
                 }
-                drafts.folded.created.extend(&resolution.added);
+                drafts
+                    .folded
+                    .created
+                    .extend(resolution.added.iter().cloned());
                 pulls.push(DraftPull {
                     bases,
                     carried: pull_edits.carried_paths().collect(),
@@ -6212,16 +6272,16 @@ impl<P: Platform> Store<P> {
             if let Some(history) = &converged {
                 saw_convergence = true;
                 drafts.converge(history, &names, &pulls, &mut edits, inputs);
-                replaced.extend(&history.created);
+                replaced.extend(history.created.iter().cloned());
             }
-            let mut remember_names = |names: &mut HashMap<Digest, Digest>,
-                                      recorded: &[(Digest, Digest)],
+            let mut remember_names = |names: &mut HashMap<RepoPath, RepoPath>,
+                                      recorded: &[(RepoPath, RepoPath)],
                                       earlier: bool| {
                 let pairs: Vec<_> = recorded
                     .iter()
-                    .copied()
-                    .filter(|(_, to)| !replaced.contains(to))
-                    .map(|(from, to)| (from, names.get(&to).copied().unwrap_or(to)))
+                    .filter(|&(_, to)| !replaced.contains(to))
+                    .cloned()
+                    .map(|(from, to)| (from, names.get(&to).cloned().unwrap_or(to)))
                     .collect();
                 earlier_rename |= earlier && !pairs.is_empty();
                 for (_, to) in recorded {
@@ -6236,7 +6296,7 @@ impl<P: Platform> Store<P> {
                     let (later, earlier): (Vec<_>, Vec<_>) = history
                         .pairs
                         .iter()
-                        .copied()
+                        .cloned()
                         .partition(|(_, to)| history.after_pull.contains(to));
                     remember_names(&mut pull.later, &later, true);
                     remember_names(&mut names, &earlier, true);
@@ -6287,7 +6347,7 @@ impl<P: Platform> Store<P> {
                         || renames
                             && manual
                             && p.digest == Recipe::snapshot_digest(r.snapshot)
-                            && FileOrigins::rename_pairs(p).eq(recorded.iter().copied()))
+                            && FileOrigins::rename_pairs(p).eq(recorded.iter().cloned()))
             };
             if (parent.base != current.base || retained(&parent))
                 && (renames || plan.has_transfers() && !retained(&parent))
@@ -6300,8 +6360,8 @@ impl<P: Platform> Store<P> {
                 continue;
             }
             if !identities_only && manual {
-                for (_, to) in recorded.iter().copied() {
-                    let end = DraftPull::destination(&names, &pulls, to);
+                for (_, to) in recorded.iter().cloned() {
+                    let end = DraftPull::destination(&names, &pulls, to.clone());
                     drafts.folded.manual.entry(end).or_default().push(to);
                 }
             }
@@ -6310,8 +6370,10 @@ impl<P: Platform> Store<P> {
                 &recorded,
                 identities_only || drafts.since_pull.is_some(),
             );
-            edits.record(plan, |key| DraftPull::destination(&names, &pulls, *key));
-            let final_path = |key: &Digest| names.get(key).copied().unwrap_or(*key);
+            edits.record(plan, |key| {
+                DraftPull::destination(&names, &pulls, key.clone())
+            });
+            let final_path = |key: &RepoPath| names.get(key).cloned().unwrap_or(key.clone());
             let base = current.base;
             if parent.snapshot == input
                 && !plan.steps.is_empty()
@@ -6330,7 +6392,10 @@ impl<P: Platform> Store<P> {
                     break;
                 }
                 let removed = self.missing_files(original, input, paths)?;
-                let may_delete = plan.steps.iter().any(|step| matches!(step, Step::Write(_)));
+                let may_delete = plan
+                    .steps
+                    .iter()
+                    .any(|step| matches!(step, Step::Delete(_)));
                 if may_delete || !removed.is_empty() {
                     if let Some(saved) = saved {
                         need(RecordId::Revision(saved), Vec::new())?;
@@ -6338,7 +6403,7 @@ impl<P: Platform> Store<P> {
                             need(revision.base.into(), Vec::new())?;
                         }
                         for tree in [current.snapshot, authored] {
-                            if let Some(&record) = inputs.get(&tree) {
+                            if let Some(record) = inputs.get(&tree).copied() {
                                 need(record, Vec::new())?;
                             }
                         }
@@ -6346,7 +6411,7 @@ impl<P: Platform> Store<P> {
                     let changes = self.diff(input, current.snapshot)?;
                     let sources = recorded
                         .iter()
-                        .copied()
+                        .cloned()
                         .map(|(from, to)| (to, from))
                         .collect();
                     let mut rewind = || self.rewind_names((&parent, Some(id)), None, fetch, need);
@@ -6385,13 +6450,15 @@ impl<P: Platform> Store<P> {
                         )?;
                         for step in &plan.steps {
                             let (from, to) = match step {
-                                Step::Write(key) | Step::DeleteLines(key) => (key, key),
+                                Step::Write(Write { path: key, .. })
+                                | Step::DeleteLines(Write { path: key, .. })
+                                | Step::Delete(key) => (key, key),
                                 Step::Move(t) => {
                                     (&t.original.as_ref().unwrap_or(&t.paths).to, &t.paths.to)
                                 }
                                 Step::Rename(p) | Step::WriteFrom(p) => {
                                     if !replaced.contains(&p.to)
-                                        && let Some(&origin) = recreated.get(&p.to)
+                                        && let Some(origin) = recreated.get(&p.to).cloned()
                                     {
                                         drafts.folded.remember_origin(final_path(&p.from), origin);
                                     }
@@ -6426,7 +6493,7 @@ impl<P: Platform> Store<P> {
                                     continue;
                                 }
                             } else {
-                                if let Some(&origin) = recreated.get(from) {
+                                if let Some(origin) = recreated.get(from).cloned() {
                                     drafts.folded.remember_origin(destination, origin);
                                 }
                                 continue;
@@ -6436,7 +6503,7 @@ impl<P: Platform> Store<P> {
                     }
                 }
             }
-            replaced.extend(recorded.iter().copied().map(|(_, to)| to));
+            replaced.extend(recorded.iter().cloned().map(|(_, to)| to));
             for (from, _) in &recorded {
                 replaced.remove(from);
             }
@@ -6555,23 +6622,25 @@ impl<P: Platform> Store<P> {
             } else {
                 let inherited =
                     self.inherited_names(pull.bases, &mut inherited_names, fetch, need)?;
-                pull.resolution
-                    .follow_rotation(inherited, names.iter().map(|(&from, &to)| (from, to)));
+                pull.resolution.follow_rotation(
+                    inherited,
+                    names.iter().map(|(from, to)| (from.clone(), to.clone())),
+                );
                 Some(inherited)
             };
             kept.retain(|key| pull.carried.contains(key));
-            kept.extend(pull.resolution.kept.iter().copied());
-            kept.extend(pull.resolution.restored.keys().copied());
+            kept.extend(pull.resolution.kept.iter().cloned());
+            kept.extend(pull.resolution.restored.keys().cloned());
             for key in &kept {
                 pull.created.remove(pull.later.get(key).unwrap_or(key));
             }
             if let Some(inherited) = inherited {
-                for (&from, &to) in &names {
-                    let destination = pull.later.get(&to).copied().unwrap_or(to);
-                    if pull.resolution.added.contains(&destination)
-                        && inherited.source(from, to).is_some()
+                for (from, to) in &names {
+                    let destination = pull.later.get(to).unwrap_or(to);
+                    if pull.resolution.added.contains(destination)
+                        && inherited.source(from.clone(), to).is_some()
                     {
-                        pull.created.remove(&destination);
+                        pull.created.remove(destination);
                     }
                 }
             }
@@ -6592,7 +6661,7 @@ impl<P: Platform> Store<P> {
                 .filter(|(_, to)| !pull.resolution.restored.contains_key(to))
                 .filter(|(_, to)| !pull.resolution.copies.contains_key(to) || kept.contains(to))
                 .filter_map(|(from, to)| {
-                    let source = inherited.source(from, to)?;
+                    let source = inherited.source(from.clone(), &to)?;
                     Some((source, names.remove(&to).unwrap_or(to)))
                 })
                 .collect::<Vec<_>>();
@@ -6608,7 +6677,7 @@ impl<P: Platform> Store<P> {
             let mut changes = self.diff(self.base_snapshot(revision.base)?, revision.snapshot)?;
             if saw_convergence && !drafts.folded.restored.is_empty() {
                 for file in &changes {
-                    drafts.folded.restored.remove(&Recipe::key(&file.path));
+                    drafts.folded.restored.remove(&file.path);
                 }
                 drafts
                     .folded
@@ -6617,7 +6686,7 @@ impl<P: Platform> Store<P> {
             }
             let removed: HashMap<_, _> = changes
                 .extract_if(.., |file| file.new.is_none())
-                .map(|file| (Recipe::key(&file.path), file))
+                .map(|file| (file.path.clone(), file))
                 .collect();
             if saw_convergence && !removed.is_empty() {
                 let entries: HashSet<_> = removed.values().filter_map(|file| file.old).collect();
@@ -6628,30 +6697,34 @@ impl<P: Platform> Store<P> {
                     let origins = self.rewind_names((revision, saved), None, fetch, need)?;
                     let carried: HashSet<_> = origins
                         .surviving_paths()
-                        .chain(names.iter().map(|(&from, &to)| (to, from)))
+                        .chain(names.iter().map(|(from, to)| (to.clone(), from.clone())))
                         .filter_map(|(to, from)| removed.contains_key(&from).then_some(to))
                         .collect();
                     drafts.folded.created.extend(
                         changes
                             .iter()
-                            .map(|file| Recipe::key(&file.path))
+                            .map(|file| file.path.clone())
                             .filter(|key| !carried.contains(key)),
                     );
                 }
             }
-            let destinations = names.values().copied().collect::<HashSet<_>>();
-            for (&from, &to) in &names {
-                if from == to || drafts.deleted.contains(&to) {
+            let destinations = names.values().cloned().collect::<HashSet<_>>();
+            for (from, to) in &names {
+                if from == to || drafts.deleted.contains(to) {
                     continue;
                 }
-                if !removed.contains_key(&from) && !destinations.contains(&from) {
-                    drafts.folded.created.insert(to);
+                if !removed.contains_key(from) && !destinations.contains(from) {
+                    drafts.folded.created.insert(to.clone());
                     continue;
                 }
-                if drafts.deleted.contains(&from) {
-                    drafts.folded.created.remove(&from);
+                if drafts.deleted.contains(from) {
+                    drafts.folded.created.remove(from);
                 }
-                drafts.folded.renames.entry(to).or_insert(from);
+                drafts
+                    .folded
+                    .renames
+                    .entry(to.clone())
+                    .or_insert_with(|| from.clone());
             }
         }
         Ok(names)
@@ -6666,7 +6739,7 @@ impl<P: Platform> Store<P> {
         need: &mut impl FnMut(RecordId, Vec<RepoPath>) -> Result<(), E>,
     ) -> Result<FileOrigins, E> {
         let mut names = FileOrigins::default();
-        let mut settled = HashSet::<Digest>::new();
+        let mut settled = HashSet::<RepoPath>::new();
         let mut pulls = PulledNames::default();
         let mut fetch = |id| Err(StoreError::NotFound(id).into());
         while id != fork {
@@ -6676,17 +6749,17 @@ impl<P: Platform> Store<P> {
             };
             let prior = self.get(parent.id)?;
             let pulled = prior.base != save.base;
-            let mut follow = |later: bool, settled: &HashSet<Digest>| {
+            let mut follow = |later: bool, settled: &HashSet<RepoPath>| {
                 if let Some(history) = &parent.converged {
                     names.apply(
                         history
                             .pairs
                             .iter()
-                            .copied()
-                            .filter(|(_, to)| {
+                            .filter(|&(_, to)| {
                                 !settled.contains(to)
                                     && (pulled && history.after_pull.contains(to)) == later
                             })
+                            .cloned()
                             .map(|(from, to)| (to, from)),
                     );
                 }
@@ -6702,7 +6775,7 @@ impl<P: Platform> Store<P> {
                     &mut fetch,
                     need,
                 )?;
-                settled.extend(&inherited.replaced);
+                settled.extend(inherited.replaced.iter().cloned());
             }
             follow(false, &settled);
             if !pulled && parent.converged.is_none() && prior.snapshot != save.snapshot {
@@ -6723,10 +6796,8 @@ impl<P: Platform> Store<P> {
                         .map(|(from, to)| (to, from)),
                 );
                 for file in changes {
-                    if file.old.is_none() && !settled.contains(&Recipe::key(&file.path)) {
-                        names
-                            .paths
-                            .insert(Recipe::key(&file.path), FileOrigin::Vacant);
+                    if file.old.is_none() && !settled.contains(&file.path) {
+                        names.paths.insert(file.path.clone(), FileOrigin::Vacant);
                     }
                 }
             }
@@ -6771,7 +6842,7 @@ impl<P: Platform> Store<P> {
             let mut removed: HashSet<_> = changes
                 .iter()
                 .filter(|file| file.new.is_none())
-                .map(|file| Recipe::key(&file.path))
+                .map(|file| file.path.clone())
                 .collect();
             if fork.is_some() || changes.iter().any(|file| file.new.is_some()) {
                 let names = match fork {
@@ -6790,7 +6861,7 @@ impl<P: Platform> Store<P> {
                 if fork.is_some() {
                     let edits = changes
                         .iter()
-                        .map(|f| (Recipe::key(&f.path), f.clone()))
+                        .map(|f| (f.path.clone(), f.clone()))
                         .collect();
                     for (tree, other) in &histories {
                         let (_, disputed) =
@@ -6800,17 +6871,17 @@ impl<P: Platform> Store<P> {
                 }
                 for file in changes {
                     if file.new.is_some()
-                        && let Some(&from) = pairs.get(&Recipe::key(&file.path))
+                        && let Some(from) = pairs.get(&file.path).cloned()
                         && snapshots.entry_at(merged, &file.path)?.is_some()
                     {
                         removed.remove(&from);
                         if sources
-                            .insert(Recipe::key(&file.path), from)
+                            .insert(file.path.clone(), from.clone())
                             .is_some_and(|old| old != from)
                         {
                             paths.insert(file.path.clone());
                         }
-                        if let Some(previous) = renamed.insert(from, file.path.clone())
+                        if let Some(previous) = renamed.insert(from.clone(), file.path.clone())
                             && previous != file.path
                         {
                             competing.insert(from);
@@ -6847,7 +6918,7 @@ impl<P: Platform> Store<P> {
         paths.extend(
             overlaps
                 .into_iter()
-                .filter(|path| !competing.contains(&Recipe::key(path))),
+                .filter(|path| !competing.contains(path)),
         );
         paths.extend(deleted.iter().filter_map(|key| renamed.get(key).cloned()));
         for (id, revision, replay, drafts) in &branches {
@@ -6872,7 +6943,7 @@ impl<P: Platform> Store<P> {
                         let mut result = Merge::clean(merged);
                         for (_, t) in self.recorded_moves(&replay.work) {
                             if let Some(to) = renamed.get(&t.paths.to) {
-                                result.renamed.insert(t.paths.to, to.clone());
+                                result.renamed.insert(t.paths.to.clone(), to.clone());
                             }
                         }
                         Ok(result)
@@ -6887,7 +6958,7 @@ impl<P: Platform> Store<P> {
                     self.readable_plan(&peer.work),
                 )?;
                 for path in result.conflicts.paths() {
-                    paths.insert(renamed.get(&Recipe::key(&path)).cloned().unwrap_or(path));
+                    paths.insert(renamed.get(&path).cloned().unwrap_or(path));
                 }
                 if result.tree != merged {
                     let mut snapshots = Snapshots::new(self);
@@ -6989,7 +7060,7 @@ impl<P: Platform> Store<P> {
         [base, onto]: [TreeId; 2],
         revision: &Revision,
         draft: &DraftMove,
-        (peer_files, peer_plan): (&HashMap<Digest, FileChange>, Option<&Recipe>),
+        (peer_files, peer_plan): (&HashMap<RepoPath, FileChange>, Option<&Recipe>),
         merged: &mut Merge,
         conflicts: &mut BTreeSet<RepoPath>,
     ) -> Result<(), StoreError> {
@@ -7000,7 +7071,7 @@ impl<P: Platform> Store<P> {
         let changed: HashSet<_> = self
             .diff(current.snapshot, onto)?
             .iter()
-            .map(|file| Recipe::key(&file.path))
+            .map(|file| file.path.clone())
             .collect();
         let drafts = self.transfer_inputs(base, plan)?;
         let mut shared = HashMap::new();
@@ -7034,27 +7105,30 @@ impl<P: Platform> Store<P> {
                         None,
                     )?
                 {
-                    competing.insert(t.paths.to);
+                    competing.insert(t.paths.to.clone());
                 } else if !changed.contains(&t.paths.from) {
-                    competing.insert(t.paths.to);
+                    competing.insert(t.paths.to.clone());
                 }
-                shared.entry(t.paths.to).or_insert_with(Vec::new).push(t);
+                shared
+                    .entry(t.paths.to.clone())
+                    .or_insert_with(Vec::new)
+                    .push(t);
             }
         }
         let mut snapshots = Snapshots::new(self);
         let mut files: HashMap<_, _> = self
             .diff(current.snapshot, revision.snapshot)?
             .into_iter()
-            .map(|file| (Recipe::key(&file.path), file))
+            .map(|file| (file.path.clone(), file))
             .collect();
         for file in self.diff(base, current.snapshot)? {
-            let key = Recipe::key(&file.path);
+            let key = file.path.clone();
             if competing.contains(&key) || peer_files.contains_key(&key) {
                 files.entry(key).or_insert(file);
             }
         }
         for mut file in files.into_values() {
-            let key = Recipe::key(&file.path);
+            let key = file.path.clone();
             let Some(moves) = shared.get(&key) else {
                 continue;
             };
@@ -7114,16 +7188,16 @@ impl<P: Platform> Store<P> {
     /// Index a snapshot difference once for all moves in this replay.
     fn indexed_changes<'a>(
         &self,
-        cache: &'a mut Option<HashMap<Digest, FileChange>>,
+        cache: &'a mut Option<HashMap<RepoPath, FileChange>>,
         base: TreeId,
         tree: TreeId,
-    ) -> Result<&'a HashMap<Digest, FileChange>, StoreError> {
+    ) -> Result<&'a HashMap<RepoPath, FileChange>, StoreError> {
         Ok(match cache {
             Some(files) => files,
             None => cache.insert(
                 self.diff(base, tree)?
                     .into_iter()
-                    .map(|file| (Recipe::key(&file.path), file))
+                    .map(|file| (file.path.clone(), file))
                     .collect(),
             ),
         })
@@ -7134,10 +7208,10 @@ impl<P: Platform> Store<P> {
     fn peer_files<'a>(
         &self,
         target: Option<TargetReplay<'a>>,
-        cache: &'a mut Option<HashMap<Digest, FileChange>>,
+        cache: &'a mut Option<HashMap<RepoPath, FileChange>>,
         base: TreeId,
         onto: TreeId,
-    ) -> Result<&'a HashMap<Digest, FileChange>, StoreError> {
+    ) -> Result<&'a HashMap<RepoPath, FileChange>, StoreError> {
         match target {
             Some(t) => Ok(t.peer),
             None => self.indexed_changes(cache, base, onto),
@@ -7152,7 +7226,7 @@ impl<P: Platform> Store<P> {
         (revision, folded): (&Revision, &FoldedMoves),
         tip: Option<TransferPeer<'_>>,
         target: Option<TargetReplay<'_>>,
-        fallback: impl FnOnce([Option<&HashMap<Digest, Digest>>; 2]) -> Result<Merge, StoreError>,
+        fallback: impl FnOnce([Option<&HashMap<RepoPath, RepoPath>>; 2]) -> Result<Merge, StoreError>,
     ) -> Result<Merge, StoreError> {
         let snapshot = target.map_or(revision.snapshot, |t| t.tree);
         let recipe = self
@@ -7166,7 +7240,7 @@ impl<P: Platform> Store<P> {
             Ok::<_, StoreError>(
                 self.diff(base, snapshot)?
                     .into_iter()
-                    .map(|c| (Recipe::key(&c.path), c)),
+                    .map(|c| (c.path.clone(), c)),
             )
         };
         let mut moves = None;
@@ -7196,9 +7270,10 @@ impl<P: Platform> Store<P> {
                 .into_iter()
                 .flat_map(|plan| &plan.steps)
                 .filter_map(|step| match step {
-                    Step::Move(t) if t.replaced > 0 => {
-                        Some((t.paths.to, t.original.as_ref().unwrap_or(&t.paths).to))
-                    }
+                    Step::Move(t) if t.replaced > 0 => Some((
+                        t.paths.to.clone(),
+                        t.original.as_ref().unwrap_or(&t.paths).to.clone(),
+                    )),
                     _ => None,
                 })
                 .collect();
@@ -7223,8 +7298,12 @@ impl<P: Platform> Store<P> {
                         && intermediate.is_none()
                     {
                         if plan.input == peer.input {
-                            let recorded =
-                                |s: &&Step| !matches!(s, Step::Write(_) | Step::DeleteLines(_));
+                            let recorded = |s: &&Step| {
+                                !matches!(
+                                    s,
+                                    Step::Write(_) | Step::Delete(_) | Step::DeleteLines(_)
+                                )
+                            };
                             matching_batch |= plan
                                 .steps
                                 .iter()
@@ -7267,8 +7346,13 @@ impl<P: Platform> Store<P> {
         let recorded = recipe.into_iter().flat_map(FileOrigins::rename_pairs);
         let pending: HashMap<_, _> = recorded
             .map(|(from, to)| (to, from))
-            .chain(folded.renames.iter().map(|(&to, &from)| (to, from)))
-            .chain(folded.created.iter().map(|&key| (key, key)))
+            .chain(
+                folded
+                    .renames
+                    .iter()
+                    .map(|(to, from)| (to.clone(), from.clone())),
+            )
+            .chain(folded.created.iter().map(|key| (key.clone(), key.clone())))
             .collect();
         let fallback = || fallback([Some(&pending), Some(&history.origins)]);
         if recipe.is_none()
@@ -7280,7 +7364,7 @@ impl<P: Platform> Store<P> {
         }
         if history.identical && target.is_none() {
             let mut merged = fallback()?;
-            merged.absorbed.extend(pending.keys());
+            merged.absorbed.extend(pending.keys().cloned());
             return Ok(merged);
         }
         let (chains, mut disputed_paths) = self.rename_chains(
@@ -7327,22 +7411,22 @@ impl<P: Platform> Store<P> {
                             }
                         }
                         if let Some(input) = &t.original {
-                            destinations.insert(input.to);
+                            destinations.insert(input.to.clone());
                         }
                         &t.paths
                     }
                     _ => continue,
                 };
-                destinations.insert(paths.to);
-                for key in [paths.from, paths.to] {
-                    if !seen.insert(key) {
+                destinations.insert(paths.to.clone());
+                for key in [paths.from.clone(), paths.to.clone()] {
+                    if !seen.insert(key.clone()) {
                         shared.insert(key);
                     }
                 }
             }
             if !peer_moves.is_empty() && snapshot != onto {
                 for file in self.diff(snapshot, onto)? {
-                    let key = Recipe::key(&file.path);
+                    let key = file.path.clone();
                     if !seen.contains(&key) {
                         continue;
                     }
@@ -7390,7 +7474,7 @@ impl<P: Platform> Store<P> {
                         || changes.get(&t.paths.to).and_then(|file| file.old),
                         |file| file.new,
                     );
-                    for to in transfers.onward(t.paths.to) {
+                    for to in transfers.onward(&t.paths.to) {
                         if let Some(file) = changes.get(&to)
                             && file.new.is_some()
                             && (file.new != prior
@@ -7414,9 +7498,9 @@ impl<P: Platform> Store<P> {
         };
         let renamed_sources: HashMap<_, _> = pending
             .iter()
-            .filter_map(|(&to, &from)| {
-                let file = changes.get(&to)?;
-                file.new.map(|_| (from, file.path.clone()))
+            .filter_map(|(to, from)| {
+                let file = changes.get(to)?;
+                file.new.map(|_| (from.clone(), file.path.clone()))
             })
             .collect();
         let mut concurrent = Vec::new();
@@ -7454,25 +7538,27 @@ impl<P: Platform> Store<P> {
                     (paths, None)
                 }
                 Step::Move(t) => (&t.paths, Some(t)),
-                Step::Write(_) | Step::DeleteLines(_) | Step::WriteFrom(_) => continue,
+                Step::Write(_) | Step::Delete(_) | Step::DeleteLines(_) | Step::WriteFrom(_) => {
+                    continue;
+                }
                 Step::Resolve(_) => return fallback(),
             };
             let inserted = transfer.and_then(|_| originals_by_move.next().flatten());
             if let Some(t) = transfer
                 && !matching_batch
             {
-                let input = t.original.as_ref().unwrap_or(paths).to;
+                let input = t.original.as_ref().unwrap_or(paths).to.clone();
                 let old = if drafts.contains_key(&input) || input == paths.to {
-                    pending.get(&paths.to).copied().unwrap_or(input)
+                    pending.get(&paths.to).cloned().unwrap_or(input.clone())
                 } else {
-                    input
+                    input.clone()
                 };
                 let old = if drafts
                     .get(&old)
                     .or_else(|| changes.get(&old))
                     .is_none_or(|d| d.old.is_none())
                 {
-                    restored.get(&paths.to).copied().unwrap_or(old)
+                    restored.get(&paths.to).cloned().unwrap_or(old)
                 } else {
                     old
                 };
@@ -7483,7 +7569,7 @@ impl<P: Platform> Store<P> {
                     let mut prior = file.clone();
                     if prior.new.is_none()
                         && let Some((_, new)) =
-                            TransferHistory::renamed(&history.origins, old, peer)
+                            TransferHistory::renamed(&history.origins, &old, peer)
                     {
                         prior.new = new.new;
                     }
@@ -7493,7 +7579,7 @@ impl<P: Platform> Store<P> {
                         ..prior.clone()
                     };
                     prior.old = initial;
-                    let from = t.original.as_ref().unwrap_or(paths).from;
+                    let from = t.original.as_ref().unwrap_or(paths).from.clone();
                     let source = drafts.get(&from).map_or_else(
                         || changes.get(&from).and_then(|file| file.old),
                         |file| file.new,
@@ -7508,7 +7594,7 @@ impl<P: Platform> Store<P> {
             }
             let refilled_source =
                 if let (Some(t), Some(TargetReplay { transfers, .. })) = (transfer, target) {
-                    let from = t.original.as_ref().unwrap_or(paths).from;
+                    let from = t.original.as_ref().unwrap_or(paths).from.clone();
                     transfers.incoming.contains(&from)
                         || matches!(drafts.get(&from), Some(input) if input.may_refill(self, t)?)
                 } else {
@@ -7553,11 +7639,11 @@ impl<P: Platform> Store<P> {
                         if file.new.is_none()
                             && history.replacement_conflicts.is_empty()
                             && let Some((to, other)) =
-                                TransferHistory::renamed(&history.origins, paths.to, peer)
+                                TransferHistory::renamed(&history.origins, &paths.to, peer)
                             && !accepted.contains_key(&to)
                         {
                             file.new = other.new;
-                            hidden_renames.insert(paths.to, other.path.clone());
+                            hidden_renames.insert(paths.to.clone(), other.path.clone());
                         }
                         if !file.keeps_replacement(self, t)? {
                             disputed_paths.push(dst.path.clone());
@@ -7568,7 +7654,7 @@ impl<P: Platform> Store<P> {
                         && let Some(src) = peer.get(&paths.from)
                         && let new = src.new.or_else(|| {
                             let (to, file) =
-                                TransferHistory::renamed(&history.origins, paths.from, peer)?;
+                                TransferHistory::renamed(&history.origins, &paths.from, peer)?;
                             file.new.filter(|_| pending.get(&to) == Some(&paths.from))
                         })
                         && self.removes_lines(
@@ -7613,11 +7699,11 @@ impl<P: Platform> Store<P> {
                 let untouched = |key| {
                     peer.get(&key).is_none_or(|file| {
                         file.new.is_none()
-                            && TransferHistory::renamed(&history.origins, key, peer)
+                            && TransferHistory::renamed(&history.origins, &key, peer)
                                 .is_some_and(|(_, renamed)| renamed.new == file.old)
                     })
                 };
-                if untouched(paths.from) && untouched(paths.to) {
+                if untouched(paths.from.clone()) && untouched(paths.to.clone()) {
                     continue;
                 }
             }
@@ -7636,13 +7722,13 @@ impl<P: Platform> Store<P> {
                 };
                 let mut movement = t.clone();
                 if let Some(path) = renamed_sources.get(&input.from)
-                    && common(input.from, Recipe::key(path)).is_some()
+                    && common(input.from.clone(), path.clone()).is_some()
                     && snapshots.entry_at(onto, path)? == snapshots.entry_at(snapshot, path)?
                 {
-                    movement.paths.from = Recipe::key(path);
+                    movement.paths.from = path.clone();
                 }
-                let from = common(input.from, movement.paths.from);
-                let to = common(input.to, paths.to);
+                let from = common(input.from.clone(), movement.paths.from.clone());
+                let to = common(input.to.clone(), paths.to.clone());
                 if destination.old.is_none() && dest == to {
                     destination.old = to;
                 }
@@ -7672,7 +7758,7 @@ impl<P: Platform> Store<P> {
                     && dest != destination.new
                 {
                     unchanged_sources
-                        .entry(paths.from)
+                        .entry(paths.from.clone())
                         .or_insert_with(Vec::new)
                         .push((t, destination.path));
                 }
@@ -7693,12 +7779,12 @@ impl<P: Platform> Store<P> {
             }
             let mut common = target
                 .filter(|_| snapshot == onto)
-                .and_then(|_| history.origins.get(&paths.from).copied());
+                .and_then(|_| history.origins.get(&paths.from).cloned());
             if transfer.is_some()
                 && current.is_none()
                 && source.new.is_none()
                 && let Some(path) = renamed_sources.get(&paths.from)
-                && let name = Recipe::key(path)
+                && let name = path.clone()
                 && history.origins.get(&name) == Some(&paths.from)
             {
                 common = Some(name);
@@ -7764,7 +7850,7 @@ impl<P: Platform> Store<P> {
                 }
                 for i in (0..others.len()).rev() {
                     let other = &others[i];
-                    if common == Some(other.transfer.paths.from)
+                    if common == Some(other.transfer.paths.from.clone())
                         && original.is_some()
                         && original == other.source.new
                         && other
@@ -7773,7 +7859,7 @@ impl<P: Platform> Store<P> {
                             .is_some_and(|dst| dst.new == destination.old)
                     {
                         let mut renamed = t.clone();
-                        renamed.paths.from = other.transfer.paths.from;
+                        renamed.paths.from = other.transfer.paths.from.clone();
                         if other.transfer == renamed {
                             others.swap_remove(i);
                             continue;
@@ -7838,7 +7924,7 @@ impl<P: Platform> Store<P> {
                         destination.replaces_lines(
                             self,
                             &source,
-                            [paths.from, paths.to].map(|key| drafts.get(&key)),
+                            [paths.from.clone(), paths.to.clone()].map(|key| drafts.get(&key)),
                             t,
                         )? || t.replaced == 0
                             && dest != destination.old
@@ -7911,7 +7997,7 @@ impl<P: Platform> Store<P> {
                         && !shared.contains(&paths.from)
                         && !shared.contains(&paths.to)
                     {
-                        installed_renames.insert(paths.from);
+                        installed_renames.insert(paths.from.clone());
                     }
                     edits.insert(source.path, source.new);
                     edits.insert(destination.path, Some(target));
@@ -7996,14 +8082,14 @@ impl<P: Platform> Store<P> {
             }
         }
         result.renamed.extend(hidden_renames);
-        result.absorbed.extend(
-            pending
-                .iter()
-                .filter_map(|(to, from)| (history.origins.get(to) == Some(from)).then_some(*to)),
-        );
+        result
+            .absorbed
+            .extend(pending.iter().filter_map(|(to, from)| {
+                (history.origins.get(to) == Some(from)).then_some(to.clone())
+            }));
         if !unchanged_sources.is_empty() {
             for change in self.diff(base, onto)? {
-                let key = Recipe::key(&change.path);
+                let key = change.path.clone();
                 if let Some(moves) = unchanged_sources.remove(&key) {
                     if change.new.is_none() {
                         check_renames(&change.path);
@@ -8027,9 +8113,9 @@ impl<P: Platform> Store<P> {
             };
             let (old, target, pending) = (read(base)?, read(onto)?, read(snapshot)?);
             for (from, to, _, blob) in Self::exact_renames(&old, &target, &pending, PartialEq::eq) {
-                let key = Recipe::key(&dir.join(from));
+                let key = dir.join(from);
                 let path = dir.join(to);
-                if recorded.allows(self, key, &path, blob)? {
+                if recorded.allows(self, &key, &path, blob)? {
                     result.renamed.insert(key, path);
                 }
             }
@@ -8058,7 +8144,7 @@ impl<P: Platform> Store<P> {
         for (transfer, source, mut destination, mut others) in concurrent {
             if let Some(to) = result.renamed.get(&transfer.paths.to) {
                 destination.path.clone_from(to);
-                if let Some(moved) = accepted.remove(&Recipe::key(to)) {
+                if let Some(moved) = accepted.remove(to) {
                     others.extend(moved);
                 }
             }
@@ -8066,7 +8152,8 @@ impl<P: Platform> Store<P> {
                 .renamed
                 .get(&transfer.paths.from)
                 .unwrap_or(&source.path);
-            let inputs = [transfer.paths.from, transfer.paths.to].map(|key| drafts.get(&key));
+            let inputs = [transfer.paths.from.clone(), transfer.paths.to.clone()]
+                .map(|key| drafts.get(&key));
             let merging_targets = target.is_some();
             let current = match snapshots.entry_at(onto, path)? {
                 None if merging_targets && source.old.is_none() => {

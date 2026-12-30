@@ -14,7 +14,7 @@ use std::{mem, slice};
 
 use origin_shared::api::{LandRequest, Landings, NewTarget};
 use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
-use origin_shared::object::work::{Recipe, Step, Work};
+use origin_shared::object::work::{Step, Work};
 use origin_shared::{
     AcceptanceId, Base, ChangeId, EncodedObject, Record, RecordId, Revision, RevisionId, Source,
     TargetName, TreeId,
@@ -249,31 +249,18 @@ impl Workspace {
         if trees.is_empty() {
             return Ok(());
         }
-        let mut keys = HashSet::new();
+        let mut paths = HashSet::new();
         for step in &plan.steps {
             if let Step::Move(t) = step {
-                keys.extend([t.paths.from, t.paths.to]);
-                if let Some(old) = &t.original {
-                    keys.extend([old.from, old.to]);
+                for pair in std::iter::once(&t.paths).chain(&t.original) {
+                    paths.extend([&pair.from, &pair.to]);
                 }
             }
-        }
-        let mut paths = Vec::new();
-        for file in self.store.diff(revision.snapshot, plan.input)? {
-            if keys.remove(&Recipe::key(&file.path)) {
-                paths.push(file.path);
-            }
-        }
-        if !keys.is_empty() {
-            for (record, _) in trees {
-                sync.need(record, &have)?;
-            }
-            return Ok(());
         }
         let mut snapshots = Snapshots::new(&self.store);
         for (record, tree) in trees {
             let mut missing = Vec::new();
-            for path in &paths {
+            for &path in &paths {
                 if let Some(entry) = snapshots.entry_at(tree, path)?
                     && !entry.kind.is_tree()
                     && !self.store.contains(entry.id)?

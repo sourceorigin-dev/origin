@@ -39,6 +39,9 @@ enum Action<'a> {
         offset: u64,
         length: u64,
     },
+    Delete {
+        path: &'a RepoPath,
+    },
     Write {
         #[serde(skip_serializing_if = "Option::is_none")]
         from: Option<&'a RepoPath>,
@@ -49,6 +52,7 @@ enum Action<'a> {
 impl std::fmt::Display for Action<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Delete { path } => write!(f, "delete {path}"),
             Self::Rename { from, to } => write!(f, "rename {from} → {to}"),
             Self::Move {
                 from,
@@ -98,33 +102,37 @@ struct Matches<'a> {
 }
 
 impl<'a> Review<'a> {
-    fn record(&mut self, plan: &Recipe, names: &BTreeMap<Digest, &'a RepoPath>) {
+    fn record(&mut self, plan: &'a Recipe, reads: impl Fn(&RepoPath) -> bool) {
+        let visible = |p: &'a RepoPath| reads(p).then_some(p);
         self.recorded.extend(plan.steps.iter().filter_map(|step| {
             Some(match step {
                 Step::Rename(p) => Action::Rename {
-                    from: names.get(&p.from)?,
-                    to: names.get(&p.to)?,
+                    from: visible(&p.from)?,
+                    to: visible(&p.to)?,
                 },
                 Step::Move(t) => Action::Move {
-                    from: names.get(&t.paths.from)?,
-                    to: names.get(&t.paths.to)?,
+                    from: visible(&t.paths.from)?,
+                    to: visible(&t.paths.to)?,
                     start: t.start,
                     count: t.count,
                     before: t.before,
                 },
                 Step::Resolve(c) => Action::Resolve {
-                    path: names.get(&c.path)?,
+                    path: visible(&c.path)?,
                     id: c.id,
                     offset: c.offset,
                     length: c.length,
                 },
                 Step::WriteFrom(p) => Action::Write {
-                    from: names.get(&p.from).copied(),
-                    path: names.get(&p.to)?,
+                    from: visible(&p.from),
+                    path: visible(&p.to)?,
                 },
-                Step::Write(key) | Step::DeleteLines(key) => Action::Write {
+                Step::Delete(path) => Action::Delete {
+                    path: visible(path)?,
+                },
+                Step::Write(w) | Step::DeleteLines(w) => Action::Write {
                     from: None,
-                    path: names.get(key)?,
+                    path: visible(&w.path)?,
                 },
             })
         }));
@@ -153,7 +161,7 @@ impl<'a> Review<'a> {
                 } => {
                     covered.extend([*from, *to]);
                 }
-                Action::Write { .. } | Action::Resolve { .. } => {}
+                Action::Delete { .. } | Action::Write { .. } | Action::Resolve { .. } => {}
             }
         }
         for change in changes {
@@ -256,7 +264,7 @@ impl Workspace {
     ///
     /// Fails if the revision is ambiguous or a visible file cannot be read.
     pub fn review(&mut self, revision: Option<&str>, json: bool) -> Result<()> {
-        let mut copy = self.snapshot()?;
+        let copy = self.snapshot()?;
         let (revision, tree) = if let Some(name) = revision {
             let id = copy.find_revision(name)?;
             self.need(&[RecordId::Revision(id)])?;
@@ -273,55 +281,12 @@ impl Workspace {
             inferred: Vec::new(),
             files: Vec::new(),
         };
-        let mut extra = Vec::new();
-        let unchanged;
         if let Work::Plan(plan) = &revision.work
             && tree == revision.snapshot
         {
-            if let Some((parent, prior)) = self.store.plan_input(&revision, plan)? {
-                if base != plan.input {
-                    self.need(&[RecordId::Revision(parent)])?;
-                    extra.extend(
-                        self.store
-                            .diff(plan.input, tree)?
-                            .into_iter()
-                            .map(|c| c.path),
-                    );
-                }
-                if plan.steps.iter().any(|s| matches!(s, Step::Resolve(_))) {
-                    extra.extend(
-                        self.conflicts(&mut copy.index, parent, &prior)?
-                            .paths()
-                            .into_iter()
-                            .filter(|p| self.store.read_access().is_none_or(|a| a.reads(p))),
-                    );
-                }
-            }
-            let mut names: BTreeMap<_, _> = changes
-                .iter()
-                .map(|c| &c.path)
-                .chain(&extra)
-                .map(|p| (Recipe::key(p), p))
-                .collect();
-            let missing: BTreeSet<_> = plan
-                .steps
-                .iter()
-                .flat_map(|step| match step {
-                    Step::Move(t) => [Some(t.paths.from), Some(t.paths.to)],
-                    Step::WriteFrom(p) => [Some(p.from), Some(p.to)],
-                    _ => [None, None],
-                })
-                .flatten()
-                .filter(|key| !names.contains_key(key))
-                .collect();
-            if !missing.is_empty() {
-                unchanged = self.store.diff_at(&RepoPath::root(), None, Some(tree))?;
-                names.extend(unchanged.iter().filter_map(|file| {
-                    let key = Recipe::key(&file.path);
-                    missing.contains(&key).then_some((key, &file.path))
-                }));
-            }
-            report.record(plan, &names);
+            report.record(plan, |path| {
+                self.store.read_access().is_none_or(|a| a.reads(path))
+            });
         }
         report.inspect(self, base, &changes)?;
         if json {

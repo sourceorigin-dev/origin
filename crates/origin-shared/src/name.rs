@@ -20,10 +20,15 @@ macro_rules! names {
             /// Fails if the name breaks the type's rules.
             pub fn new(name: impl Into<String>) -> Result<Self, $crate::InvalidName> {
                 let name = name.into();
-                if Self::is_valid(&name) {
-                    Ok(Self(std::borrow::Cow::Owned(name)))
+                Self::validate(&name)?;
+                Ok(Self(std::borrow::Cow::Owned(name)))
+            }
+
+            pub(crate) fn validate(name: &str) -> Result<(), $crate::InvalidName> {
+                if Self::is_valid(name) {
+                    Ok(())
                 } else {
-                    Err($crate::InvalidName { what: $what, name })
+                    Err($crate::InvalidName { what: $what, name: name.to_owned() })
                 }
             }
 

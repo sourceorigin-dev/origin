@@ -108,13 +108,13 @@ impl Convergence {
     /// Collect both endpoints of each move, including names used before a pull.
     fn record_moves(
         plan: &Recipe,
-        paths: &mut HashSet<origin_shared::Digest>,
+        paths: &mut HashSet<RepoPath>,
         mut visit: impl FnMut(&Transfer),
     ) {
         for step in &plan.steps {
             if let Step::Move(t) = step {
                 for pair in std::iter::once(&t.paths).chain(&t.original) {
-                    paths.extend([pair.from, pair.to]);
+                    paths.extend([pair.from.clone(), pair.to.clone()]);
                 }
                 visit(t);
             }
@@ -1754,7 +1754,10 @@ impl Workspace {
                 if let Work::Plan(recipe) = &save.work {
                     for step in &recipe.steps {
                         if let Step::Resolve(choice) = step {
-                            checked.entry(choice.path).or_default().push(choice.clone());
+                            checked
+                                .entry(choice.path.clone())
+                                .or_default()
+                                .push(choice.clone());
                         }
                     }
                 }
@@ -1808,7 +1811,7 @@ impl Workspace {
                         });
                     }
                     settled.insert(name.clone());
-                    let checked = checked.remove(&Recipe::key(&path)).unwrap_or_default();
+                    let checked = checked.remove(&path).unwrap_or_default();
                     let hunks = resolved.remove(&path).unwrap_or_default();
                     names.insert((path.clone(), name.clone()));
                     choices.entry(name).or_default().push(Resolution {
@@ -1982,7 +1985,7 @@ impl Workspace {
                     .store
                     .diff(fork, snapshot)?
                     .into_iter()
-                    .filter(|file| paths.contains(&Recipe::key(&file.path)))
+                    .filter(|file| paths.contains(&file.path))
                     .collect())
             };
             let saved = self.store.get(last)?;
@@ -2192,7 +2195,12 @@ impl Workspace {
                     if let Some((plan, _)) = transfers.get(&ancestor)
                         && let Some(paths) = endpoints.get(plan)
                     {
-                        common.branches.entry(head).or_default().moved.extend(paths);
+                        common
+                            .branches
+                            .entry(head)
+                            .or_default()
+                            .moved
+                            .extend(paths.iter().cloned());
                     }
                 }
             }

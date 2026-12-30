@@ -98,9 +98,13 @@ fn samples() -> [Object; 11] {
             ..sample_revision()
         })
     };
+    let write = || work::Write {
+        path: RepoPath::new("run.sh").expect("path"),
+        entry: *sample_tree().get("run.sh").expect("file"),
+    };
     let paths = |from: &str, to: &str| Paths {
-        from: Digest::of(from.as_bytes()),
-        to: Digest::of(to.as_bytes()),
+        from: RepoPath::new(from).expect("path"),
+        to: RepoPath::new(to).expect("path"),
     };
     [
         Object::Blob(b"hello\n".to_vec()),
@@ -112,7 +116,8 @@ fn samples() -> [Object; 11] {
         Object::Statement(sample_statement()),
         Object::Acceptance(sample_acceptance()),
         plan(vec![
-            Step::Write(Digest::of(b"lib.rs")),
+            Step::Write(write()),
+            Step::Delete(RepoPath::new("deleted").expect("path")),
             Step::Rename(paths("old", "new")),
             Step::Move(Transfer {
                 original: None,
@@ -124,13 +129,13 @@ fn samples() -> [Object; 11] {
             }),
         ]),
         plan(vec![Step::Resolve(Choice {
-            path: Digest::of(b"lib.rs"),
+            path: RepoPath::new("lib.rs").expect("path"),
             id: Digest::of(b"conflict"),
             expected: Digest::of(b"marked"),
             offset: 513,
             length: 7,
         })]),
-        plan(vec![Step::DeleteLines(Digest::of(b"lib.rs"))]),
+        plan(vec![Step::DeleteLines(write())]),
     ]
 }
 
@@ -295,6 +300,7 @@ fn distinguishes_new_recipe_versions_from_malformed_revisions() {
         EncodedObject::hash(bytes).decode_as::<Revision>()
     };
     assert_eq!(decode(&[]), Err(DecodeError::Truncated));
-    assert_eq!(decode(&[1]), Err(DecodeError::Truncated));
-    assert_eq!(decode(&[2]), Err(DecodeError::UnsupportedRecipeVersion(2)));
+    assert_eq!(decode(&[1]), Err(DecodeError::RetiredRecipe));
+    assert_eq!(decode(&[2]), Err(DecodeError::Truncated));
+    assert_eq!(decode(&[3]), Err(DecodeError::UnsupportedRecipeVersion(3)));
 }

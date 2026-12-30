@@ -32,7 +32,7 @@ impl RepoPath {
             return Ok(Self::root());
         }
         for component in trimmed.split('/') {
-            EntryName::new(component)?;
+            EntryName::validate(component)?;
         }
         Ok(Self(trimmed.to_owned()))
     }

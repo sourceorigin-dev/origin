@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use origin_os::Platform;
 use origin_shared::access::{Level, PathAccess};
 use origin_shared::landing::{ConflictHunk, Projection};
-use origin_shared::object::work::{Choice, Recipe, Transfer};
+use origin_shared::object::work::{Choice, Transfer};
 use origin_shared::{
     Base, Digest, EncodedObject, EntryKind, EntryName, InputSource, Inputs, ObjectId, Record,
     RecordId, RepoPath, RevisionId, Tree, TreeEntry, TreeId,
@@ -82,7 +82,7 @@ pub struct ResolutionReplay {
     /// Whether this branch can replay transfers from the shared draft.
     pub transfers: bool,
     /// Both endpoints of moves made since the shared draft.
-    pub moved: HashSet<Digest>,
+    pub moved: HashSet<RepoPath>,
     /// Files with no decision on this branch.
     pub untouched: HashSet<RepoPath>,
     /// Files settled by this branch at its current tip.
@@ -289,10 +289,10 @@ pub struct Merge {
     pub objects: Vec<EncodedObject>,
     /// The paths the merge could not combine, with what it left at each.
     pub conflicts: Conflicts,
-    absorbed: HashSet<Digest>,
+    absorbed: HashSet<RepoPath>,
     /// Moves that already carried a peer edit to the destination.
     transplanted: HashSet<Transfer>,
-    renamed: HashMap<Digest, RepoPath>,
+    renamed: HashMap<RepoPath, RepoPath>,
     pub(crate) locations: HashMap<ObjectId, Locations>,
 }
 
@@ -311,15 +311,15 @@ struct RecordedRenames<'a> {
     base: Option<TreeId>,
     tree: TreeId,
     duplicates: Option<HashSet<ObjectId>>,
-    origins: Option<&'a HashMap<Digest, Digest>>,
-    destinations: Option<HashMap<Digest, Option<Digest>>>,
+    origins: Option<&'a HashMap<RepoPath, RepoPath>>,
+    destinations: Option<HashMap<RepoPath, Option<RepoPath>>>,
 }
 
 impl<'a> RecordedRenames<'a> {
     fn new(
         base: Option<TreeId>,
         tree: TreeId,
-        origins: Option<&'a HashMap<Digest, Digest>>,
+        origins: Option<&'a HashMap<RepoPath, RepoPath>>,
     ) -> Self {
         Self {
             base,
@@ -335,28 +335,27 @@ impl<'a> RecordedRenames<'a> {
     fn allows<P: Platform>(
         &mut self,
         store: &Store<P>,
-        from: Digest,
+        from: &RepoPath,
         path: &RepoPath,
         blob: ObjectId,
     ) -> Result<bool, StoreError> {
         if let Some(origins) = self.origins {
-            let to = Recipe::key(path);
             let destinations = self.destinations.get_or_insert_with(|| {
                 let mut names = HashMap::new();
-                for (&dest, &source) in origins {
+                for (dest, source) in origins {
                     if dest != source {
                         names
-                            .entry(source)
+                            .entry(source.clone())
                             .and_modify(|name| *name = None)
-                            .or_insert(Some(dest));
+                            .or_insert(Some(dest.clone()));
                     }
                 }
                 names
             });
-            if let Some(&name) = destinations.get(&from) {
-                return Ok(name == Some(to));
+            if let Some(name) = destinations.get(from) {
+                return Ok(name.as_ref() == Some(path));
             }
-            if origins.contains_key(&to) || origins.get(&from) == Some(&from) {
+            if origins.contains_key(path) || origins.get(from) == Some(from) {
                 return Ok(false);
             }
         }
@@ -471,7 +470,7 @@ impl<P: Platform> Store<P> {
         ours: TreeId,
         theirs: TreeId,
         on_conflict: OnConflict<'_>,
-        origins: [Option<&HashMap<Digest, Digest>>; 2],
+        origins: [Option<&HashMap<RepoPath, RepoPath>>; 2],
     ) -> Result<Merge, StoreError> {
         let mut origins = [
             RecordedRenames::new(base, ours, origins[0]),
@@ -553,7 +552,7 @@ impl<P: Platform> Store<P> {
         sides: [&'a Tree; 2],
         dir: &RepoPath,
         origins: &mut [RecordedRenames<'_>; 2],
-        paths: &mut HashMap<Digest, RepoPath>,
+        paths: &mut HashMap<RepoPath, RepoPath>,
     ) -> Result<HashMap<&'a EntryName, Option<TreeEntry>>, StoreError> {
         let mut result = HashMap::new();
         for ([renamed, edited], recorded) in [sides, [sides[1], sides[0]]].into_iter().zip(origins)
@@ -561,9 +560,9 @@ impl<P: Platform> Store<P> {
             for (source, destination, changed, blob) in
                 Self::exact_renames(base, renamed, edited, PartialEq::ne)
             {
-                let from = Recipe::key(&dir.join(source));
+                let from = dir.join(source);
                 let path = dir.join(destination);
-                if !recorded.allows(self, from, &path, blob)? {
+                if !recorded.allows(self, &from.clone(), &path, blob)? {
                     continue;
                 }
                 if sides[1].get(source.as_str()).is_none() {
