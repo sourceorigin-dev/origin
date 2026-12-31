@@ -10,6 +10,8 @@ repository.workspace = true
 
 [dependencies]
 blake3.workspace = true
+bytes.workspace = true
+bytestring.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
 serde.workspace = true

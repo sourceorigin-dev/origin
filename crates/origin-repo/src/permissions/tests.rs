@@ -108,6 +108,7 @@ impl Fixture {
         let description = EncodedObject::attachment(b"work");
         let revision = Revision {
             timestamp: origin_shared::Timestamp(0),
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::from_bytes([change; 16]),
             predecessors,
             base,
@@ -178,6 +179,7 @@ fn records_never_carry_a_file_as_their_attachment() {
     let base = fixture.tip(&TargetName::MAIN);
     let crafted = Revision {
         timestamp: origin_shared::Timestamp(0),
+        work: origin_shared::object::work::Work::Snapshot,
         change: ChangeId::from_bytes([2; 16]),
         predecessors: Vec::new(),
         base,

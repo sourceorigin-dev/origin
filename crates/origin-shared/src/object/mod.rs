@@ -9,6 +9,8 @@
 use std::fmt;
 use std::io::{self, Read};
 
+use bytes::Bytes;
+
 use crate::ObjectId;
 
 pub(crate) use acceptance::ED25519;
@@ -28,6 +30,7 @@ mod errors;
 mod revision;
 mod statement;
 mod tree;
+pub mod work;
 
 /// Milliseconds since the Unix epoch, in UTC. Written as a decimal string in JSON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -194,14 +197,14 @@ impl Object {
 #[derive(Clone, PartialEq, Eq)]
 pub struct EncodedObject {
     id: ObjectId,
-    bytes: Vec<u8>,
+    bytes: Bytes,
 }
 
 impl EncodedObject {
     fn hash(bytes: Vec<u8>) -> Self {
         Self {
             id: ObjectId::hash(&bytes),
-            bytes,
+            bytes: bytes.into(),
         }
     }
 
@@ -262,7 +265,10 @@ impl EncodedObject {
     pub fn verify(id: ObjectId, bytes: Vec<u8>) -> Result<Self, IdMismatch> {
         let actual = ObjectId::hash(&bytes);
         if actual == id {
-            Ok(Self { id, bytes })
+            Ok(Self {
+                id,
+                bytes: bytes.into(),
+            })
         } else {
             Err(IdMismatch {
                 expected: id,
@@ -316,14 +322,15 @@ impl EncodedObject {
         Ok(&self.bytes[1..])
     }
 
-    /// Decodes the object as an `R`.
+    /// Decodes the object as an `R`. Each nonempty path or name in the
+    /// decoded record keeps the full encoding alive.
     ///
     /// # Errors
     ///
     /// Fails if it is another kind of object or is not a canonical encoding.
     pub fn decode_as<R: Record>(&self) -> Result<R, DecodeError> {
         self.expect_kind(R::KIND)?;
-        let mut reader = Reader::new(&self.bytes[1..]);
+        let mut reader = Reader::record(&self.bytes);
         let record = R::read(&mut reader)?;
         reader.finish()?;
         Ok(record)
@@ -338,10 +345,11 @@ impl EncodedObject {
         }
     }
 
-    /// Consumes the object, returning its encoding.
+    /// Consumes the object, returning its encoding. Copies the bytes if
+    /// another object or a decoded string still shares them.
     #[must_use]
     pub fn into_bytes(self) -> Vec<u8> {
-        self.bytes
+        self.bytes.into()
     }
 }
 

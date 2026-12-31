@@ -4015,6 +4015,43 @@
           "3fa2c1d0e9b84f6a7c5d2e1f0a9b8c7d"
         ]
       },
+      "Choice": {
+        "type": "object",
+        "description": "A decision and the byte range containing its replacement in the result.",
+        "required": [
+          "path",
+          "id",
+          "expected",
+          "offset",
+          "length"
+        ],
+        "properties": {
+          "expected": {
+            "$ref": "#/components/schemas/Digest",
+            "description": "Digest of the unresolved input."
+          },
+          "id": {
+            "$ref": "#/components/schemas/Digest",
+            "description": "Conflict identity."
+          },
+          "length": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of bytes, zero for deletion.",
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Zero-based byte offset.",
+            "minimum": 0
+          },
+          "path": {
+            "$ref": "#/components/schemas/RepoPath",
+            "description": "Path in the result."
+          }
+        }
+      },
       "ConflictHunk": {
         "type": "object",
         "description": "One overlap that a three-way text merge could not resolve.",
@@ -4719,6 +4756,24 @@
           "type": "string"
         }
       },
+      "Paths": {
+        "type": "object",
+        "description": "Source and destination paths.",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/RepoPath",
+            "description": "Original path."
+          },
+          "to": {
+            "$ref": "#/components/schemas/RepoPath",
+            "description": "New path."
+          }
+        }
+      },
       "Pending": {
         "type": "object",
         "description": "A landing that waits, kept in the queue to be listed and retried.",
@@ -4818,6 +4873,32 @@
         ],
         "description": "What a landing lands."
       },
+      "Recipe": {
+        "type": "object",
+        "description": "A plan applied to an exact input.",
+        "required": [
+          "input",
+          "digest",
+          "steps"
+        ],
+        "properties": {
+          "digest": {
+            "$ref": "#/components/schemas/Digest",
+            "description": "Digest of the submitted plan."
+          },
+          "input": {
+            "$ref": "#/components/schemas/TreeId",
+            "description": "Root immediately before applying the edits."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Step"
+            },
+            "description": "Edits relative to the input tree."
+          }
+        }
+      },
       "RecordId": {
         "type": "string",
         "examples": [
@@ -4882,7 +4963,8 @@
           "snapshot",
           "description",
           "author",
-          "timestamp"
+          "timestamp",
+          "work"
         ],
         "properties": {
           "author": {
@@ -4922,6 +5004,10 @@
           "timestamp": {
             "$ref": "#/components/schemas/Timestamp",
             "description": "When the author says they made this record."
+          },
+          "work": {
+            "$ref": "#/components/schemas/Work",
+            "description": "Operations recorded for this snapshot, if any."
           }
         }
       },
@@ -5066,6 +5152,28 @@
         ],
         "description": "What an acceptance landed."
       },
+      "Span": {
+        "type": "object",
+        "description": "A nonempty run of lines in one file, starting at line one or later.",
+        "required": [
+          "start",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of lines in the run.",
+            "minimum": 0
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "description": "One-based line number where the run starts.",
+            "minimum": 0
+          }
+        }
+      },
       "Statement": {
         "type": "object",
         "description": "A claim about another record, attributed to its issuer, such as a check\nresult, a review, a conflict or an abandonment.\n\nStatements are permanent. An issuer revises a statement by issuing\nanother that supersedes it. A promoted statement carries another\nstatement over to a record on the same target with the same input\ndigest. It points at the original instead of copying its issuer.",
@@ -5154,6 +5262,102 @@
         "examples": [
           "48fc721fbbc172e0925fa27af1671de225ba927134802998b10a1568a188652b"
         ]
+      },
+      "Step": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Install the resulting file entry.",
+            "required": [
+              "write"
+            ],
+            "properties": {
+              "write": {
+                "$ref": "#/components/schemas/Write",
+                "description": "Install the resulting file entry."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Remove the file at this path.",
+            "required": [
+              "delete"
+            ],
+            "properties": {
+              "delete": {
+                "$ref": "#/components/schemas/RepoPath",
+                "description": "Remove the file at this path."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Change a path without changing its content.",
+            "required": [
+              "rename"
+            ],
+            "properties": {
+              "rename": {
+                "$ref": "#/components/schemas/Paths",
+                "description": "Change a path without changing its content."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Transfer lines from one file to another.",
+            "required": [
+              "move"
+            ],
+            "properties": {
+              "move": {
+                "$ref": "#/components/schemas/Transfer",
+                "description": "Transfer lines from one file to another."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Replace a conflict with bytes in the result.",
+            "required": [
+              "resolve"
+            ],
+            "properties": {
+              "resolve": {
+                "$ref": "#/components/schemas/Choice",
+                "description": "Replace a conflict with bytes in the result."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Write a file renamed from another path in the same batch, possibly with edits.",
+            "required": [
+              "write_from"
+            ],
+            "properties": {
+              "write_from": {
+                "$ref": "#/components/schemas/Paths",
+                "description": "Write a file renamed from another path in the same batch, possibly with edits."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Delete lines without inserting or editing other text in this file.",
+            "required": [
+              "delete_lines"
+            ],
+            "properties": {
+              "delete_lines": {
+                "$ref": "#/components/schemas/Write",
+                "description": "Delete lines without inserting or editing other text in this file."
+              }
+            }
+          }
+        ],
+        "description": "One edit in a recipe."
       },
       "Stored": {
         "type": "object",
@@ -5253,6 +5457,87 @@
           }
         }
       },
+      "Transfer": {
+        "type": "object",
+        "description": "A move of whole lines between files. Positions start at one.",
+        "required": [
+          "paths",
+          "start",
+          "count",
+          "before",
+          "replaced"
+        ],
+        "properties": {
+          "before": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Destination line before which the lines were inserted.",
+            "minimum": 0
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of source lines.",
+            "minimum": 0
+          },
+          "original": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Paths",
+                "description": "Paths in the plan input if the batch or a rebase renamed either file."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Span",
+                "description": "The run in the output file, when the move still has a single known destination."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paths": {
+            "$ref": "#/components/schemas/Paths",
+            "description": "Files affected."
+          },
+          "replaced": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of existing destination lines replaced immediately before\nthe gap, or zero for an insertion.",
+            "minimum": 0
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "description": "First source line.",
+            "minimum": 0
+          }
+        }
+      },
+      "TreeEntry": {
+        "type": "object",
+        "description": "One entry of a tree.",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ObjectId",
+            "description": "The object it points to."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EntryKind",
+            "description": "What the entry points to."
+          }
+        }
+      },
       "TreeId": {
         "type": "string",
         "examples": [
@@ -5264,6 +5549,49 @@
         "examples": [
           "pass"
         ]
+      },
+      "Work": {
+        "oneOf": [
+          {
+            "type": "string",
+            "description": "No recorded operations.",
+            "enum": [
+              "snapshot"
+            ]
+          },
+          {
+            "type": "object",
+            "description": "Recorded edits relative to the plan's original input tree.",
+            "required": [
+              "plan"
+            ],
+            "properties": {
+              "plan": {
+                "$ref": "#/components/schemas/Recipe",
+                "description": "Recorded edits relative to the plan's original input tree."
+              }
+            }
+          }
+        ],
+        "description": "Operations recorded with a revision."
+      },
+      "Write": {
+        "type": "object",
+        "description": "A file and its entry in the resulting snapshot.",
+        "required": [
+          "path",
+          "entry"
+        ],
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/TreeEntry",
+            "description": "File kind and blob ID after the edit."
+          },
+          "path": {
+            "$ref": "#/components/schemas/RepoPath",
+            "description": "Repository-relative file name."
+          }
+        }
       }
     }
   }

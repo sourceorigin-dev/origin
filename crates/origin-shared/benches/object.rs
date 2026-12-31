@@ -4,6 +4,7 @@
 
 use divan::counter::BytesCount;
 use divan::{Bencher, black_box};
+use origin_shared::object::work::{Recipe, Step, Work, Write};
 use origin_shared::{
     AcceptanceBody, Base, ChangeId, Digest, EncodedObject, EntryKind, EntryName, Inputs, Kind,
     NodeKey, Object, ObjectId, Record, RecordId, RepoPath, Revision, Source, Statement, TargetName,
@@ -105,12 +106,10 @@ fn decode_statement(bencher: Bencher<'_, '_>) {
     });
 }
 
-/// Benchmarks encoding and hashing a revision.
-#[divan::bench]
-#[expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
-fn encode_revision(bencher: Bencher<'_, '_>) {
-    let revision = Revision {
+fn revision(work: Work) -> Revision {
+    Revision {
         timestamp: origin_shared::Timestamp(0),
+        work,
         change: ChangeId::from_bytes([7; 16]),
         predecessors: vec![id("old")],
         base: Base::Acceptance(id("main")),
@@ -118,7 +117,13 @@ fn encode_revision(bencher: Bencher<'_, '_>) {
         snapshot: id("tree"),
         description: id("description"),
         author: "user:alice".parse().expect("the text parses"),
-    };
+    }
+}
+
+/// Benchmarks encoding and hashing a revision.
+#[divan::bench]
+fn encode_revision(bencher: Bencher<'_, '_>) {
+    let revision = revision(Work::Snapshot);
     bencher.bench(|| black_box(&revision).encode());
 }
 
@@ -158,5 +163,41 @@ fn verify_acceptance(bencher: Bencher<'_, '_>) {
         black_box(&acceptance)
             .verify(&public)
             .expect("the signature verifies");
+    });
+}
+
+fn written_revision(count: usize) -> Revision {
+    let entry = TreeEntry {
+        kind: EntryKind::File,
+        id: id("result"),
+    };
+    let steps = (0..count)
+        .map(|i| {
+            let path = RepoPath::new(&format!("src/module-{i:06}/config.toml")).expect("path");
+            Step::Write(Write { path, entry })
+        })
+        .collect();
+    revision(Work::Plan(Box::new(Recipe {
+        input: id("input"),
+        digest: Digest::of(b"plan"),
+        steps,
+    })))
+}
+
+/// Encodes and hashes a revision containing `count` file writes.
+#[divan::bench(args = [1, 100, 10_000], sample_count = 100)]
+fn encode_writes(bencher: Bencher<'_, '_>, count: usize) {
+    let revision = written_revision(count);
+    bencher.bench(|| black_box(&revision).encode());
+}
+
+/// Decodes a revision containing `count` file writes.
+#[divan::bench(args = [1, 100, 10_000], sample_count = 100)]
+fn decode_writes(bencher: Bencher<'_, '_>, count: usize) {
+    let encoded = written_revision(count).encode();
+    bencher.bench(|| {
+        black_box(&encoded)
+            .decode_as::<Revision>()
+            .expect("valid revision")
     });
 }

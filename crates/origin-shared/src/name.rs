@@ -3,14 +3,14 @@
 
 /// Defines string types that hold only valid names. Each type defines
 /// `fn is_valid(name: &str) -> bool` in its own `impl` block. Its constants
-/// can borrow a static name: `Self(Cow::Borrowed("main"))`.
+/// can borrow a static name with [`bytestring::ByteString::from_static`].
 ///
 /// A name is encoded as a `u32` length and its UTF-8 bytes.
 macro_rules! names {
     ($($(#[$meta:meta])* $name:ident($what:literal);)*) => {$(
         $(#[$meta])*
         #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-        pub struct $name(std::borrow::Cow<'static, str>);
+        pub struct $name(bytestring::ByteString);
 
         impl $name {
             /// Creates a name, checking that it is valid.
@@ -20,10 +20,19 @@ macro_rules! names {
             /// Fails if the name breaks the type's rules.
             pub fn new(name: impl Into<String>) -> Result<Self, $crate::InvalidName> {
                 let name = name.into();
-                if Self::is_valid(&name) {
-                    Ok(Self(std::borrow::Cow::Owned(name)))
+                Self::from_string(name.into())
+            }
+
+            fn from_string(name: bytestring::ByteString) -> Result<Self, $crate::InvalidName> {
+                Self::validate(&name)?;
+                Ok(Self(name))
+            }
+
+            pub(crate) fn validate(name: &str) -> Result<(), $crate::InvalidName> {
+                if Self::is_valid(name) {
+                    Ok(())
                 } else {
-                    Err($crate::InvalidName { what: $what, name })
+                    Err($crate::InvalidName { what: $what, name: name.to_owned() })
                 }
             }
 
@@ -68,7 +77,7 @@ macro_rules! names {
             fn read(
                 reader: &mut $crate::object::Reader<'_>,
             ) -> Result<Self, $crate::object::DecodeError> {
-                Ok(Self::new(reader.prefixed_str()?)?)
+                Ok(Self::from_string(reader.prefixed_string()?)?)
             }
         }
     )*};

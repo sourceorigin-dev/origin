@@ -222,7 +222,7 @@ impl Workspace {
         });
         Ok(match promoted {
             Some((original, from)) => WorkspaceError::WithdrawPromoted {
-                kind,
+                kind: Box::new(kind),
                 revision,
                 original,
                 from,

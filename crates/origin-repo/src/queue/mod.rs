@@ -222,6 +222,7 @@ impl<'a, P: Platform> Queue<'a, P> {
         let description = EncodedObject::attachment(b"");
         let mut merged = Revision {
             timestamp: self.store.now(),
+            work: origin_shared::object::work::Work::Snapshot,
             change: ChangeId::from_bytes(change),
             predecessors: Vec::new(),
             base: Base::Acceptance(onto_tip),

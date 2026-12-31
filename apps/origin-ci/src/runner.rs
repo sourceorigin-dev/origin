@@ -597,8 +597,8 @@ pub enum RunError {
         /// How it exited.
         status: ExitStatus,
     },
-    /// A record the remote sent is malformed.
-    #[error("record {id} is malformed")]
+    /// A record the remote sent could not be decoded.
+    #[error("cannot decode record {id}")]
     Decode {
         /// The record.
         id: ObjectId,
