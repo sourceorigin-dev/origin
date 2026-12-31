@@ -16,7 +16,7 @@ struct Edit {
 }
 
 impl Edit {
-    fn between(base: &[&[u8]], sides: [&[&[u8]]; 2]) -> Vec<Self> {
+    fn between<const N: usize>(base: &[&[u8]], sides: [&[&[u8]]; N]) -> Vec<Self> {
         let mut edits: Vec<Self> = Vec::new();
         for (side, lines) in sides.into_iter().enumerate() {
             let first = edits.len();
@@ -154,15 +154,72 @@ impl Edit {
         self.new = self.new.start - back..self.new.end + forward;
     }
 
-    /// Whether adjacent edits compete for the same gap or an insertion
-    /// starts with the last line the other edit deletes.
-    fn shares_gap(&self, next: &Self, base: &[&[u8]], lines: &[&[u8]]) -> bool {
+    fn competes(
+        &self,
+        next: &Self,
+        base: &[&[u8]],
+        first: Option<&[u8]>,
+        unterminated: bool,
+    ) -> bool {
         self.base.end == next.base.start
-            && next.new.len() > next.base.len()
-            && (self.new.len() > self.base.len()
-                || self.new.len() < self.base.len()
-                    && next.base.is_empty()
-                    && base[self.base.end - 1] == lines[next.new.start])
+            && ((next.base.start == base.len() && unterminated)
+                || next.new.len() > next.base.len()
+                    && (self.new.len() > self.base.len()
+                        || self.new.len() < self.base.len()
+                            && next.base.is_empty()
+                            && Some(base[self.base.end - 1]) == first))
+    }
+}
+
+pub(crate) struct LineEdits<'a> {
+    base: Vec<&'a [u8]>,
+    edits: Vec<(Edit, Vec<u8>)>,
+}
+
+impl<'a> LineEdits<'a> {
+    pub(crate) fn new(base: &'a [u8]) -> Self {
+        Self {
+            base: Conflicts::lines(base).collect(),
+            edits: Vec::new(),
+        }
+    }
+
+    pub(crate) fn add(&mut self, version: &[u8]) {
+        let lines: Vec<_> = Conflicts::lines(version).collect();
+        for edit in Edit::between(&self.base, [&lines]) {
+            let replacement = lines[edit.new.clone()].concat();
+            self.edits.push((edit, replacement));
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> Option<Vec<u8>> {
+        self.edits
+            .sort_unstable_by_key(|(e, _)| (e.base.start, e.base.end));
+        self.edits
+            .dedup_by(|(a, x), (b, y)| a.base == b.base && x == y);
+        let mut content = Vec::new();
+        let mut cursor = 0;
+        let mut previous = None;
+        for (edit, text) in self.edits {
+            if edit.base.start < cursor
+                || previous.is_some_and(|prev: Edit| {
+                    prev.competes(
+                        &edit,
+                        &self.base,
+                        Conflicts::lines(&text).next(),
+                        !content.is_empty() && !content.ends_with(b"\n"),
+                    )
+                })
+            {
+                return None;
+            }
+            TextMerge::append(&mut content, &self.base[cursor..edit.base.start]);
+            content.extend_from_slice(&text);
+            cursor = edit.base.end;
+            previous = Some(edit);
+        }
+        TextMerge::append(&mut content, &self.base[cursor..]);
+        Some(content)
     }
 }
 
@@ -258,11 +315,13 @@ impl TextMerge {
                 op.base.start < range.end
                     || last[1 - op.side].as_ref().is_some_and(|prev| {
                         let other = &sides[prev.side];
-                        prev.shares_gap(op, base, sides[op.side])
-                            || (op.base.start == base.len()
-                                && prev.base.end == base.len()
-                                && prev.new.end == other.len()
-                                && other.last().is_some_and(|line| !line.ends_with(b"\n")))
+                        prev.competes(
+                            op,
+                            base,
+                            sides[op.side].get(op.new.start).copied(),
+                            prev.new.end == other.len()
+                                && other.last().is_some_and(|line| !line.ends_with(b"\n")),
+                        )
                     })
             }) {
                 range.end = range.end.max(next.base.end);

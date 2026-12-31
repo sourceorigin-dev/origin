@@ -32,7 +32,7 @@ use crate::store::{Store, StoreError};
 use crate::tree::{Merge, Snapshots};
 
 pub(crate) use identity::{Locations, Origin};
-pub(crate) use lines::{Render, TextMerge};
+pub(crate) use lines::{LineEdits, Render, TextMerge};
 
 /// A path a merge left conflicted, and the entry it wrote there.
 #[derive(Clone, Debug, PartialEq, Eq)]
