@@ -135,7 +135,7 @@ pub enum Blocked {
     Conflict {
         /// The statement.
         statement: StatementId,
-        /// The paths, sorted.
+        /// The paths, sorted. One in a directory the caller reads nothing of is replaced by the outermost such directory.
         paths: Vec<RepoPath>,
         /// The conflicting line ranges for paths that could be compared as text.
         hunks: BTreeMap<RepoPath, Vec<ConflictHunk>>,

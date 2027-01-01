@@ -21,10 +21,11 @@ mod lines;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use origin_os::Platform;
+use origin_shared::access::PathAccess;
 use origin_shared::landing::{Blocked, ConflictHunk, LineRange, Projection};
 use origin_shared::{
-    Digest, EncodedObject, Kind, ObjectId, Principal, RecordId, RepoPath, Revision, RevisionId,
-    Statement, StatementId, TreeId,
+    AttachmentId, Digest, EncodedObject, Kind, ObjectId, Principal, RecordId, RepoPath, Revision,
+    RevisionId, Statement, StatementId, TreeId,
 };
 
 use crate::annotations::Claim;
@@ -332,12 +333,26 @@ impl Conflicts {
         (payload, statement)
     }
 
+    /// Whether `statement` is of a kind whose payload lists conflicts.
+    #[must_use]
+    pub fn lists(statement: &Statement) -> bool {
+        [Kind::BLOCKED, Kind::CONFLICT].contains(&statement.kind)
+    }
+
+    /// Whether `access` reads every path of the list `payload` holds, which these
+    /// conflicts were read from. False if it holds anything else, too.
+    pub(crate) fn readable(&self, payload: AttachmentId, access: &PathAccess) -> bool {
+        let exact = self.payload().id() == payload.into();
+        exact && self.0.iter().all(|entry| access.reads(&entry.path))
+    }
+
     /// Reads the conflicts listed in a `core.conflict` or `core.blocked`
     /// statement. Returns an empty list if the statement names no payload.
     ///
     /// # Errors
     ///
-    /// Fails if the payload is missing or cannot be read.
+    /// Fails with [`StoreError::WithheldConflicts`] if the store lacks the payload,
+    /// or if it cannot be read.
     pub fn listed<P: Platform>(
         store: &Store<P>,
         statement: &Statement,
@@ -347,7 +362,7 @@ impl Conflicts {
         };
         let content = store
             .try_attachment(payload)?
-            .ok_or(StoreError::NotFound(payload.into()))?;
+            .ok_or(StoreError::WithheldConflicts(statement.subject))?;
         let mut conflicted: Vec<Conflicted> = Vec::new();
         for line in String::from_utf8_lossy(&content).split_terminator('\0') {
             if let Some(fields) = line.strip_prefix('@') {
@@ -458,7 +473,13 @@ impl Conflicts {
         let Some(statement) = latest.last() else {
             return Ok(Self::default());
         };
-        Self::listed(store, statement)?.remaining(store, revision.snapshot)
+        let remaining = Self::listed(store, statement)?.remaining(store, revision.snapshot);
+        remaining.map_err(|error| match error {
+            StoreError::NotFound(_) if store.read_access().is_some() => {
+                StoreError::WithheldConflicts(statement.subject)
+            }
+            error => error,
+        })
     }
 
     /// Returns the conflicts that `snapshot` still has: those whose path still

@@ -50,7 +50,7 @@ fn a_path_resolves_once_its_entry_changes() {
     );
     assert!(matches!(
         Conflicts::listed(&store, &statement),
-        Err(StoreError::NotFound(id)) if id == payload.id()
+        Err(StoreError::WithheldConflicts(subject)) if subject == statement.subject
     ));
     store
         .write_all(&[payload])

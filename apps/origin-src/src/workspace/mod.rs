@@ -617,7 +617,7 @@ impl Workspace {
     }
 
     /// Returns the unresolved conflicts of `revision`, whose ID is `id`, found
-    /// through `index`.
+    /// through `index`. Asks the remote for their list if this repository lacks it.
     fn conflicts(
         &self,
         index: &mut Index,
@@ -627,7 +627,19 @@ impl Workspace {
         let annotations = Annotations::new(&self.store, mem::take(index));
         let claims = annotations.claims(RecordId::Revision(id));
         *index = annotations.into_index();
-        Ok(Conflicts::of(&self.store, &claims?, revision)?)
+        let claims = claims?;
+        let listed = Conflicts::of(&self.store, &claims, revision);
+        if let Err(StoreError::WithheldConflicts(_)) = listed
+            && let Some(remote) = self.remote()?
+            && let Some(list) = claims.iter().rfind(|claim| {
+                let statement = claim.statement();
+                statement.kind == Kind::CONFLICT && statement.issuer == revision.author
+            })
+        {
+            self.sync(remote).fetch_again(list.id().into())?;
+            return Ok(Conflicts::of(&self.store, &claims, revision)?);
+        }
+        Ok(listed?)
     }
 
     /// Returns the unresolved conflicts a new change on `base` starts with: those
@@ -905,7 +917,8 @@ impl Workspace {
     /// Returns the changes that turn the files of `from` into those of the snapshot
     /// of `to`, a revision or an acceptance, after fetching what the repository
     /// lacks of it. Paths the remote withholds stay as they are. Moves call it
-    /// before they write `moving`, so a failed fetch moves nothing.
+    /// before they write `moving`, so a failed fetch moves nothing. Fails if `to` has
+    /// conflicts the user can't read, which nobody could carry forward.
     fn changes(&self, from: TreeId, to: RecordId) -> Result<Vec<FileChange>, WorkspaceError> {
         self.need(&[to])?;
         let tree = self
@@ -950,6 +963,15 @@ impl Workspace {
                 .repair_checkout(to, &missing, || {
                     scan().map(|(_, missing)| missing.is_empty())
                 })?;
+        }
+        if let RecordId::Revision(id) = to {
+            let revision = self.store.get(id)?;
+            let conflicts = self.conflicts(&mut Index::open(&self.store)?, id, &revision)?;
+            if let Some(access) = self.store.read_access()
+                && conflicts.paths().iter().any(|path| !access.reads(path))
+            {
+                return Err(StoreError::WithheldConflicts(to).into());
+            }
         }
         Ok(changes)
     }
@@ -1196,8 +1218,8 @@ impl Workspace {
     ///
     /// # Errors
     ///
-    /// Fails if the change cannot be found or diverged, or the working copy
-    /// cannot be snapshotted or checked out.
+    /// Fails if the change cannot be found, diverged or has conflicts the user can't
+    /// read, or the working copy cannot be snapshotted or checked out.
     pub fn edit(&mut self, change: &str) -> Result<(), WorkspaceError> {
         let working_copy = self.refresh()?;
         let index = &working_copy.index;

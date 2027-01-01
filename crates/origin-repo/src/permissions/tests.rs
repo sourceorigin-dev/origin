@@ -1,6 +1,6 @@
 use origin_os::Native;
 use origin_shared::api::{FetchSnapshot, LandRequest};
-use origin_shared::landing::{Landing, Proposal};
+use origin_shared::landing::{Blocked, Landing, Proposal};
 use origin_shared::object::work::{Paths, Recipe, Span, Step, Transfer, Work};
 use origin_shared::pack::Pack;
 use origin_shared::{
@@ -970,6 +970,92 @@ fn listing(
 }
 
 #[test]
+fn conflicts_stay_hidden_with_the_files_they_are_in() {
+    let fixture = Fixture::new();
+    let (eve, repo) = (caller("user:eve"), &fixture.repo);
+    let base = fixture.tip(&TargetName::MAIN);
+    let marked = main_with(&[("src/lib.rs", "<<<<<<< a"), ("secrets/key", "<<<<<<< b")]);
+    let adas = repo.revision(51, &[], base, &marked);
+    let snapshot = repo.store.get(adas).expect("the record is stored").snapshot;
+    let (both, sources) = (["secrets/key", "src/lib.rs"], ["src/lib.rs"]);
+    let (mixed, records) = listing(&repo.store, snapshot, &both, (adas, "user:ada"), None);
+    repo.store.write_all(&records).expect("the list is stored");
+    let fetched = |who: &str, id: StatementId| {
+        let fetched = fixture.service.records(&caller(who), &[id.into()]);
+        fetched.expect("they see the revision").pack.objects.len()
+    };
+    assert_eq!(
+        (fetched("user:ada", mixed), fetched("user:eve", mixed)),
+        (2, 1)
+    );
+
+    let (taken, revision) = Fixture::revision(51, "user:eve", base, vec![adas], snapshot);
+    let (_, partial) = listing(&repo.store, snapshot, &sources, (taken, "user:eve"), None);
+    for records in [revision.clone(), [partial, revision].concat()] {
+        assert_eq!(
+            forbidden(fixture.put(&eve, records)),
+            Forbidden::Resolve(path("secrets"))
+        );
+    }
+
+    let landed = fixture.land(&eve, Proposal::Change(ChangeId::from_bytes([51; 16])));
+    assert!(
+        matches!(
+            &landed,
+            Err(ServiceError::Land(crate::queue::LandError::Unresolved { paths, .. }))
+                if *paths == [path("secrets"), path("src/lib.rs")]
+        ),
+        "{landed:?}"
+    );
+
+    let fixed = main_with(&[("src/lib.rs", "<<<<<<< a")]);
+    let readable = repo.revision(52, &[], base, &fixed);
+    let (listed, records) = listing(
+        &repo.store,
+        snapshot,
+        &sources,
+        (readable, "user:ada"),
+        None,
+    );
+    repo.store.write_all(&records).expect("the list is stored");
+    assert_eq!(fetched("user:eve", listed), 2);
+
+    let below = repo.revision(51, &[], base, &main_with(&[("src/lib.rs", "fn b() {}")]));
+    let root = repo.store.get(below).expect("the record is stored");
+    let (top, records) = Fixture::revision(
+        53,
+        "user:eve",
+        Base::Revision(below),
+        Vec::new(),
+        root.snapshot,
+    );
+    fixture
+        .put(&eve, records)
+        .expect("the base has no conflict");
+    let (_, records) = Fixture::revision(53, "user:eve", Base::Revision(adas), vec![top], snapshot);
+    assert_eq!(
+        forbidden(fixture.put(&eve, records)),
+        Forbidden::Resolve(path("secrets"))
+    );
+
+    let both = [("src/lib.rs", "fn c() {}"), ("secrets/key", "mine")];
+    repo.change_on_main(54, &both);
+    repo.change_on_main(55, &[("secrets/key", "theirs")]);
+    repo.land(55);
+    let landed = fixture.land(&eve, Proposal::Change(ChangeId::from_bytes([54; 16])));
+    let Ok([Landing::Pending(pending)]) = landed.as_deref() else {
+        panic!("not waiting: {landed:?}");
+    };
+    assert!(
+        matches!(&pending.blocked, Blocked::Conflict { statement, paths, hunks }
+            if *paths == [path("secrets")]
+                && hunks.is_empty()
+                && fetched("user:eve", *statement) == 1),
+        "{pending:?}"
+    );
+}
+
+#[test]
 fn superseding_another_issuers_listing_reads_nothing_of_it() {
     let fixture = Fixture::new();
     let repo = &fixture.repo;
@@ -1075,6 +1161,39 @@ fn rebases_keep_the_conflicts_they_carry() {
         forbidden(fixture.put(&caller("user:eve"), objects)),
         Forbidden::Resolve(path("README.md"))
     );
+}
+
+#[test]
+fn stacks_keep_what_the_change_above_resolved() {
+    let fixture = Fixture::new();
+    let (eve, repo) = (caller("user:eve"), &fixture.repo);
+    let base = fixture.tip(&TargetName::MAIN);
+    let marked = [("README.md", "<<<<<<< a"), ("src/lib.rs", "<<<<<<< b")];
+    let bottom = repo.revision(61, &[], base, &main_with(&marked));
+    let snapshot = repo
+        .store
+        .get(bottom)
+        .expect("the record is stored")
+        .snapshot;
+    let both = ["README.md", "src/lib.rs"];
+    let (_, records) = listing(&repo.store, snapshot, &both, (bottom, "user:ada"), None);
+    repo.store.write_all(&records).expect("the list is stored");
+    let resolved = [("README.md", "both"), ("src/lib.rs", "<<<<<<< b")];
+    let top = repo.revision(62, &[], Base::Revision(bottom), &main_with(&resolved));
+
+    let fixed = [("README.md", "<<<<<<< a"), ("src/lib.rs", "fn b() {}")];
+    let (tree, mut pushed) = Fixture::objects(&main_with(&fixed));
+    let (below, records) = Fixture::revision(61, "user:eve", base, vec![bottom], tree);
+    pushed.extend(records);
+    let readme = ["README.md"];
+    pushed.extend(listing(&repo.store, snapshot, &readme, (below, "user:eve"), None).1);
+    let fixed = [("README.md", "both"), ("src/lib.rs", "fn b() {}")];
+    let (tree, objects) = Fixture::objects(&main_with(&fixed));
+    pushed.extend(objects);
+    pushed.extend(Fixture::revision(62, "user:eve", Base::Revision(below), vec![top], tree).1);
+    fixture
+        .put(&eve, pushed)
+        .expect("the change above resolved the README");
 }
 
 #[test]

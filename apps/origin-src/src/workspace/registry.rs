@@ -34,7 +34,8 @@ impl Workspace {
     /// # Errors
     ///
     /// Fails if `path` is inside a working copy or has files, the change cannot be
-    /// found or has diverged, or the workspace cannot be written.
+    /// found, has diverged or has conflicts the user can't read, or the workspace
+    /// cannot be written.
     pub fn add_workspace(
         &mut self,
         change: Option<&str>,
