@@ -218,6 +218,12 @@ enum WorkspaceCommand {
         #[arg(long)]
         rebase: bool,
     },
+    /// Combine revisions made on the working copy's exact tree into one new revision.
+    Combine {
+        /// Revision or change ids. Repeating an id has no effect.
+        #[arg(required = true)]
+        revisions: Vec<String>,
+    },
     /// Show conflicts and the text that needs a decision.
     Conflicts {
         /// Export a machine-readable resolution plan.
@@ -706,6 +712,9 @@ impl WorkspaceCommand {
             }
             Self::Apply { plan, rebase } => {
                 println!("{}", workspace.apply_operations(&plan, rebase)?);
+            }
+            Self::Combine { revisions } => {
+                println!("{}", workspace.combine(&revisions)?);
             }
             Self::Conflicts { json: false } => workspace.show_conflicts()?,
             Self::Conflicts { json: true } => {

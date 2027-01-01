@@ -2597,6 +2597,24 @@ fn independent_repositories_replay_the_same_decisions_and_tree() {
 }
 
 #[test]
+fn renaming_an_edited_file_cannot_undo_a_concurrent_deletion() {
+    let repo = Repo::new();
+    repo.write("src", "original\n");
+    repo.ok(&["land"]);
+    let deletion = repo.change();
+    fs::remove_file(repo.path("src")).expect("delete source");
+    repo.ok(&["new", "--on", "main"]);
+    let rename = repo.change();
+    repo.write("src", "edited\n");
+    repo.apply_operations(serde_json::json!([{"op":"rename","from":"src","to":"dst"}]));
+    repo.ok(&["new", "--on", "main"]);
+    assert!(
+        repo.fails(&["combine", &deletion, &rename])
+            .contains("the same lines in dst")
+    );
+}
+
+#[test]
 fn a_move_waiting_for_checks_still_conflicts_with_a_later_deletion() {
     let repo = Repo::new();
     repo.write("src", "one\ntwo\nthree\nfour\n");

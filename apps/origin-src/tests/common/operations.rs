@@ -6,6 +6,10 @@ use std::path::Path;
 use super::common::Repo;
 
 impl Repo {
+    pub fn apply_operations(&self, operations: serde_json::Value) {
+        self.apply_operations_in(self.root(), operations);
+    }
+
     pub fn apply_operations_in(&self, cwd: &Path, operations: serde_json::Value) {
         let mut plan: serde_json::Value =
             serde_json::from_str(&self.ok_in(cwd, &["operations"])).expect("plan");
