@@ -114,11 +114,12 @@ impl<P: Platform> Session<'_, '_, P> {
                     return Err(LandError::Abandoned(change));
                 }
             }
-            let conflicts = Conflicts::of(self.store(), &claims, &revision)?;
-            if !conflicts.is_empty() {
+            let mut paths = Conflicts::of(self.store(), &claims, &revision)?.paths();
+            paths.extend(self.store().unresolved(revision.snapshot)?.into_keys());
+            if !paths.is_empty() {
                 return Err(LandError::Unresolved {
                     change,
-                    paths: self.queue.paths.shown_all(&conflicts.paths()),
+                    paths: self.queue.paths.shown_all(&paths),
                 });
             }
             if let Base::Revision(below) = revision.base {

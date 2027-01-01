@@ -82,6 +82,8 @@ pub enum EntryKind {
     Symlink = 3,
     /// A directory, pointing to a tree.
     Tree = 4,
+    /// A directory with unresolved entries at or below its children.
+    ConflictedTree = 5,
 }
 
 impl EntryKind {
@@ -96,6 +98,7 @@ impl EntryKind {
             2 => Ok(Self::Executable),
             3 => Ok(Self::Symlink),
             4 => Ok(Self::Tree),
+            5 => Ok(Self::ConflictedTree),
             tag => Err(DecodeError::UnknownTag {
                 field: "EntryKind",
                 tag,
@@ -106,7 +109,7 @@ impl EntryKind {
     /// Whether the entry points to a tree.
     #[must_use]
     pub fn is_tree(self) -> bool {
-        self == Self::Tree
+        matches!(self, Self::Tree | Self::ConflictedTree)
     }
 
     /// Returns the kind of object the entry points to: a tree or a blob.
@@ -127,6 +130,7 @@ impl fmt::Display for EntryKind {
             Self::Executable => "executable",
             Self::Symlink => "symlink",
             Self::Tree => "directory",
+            Self::ConflictedTree => "conflicted directory",
         })
     }
 }
@@ -140,6 +144,7 @@ impl std::str::FromStr for EntryKind {
             "executable" => Ok(Self::Executable),
             "symlink" => Ok(Self::Symlink),
             "directory" => Ok(Self::Tree),
+            "conflicted directory" => Ok(Self::ConflictedTree),
             _ => Err(format!("invalid entry kind `{kind}`")),
         }
     }
@@ -168,19 +173,118 @@ impl TreeEntry {
     }
 }
 
+impl Field for TreeEntry {
+    fn write(&self, out: &mut Vec<u8>) {
+        out.push(self.kind as u8);
+        self.id.write(out);
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            kind: EntryKind::from_byte(reader.u8()?)?,
+            id: ObjectId::read(reader)?,
+        })
+    }
+}
+
+/// Alternatives at one path, in the order left, base, right, then further
+/// base and side pairs. A missing entry represents deletion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    terms: Vec<Option<TreeEntry>>,
+    /// Whether a user has edited the draft since the conflict arose.
+    pub edited: bool,
+}
+
+impl Conflict {
+    /// Returns the alternatives, including deletions.
+    #[must_use]
+    pub fn terms(&self) -> &[Option<TreeEntry>] {
+        &self.terms
+    }
+
+    /// Builds a conflict from alternating sides and bases and the draft’s edit flag.
+    /// Returns `None` if `terms` has fewer than three entries or an even length.
+    #[must_use]
+    pub fn new(terms: Vec<Option<TreeEntry>>, edited: bool) -> Option<Self> {
+        (terms.len() >= 3 && terms.len() % 2 == 1).then_some(Self { terms, edited })
+    }
+}
+
+impl Field for Conflict {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.terms.write(out);
+        self.edited.write(out);
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::new(Field::read(reader)?, Field::read(reader)?)
+            .ok_or(DecodeError::NonCanonical("conflict"))
+    }
+}
+
 /// A directory listing, sorted by name.
 ///
 /// Encoded as its entries in order, each `kind:u8 name 0x00 id:[u8; 32]`,
-/// up to the end of the object. A tree is never a field of another record.
+/// followed by any conflicts in name order, each `0 name 0 conflict`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tree {
     entries: BTreeMap<EntryName, TreeEntry>,
+    conflicts: BTreeMap<EntryName, Conflict>,
 }
 
 impl Tree {
     /// Adds or replaces an entry.
     pub fn insert(&mut self, name: EntryName, entry: TreeEntry) {
         self.entries.insert(name, entry);
+    }
+
+    /// Records a conflict independently of the current draft at that name.
+    pub fn set_conflict(&mut self, name: EntryName, conflict: Conflict) {
+        self.conflicts.insert(name, conflict);
+    }
+
+    /// Unresolved names in this directory, including absent drafts.
+    #[must_use]
+    pub fn conflicts(&self) -> &BTreeMap<EntryName, Conflict> {
+        &self.conflicts
+    }
+
+    /// The entry kind a parent must use for this directory.
+    #[must_use]
+    pub fn kind(&self) -> EntryKind {
+        if self.conflicts.is_empty()
+            && self
+                .entries
+                .values()
+                .all(|e| e.kind != EntryKind::ConflictedTree)
+        {
+            EntryKind::Tree
+        } else {
+            EntryKind::ConflictedTree
+        }
+    }
+
+    /// Every object referenced by a draft or an alternative at its real path.
+    pub fn references(&self) -> impl Iterator<Item = (&EntryName, &TreeEntry)> {
+        self.iter()
+            .chain(self.conflicts.iter().flat_map(|(name, conflict)| {
+                conflict
+                    .terms
+                    .iter()
+                    .flatten()
+                    .map(move |entry| (name, entry))
+            }))
+    }
+
+    /// Returns the draft and any present alternatives at `name`.
+    pub fn references_at(&self, name: &EntryName) -> impl Iterator<Item = &TreeEntry> + Clone {
+        self.entries.get(name).into_iter().chain(
+            self.conflicts
+                .get(name)
+                .into_iter()
+                .flat_map(|c| c.terms.iter().flatten()),
+        )
     }
 
     /// Looks up an entry by name.
@@ -203,7 +307,7 @@ impl Tree {
     /// Whether the tree has no entries.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.conflicts.is_empty()
     }
 }
 
@@ -219,22 +323,43 @@ impl Field for Tree {
             out.push(0);
             entry.id.write(out);
         }
+        for (name, conflict) in &self.conflicts {
+            out.push(0);
+            out.extend_from_slice(name.as_str().as_bytes());
+            out.push(0);
+            conflict.write(out);
+        }
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut entries = BTreeMap::new();
-        let mut previous: Option<EntryName> = None;
+        let mut tree = Self::default();
         while reader.remaining() > 0 {
-            let kind = EntryKind::from_byte(reader.u8()?)?;
+            let tag = reader.u8()?;
             let name = EntryName::new(reader.str_until_nul()?)?;
-            let id = ObjectId::read(reader)?;
-            if previous.as_ref().is_some_and(|previous| *previous >= name) {
-                return Err(DecodeError::UnsortedTree);
+            if tag == 0 {
+                if tree
+                    .conflicts
+                    .last_key_value()
+                    .is_some_and(|(last, _)| last >= &name)
+                {
+                    return Err(DecodeError::UnsortedTree);
+                }
+                tree.set_conflict(name, Conflict::read(reader)?);
+            } else {
+                if !tree.conflicts.is_empty()
+                    || tree
+                        .entries
+                        .last_key_value()
+                        .is_some_and(|(last, _)| last >= &name)
+                {
+                    return Err(DecodeError::UnsortedTree);
+                }
+                let kind = EntryKind::from_byte(tag)?;
+                let id = ObjectId::read(reader)?;
+                tree.insert(name, TreeEntry { kind, id });
             }
-            previous = Some(name.clone());
-            entries.insert(name, TreeEntry { kind, id });
         }
-        Ok(Self { entries })
+        Ok(tree)
     }
 }
 
@@ -251,6 +376,7 @@ impl FromIterator<(EntryName, TreeEntry)> for Tree {
     fn from_iter<I: IntoIterator<Item = (EntryName, TreeEntry)>>(iter: I) -> Self {
         Self {
             entries: iter.into_iter().collect(),
+            ..Self::default()
         }
     }
 }
@@ -260,6 +386,20 @@ mod tests {
     use super::*;
     use crate::object::tests::sample_tree;
     use crate::object::{EncodedObject, Object, ObjectKind};
+
+    #[test]
+    fn conflicts_survive_absent_drafts() {
+        let mut tree = Tree::default();
+        let name = EntryName::new("gone").expect("valid name");
+        let file = sample_tree().get("a").copied();
+        tree.set_conflict(
+            name,
+            Conflict::new(vec![None, file, file], false).expect("two sides"),
+        );
+        assert_eq!(tree.kind(), EntryKind::ConflictedTree);
+        assert!(!tree.is_empty());
+        assert_eq!(tree.encode().decode(), Ok(Object::Tree(tree)));
+    }
 
     #[test]
     fn decode_rejects_non_canonical_trees() {
