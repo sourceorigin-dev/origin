@@ -869,7 +869,7 @@ saved files whose exact contents turn up at another path.
 
 Suppose you move a function from `parser.rs` to `syntax.rs` while another
 agent fixes a line inside it. Whoever lands second gets the fix in
-`syntax.rs`. The landing queue merges this way:
+`syntax.rs`. The landing queue and `combine` merge this way:
 
 1. Origin applies each side's renames and moves to the other side and to
    the base. All three snapshots then have the same layout.
@@ -927,6 +927,35 @@ Limits:
   line also ends the addition, such as a second function closing with `}`.
 - The merge compares text only. The target's checks decide whether the
   result still works.
+
+### Combine work in a batch
+
+Start a fresh workspace on the common input tree. Run
+`origin combine <revision> <revision> ...` with the agents' revision
+ids or change ids. Origin checks the bases and unresolved conflicts,
+then merges the revisions into one. Input order and repeated ids do not
+affect the result. The printed digest identifies the sorted set of
+revisions.
+
+Origin reads independent differences in parallel for large batches, groups
+them by path and builds the output directories once. It then merges the
+revisions that moved lines or renamed files one after another, in an order
+set by their contents, as described in
+[Merge moved lines](#merge-moved-lines). The result records every move, so
+it can still follow the target.
+
+Any number of revisions can edit separate lines of the same existing
+text file. Origin applies identical edits once. For example, three
+agents can each update a different function in one file. Insertions at the
+same spot stop the batch unless Origin can merge them by structure, such as
+new fields of one struct.
+
+Overlapping edits, competing moves and file/directory collisions stop
+the batch before checkout, and the error names the paths. Combine smaller
+groups or resolve the overlap separately. Review and land the resulting
+change through the normal queue. The original changes remain independent.
+
+This command requires full read access.
 
 ## The landing queue
 

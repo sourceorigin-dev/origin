@@ -8,6 +8,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use origin_shared::access::PathAccess;
 use origin_shared::landing::ConflictHunk;
 use origin_shared::object::work::{Choice, Recipe, Step, Work};
 use origin_shared::{
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Conflicts, Why, WorkingCopy, Workspace, WorkspaceError};
 use crate::store::Store;
-use crate::tree::{Moves, Snapshots};
+use crate::tree::{Moves, OnConflict, Snapshots};
 
 /// One choice in a resolution plan. Set `replacement` to select this block.
 /// Replacing an outer block can also resolve conflicts nested inside it.
@@ -160,6 +161,89 @@ impl Workspace {
             .context("invalid conflict end")?;
         ensure!(end < offsets.len(), "conflict outside file");
         Ok(offsets[start]..offsets[end])
+    }
+
+    /// Combines revisions named by revision or change id into one workspace
+    /// revision. Returns the digest of the sorted, distinct revision ids.
+    /// Takes the shared collection lock and the push lock when publishing.
+    ///
+    /// # Errors
+    ///
+    /// Fails if read access is limited, the workspace is behind or conflicted,
+    /// a revision is missing or unresolved, a base differs from the working
+    /// tree, the edits conflict or change nothing, or a read, write or
+    /// checkout fails.
+    pub fn combine(&mut self, sources: &[String]) -> Result<Digest> {
+        ensure!(
+            self.store.read_access().is_none_or(PathAccess::reads_all),
+            "combining needs read access to every path"
+        );
+        let copy = self.snapshot_for_edit()?;
+        let mut copy = self.following(copy)?;
+        ensure!(
+            copy.conflicts.is_empty(),
+            "resolve conflicts before combining"
+        );
+        let mut ids = sources
+            .iter()
+            .map(|name| copy.find_revision(name))
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.sort_unstable();
+        ids.dedup();
+        self.need(
+            &ids.iter()
+                .copied()
+                .map(RecordId::Revision)
+                .collect::<Vec<_>>(),
+        )?;
+        let base = copy.files;
+        let mut sources = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            let revision = self.store.get(id)?;
+            ensure!(
+                self.base_tree(revision.base)? == base,
+                "revision {id} has a different base"
+            );
+            ensure!(
+                self.conflicts(&mut copy.index, id, &revision)?.is_empty(),
+                "unresolved conflicts in {id}"
+            );
+            let moves = self.store.moves_of(&revision, base);
+            sources.push((id, revision.snapshot, moves));
+        }
+        sources.sort_by_key(|(_, tree, moves)| (!moves.is_empty(), *tree));
+        let mut moves = Moves::default();
+        let mut tree = base;
+        let mut left = &sources[..];
+        let unmoved = left.partition_point(|(_, _, moves)| moves.is_empty());
+        let trees: Vec<_> = left[..unmoved].iter().map(|(_, tree, _)| *tree).collect();
+        if let Some(merge) = self.store.compose(base, &trees)? {
+            self.store.write_all(&merge.objects)?;
+            tree = merge.tree;
+            left = &left[unmoved..];
+        }
+        for (id, side, own) in left {
+            let merge = self.store.merge_moved(
+                Some(base),
+                [tree, *side],
+                [&moves, own],
+                OnConflict::KeepOurs,
+            )?;
+            ensure!(
+                merge.conflicts.is_empty(),
+                "cannot combine {id} with the others, which changed the same lines in {}",
+                Self::list_paths(&merge.conflicts.paths())
+            );
+            self.store.write_all(&merge.objects)?;
+            moves = self
+                .store
+                .follow_moves([base, tree, merge.tree], &moves, &merge.moves[1])?;
+            tree = merge.tree;
+        }
+        ensure!(tree != base, "unchanged plan");
+        let digest = Digest::of(&serde_json::to_vec(&ids)?);
+        self.commit_edit(copy, tree, digest, moves)?;
+        Ok(digest)
     }
 
     /// Returns the work of a draft of the working copy's files. Keeps the
