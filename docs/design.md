@@ -2265,13 +2265,14 @@ Run the repository's normal checks on the result before landing.
 ## Testing and benchmarks
 
 Run the merge benchmarks with
-`cargo bench --locked -p origin-src --bench land -- 'carry_merged|relocate_reversed|replay_|rename_and_edit|rust_|recorded_|split_move'`.
+`cargo bench --locked -p origin-src --bench land -- 'carry_merged|relocate_reversed|replay_|rename_and_edit|rust_|recorded_|split_move|rebase_past'`.
 Use a local filesystem. On tmpfs the measurements exclude most disk
 latency. The replay cases time a fresh CLI process, including checkout,
 with undo outside the timed interval. The carry cases isolate the update
 after the merge has built its position index. The rename and Rust cases
 time the tree merge, excluding fixture construction and persistence.
-The recorded and split cases time a merge that follows moved lines.
+The recorded and split cases time a merge that follows moved lines. The
+last one rebases a move past 100 landings.
 
 - **Unit and integration tests** cover each module.
 - **End-to-end tests** run the `origin` binary in temporary directories, over

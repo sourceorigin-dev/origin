@@ -20,7 +20,7 @@ use origin_shared::{
 };
 use origin_src::annotations::Annotations;
 use origin_src::queue::Queue;
-use origin_src::store::Store;
+use origin_src::store::{Store, StoreError};
 use origin_src::tree::{Moves, OnConflict};
 
 fn main() {
@@ -422,6 +422,8 @@ fn carry_merged(bencher: Bencher<'_, '_>, reuse: bool) {
 
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[path = "../tests/common/operations.rs"]
+mod operations;
 
 #[divan::bench(args=[1,100,500],sample_count=12,sample_size=1)]
 fn replay_decisions(bencher: Bencher<'_, '_>, count: usize) {
@@ -667,6 +669,49 @@ fn split_move(bencher: Bencher<'_, '_>, n: usize) {
         })
         .collect();
     repo.bench_transfer(bencher, [base, split(&original), onto, expected], steps);
+}
+
+/// Rebases a pending move of one line, in a tree of 5,000 files, past an edit
+/// to its source and `landings` other changes, which edit one file each or, if
+/// `moving`, move a line into a shared file.
+#[divan::bench(args=[(0, false), (100, false), (100, true)], sample_count=20, sample_size=1)]
+fn rebase_past_landings(bencher: Bencher<'_, '_>, (landings, moving): (usize, bool)) {
+    let repo = common::Repo::new();
+    let file = |i| format!("d{}/f{i}", i % 50);
+    for i in 0..5000 {
+        repo.write(&file(i), &format!("head {i}\nline {i}\nend\n"));
+    }
+    repo.write("src", "start\ncall\nend\n");
+    repo.write("dst", "head\nbody\nend\n");
+    repo.write("log", "head\nend\n");
+    repo.ok(&["land"]);
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"src","range":{"start":2,"count":1},"to":"dst","before":2}
+    ]));
+    let store = Store::new(repo.path(".origin"), Native::default());
+    let id: origin_shared::RevisionId = repo.revision().parse().expect("revision ID");
+    let pending = store.get(id).expect("pending");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("src", "start\nCALL\nend\n");
+    repo.ok(&["land"]);
+    for i in 0..landings {
+        if moving {
+            repo.move_second_line(&file(i), "log", 2);
+        } else {
+            repo.write(&file(i), "edited\n");
+        }
+        repo.ok(&["land"]);
+    }
+    let tip = store.head(&TargetName::MAIN).expect("read head");
+    let tip = tip.expect("main").acceptance;
+    let run = || {
+        let mode = OnConflict::KeepOurs;
+        store
+            .rebase(&pending, tip, mode, |_| Ok::<_, StoreError>(()), |_| Ok(()))
+            .expect("rebase")
+    };
+    assert!(run().conflicts.is_empty());
+    bencher.bench_local(run);
 }
 
 #[divan::bench(args=[1,10,100,1000],sample_count=20)]

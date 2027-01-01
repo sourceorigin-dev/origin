@@ -2614,6 +2614,177 @@ fn renaming_an_edited_file_cannot_undo_a_concurrent_deletion() {
     );
 }
 
+impl Repo {
+    fn with_matching_calls() -> Self {
+        let repo = Self::new();
+        repo.write("a", "first\ncall\nend\n");
+        repo.write("b", "second\n");
+        repo.write("c", "third\ncall\nend\n");
+        repo
+    }
+
+    fn rename_file(&self, from: &str, to: &str) {
+        self.apply_operations(serde_json::json!([{"op":"rename","from":from,"to":to}]));
+    }
+
+    /// Edits the current draft here and in another workspace with `save`,
+    /// converges both and returns the change.
+    fn converge_draft(&self, save: impl FnOnce(&std::path::Path)) -> String {
+        let draft = self.change();
+        let dir = tempfile::tempdir().expect("workspace directory");
+        let other = dir.path().join("other");
+        self.workspace(&other, &["--change", &draft]);
+        save(&other);
+        self.ok_in(&other, &["describe", "Other workspace"]);
+        self.ok(&["describe", "Local workspace"]);
+        self.ok(&["converge", &draft]);
+        draft
+    }
+}
+
+#[test]
+fn renaming_a_file_cannot_redirect_an_edit_on_a_clean_pull() {
+    let repo = Repo::new();
+    repo.write("a", "original\n");
+    repo.ok(&["land"]);
+    repo.rename_file("a", "x");
+    let draft = repo.change();
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("a", "updated\n");
+    repo.ok(&["land"]);
+    repo.ok(&["edit", &draft]);
+    assert!(!repo.ok(&["pull"]).contains("Conflicts:"));
+    assert_eq!(repo.read("x"), "updated\n");
+    repo.write("a", "updated\n");
+    repo.ok(&["record"]);
+    repo.rename_file("a", "z");
+    repo.ok(&["new", "--on", "main"]);
+    repo.rename_file("a", "x");
+    repo.ok(&["land"]);
+    let result = repo.ok(&["land", &draft]);
+    assert!(result.contains("Landed"), "{result}");
+    repo.ok(&["new", "--on", "main"]);
+    assert_eq!(repo.read("x"), "updated\n");
+    assert_eq!(repo.read("z"), "updated\n");
+}
+
+#[test]
+fn convergence_keeps_edits_relative_to_the_tip_each_workspace_saw() {
+    for revert in [false, true] {
+        let repo = Repo::new();
+        repo.write("a", "first\n");
+        repo.ok(&["land"]);
+        let draft = repo.change();
+        repo.write("shared", "draft\n");
+        repo.ok(&["record"]);
+        let dir = tempfile::tempdir().expect("workspaces");
+        let peer = dir.path().join("peer");
+        let main = dir.path().join("main");
+        repo.workspace(&peer, &["--change", &draft]);
+        repo.workspace(&main, &[]);
+        repo.ok_in(&main, &["new", "--on", "main"]);
+        fs::write(main.join("a"), "middle\n").expect("first update");
+        repo.ok_in(&main, &["land"]);
+        repo.ok(&["pull"]);
+        fs::write(main.join("a"), "last\n").expect("second update");
+        fs::write(main.join("added"), "late\n").expect("new file");
+        repo.ok_in(&main, &["land"]);
+        repo.ok_in(&peer, &["pull"]);
+        fs::remove_file(peer.join("added")).expect("delete pulled file");
+        if revert {
+            fs::write(peer.join("a"), "middle\n").expect("revert new upstream value");
+            repo.write("a", "private\n");
+            repo.ok(&["record"]);
+        }
+        repo.ok_in(&peer, &["record"]);
+        let result = repo.ok(&["converge", &draft]);
+        if revert {
+            assert!(result.contains("Conflicts: a"), "{result}");
+        } else {
+            repo.ok(&["land"]);
+            repo.ok(&["new", "--on", "main"]);
+            assert!(!repo.path("added").exists());
+            assert_eq!(repo.read("a"), "last\n");
+        }
+    }
+}
+
+#[test]
+fn convergence_checks_where_identical_calls_came_from() {
+    for source in ["a", "c"] {
+        let repo = Repo::with_matching_calls();
+        repo.ok(&["land"]);
+        let upstream = repo.change();
+        repo.write("notes", "new on main\n");
+        repo.ok(&["new", "--on", "main"]);
+        repo.converge_draft(|other| {
+            repo.write("private", "mine\n");
+            repo.ok(&["record"]);
+            repo.move_second_line("a", "b", 1);
+            repo.move_second_line_in(other, source, "b", 1);
+            if source == "a" {
+                repo.ok(&["land", &upstream]);
+                repo.ok(&["pull"]);
+                repo.ok_in(other, &["pull"]);
+                repo.write("b", "CALL\nsecond\n");
+                repo.ok(&["record"]);
+            }
+        });
+        if source == "a" {
+            repo.ok(&["land"]);
+            assert_eq!(repo.read("b"), "CALL\nsecond\n");
+            assert_eq!(repo.read("private"), "mine\n");
+        } else {
+            assert!(repo.fails(&["land"]).contains("unresolved"));
+        }
+    }
+}
+
+#[test]
+fn convergence_preserves_a_move_across_pull_and_destination_rename() {
+    let repo = Repo::with_matching_calls();
+    repo.ok(&["land"]);
+    let upstream = repo.change();
+    repo.write("notes", "fresh\n");
+    repo.ok(&["new", "--on", "main"]);
+    repo.move_second_line("a", "b", 1);
+    let mover = repo.converge_draft(|_| {});
+    repo.ok(&["land", &upstream]);
+    repo.ok(&["pull"]);
+    repo.rename_file("b", "y");
+    repo.ok(&["new", "--on", "main"]);
+    repo.rename_file("b", "y");
+    repo.move_second_line("c", "y", 1);
+    repo.ok(&["land"]);
+    assert!(repo.ok(&["land", &mover]).contains("conflicts in"));
+}
+
+#[test]
+fn a_lazy_clone_records_and_combines_without_intermediate_saves() {
+    let repo = Repo::new();
+    repo.write("a", "first\ncall\nend\n");
+    repo.write("b", "second\nend\n");
+    repo.ok(&["land"]);
+    repo.write("notes", "earlier save\n");
+    repo.ok(&["record"]);
+    repo.move_second_line("a", "b", 2);
+    let draft = repo.full_change();
+    for combine in [false, true] {
+        let clone = Repo::clone(repo.user(), repo.root().to_str().expect("UTF-8 path"), &[]);
+        clone.ok(&["fetch", "--change", &draft]);
+        if combine {
+            clone.ok(&["combine", &draft]);
+        } else {
+            clone.ok(&["edit", &draft]);
+            clone.write("local", "new work\n");
+            clone.ok(&["record"]);
+            assert_eq!(clone.read("local"), "new work\n");
+        }
+        assert_eq!(clone.read("notes"), "earlier save\n");
+        assert_eq!(clone.read("b"), "second\ncall\nend\n");
+    }
+}
+
 #[test]
 fn a_move_waiting_for_checks_still_conflicts_with_a_later_deletion() {
     let repo = Repo::new();
@@ -2634,6 +2805,334 @@ fn a_move_waiting_for_checks_still_conflicts_with_a_later_deletion() {
     repo.ok(&["annotate", "@", "ci.test", "--pass"]);
     assert!(repo.ok(&["land"]).contains("on main #3"));
     assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
+}
+
+#[test]
+fn merging_targets_keeps_a_move_hidden_by_a_later_plan_and_landing() {
+    let repo = Repo::new();
+    repo.write("src", "start\ncall\nend\n");
+    repo.write("dst", "head\nbody\nend\n");
+    repo.write("other", "start\nextra\nend\n");
+    repo.ok(&["land"]);
+    repo.ok(&["target", "new", "feature", "--from", "main"]);
+    repo.ok(&["new", "--on", "feature"]);
+    repo.move_second_line("src", "dst", 2);
+    repo.apply_operations(serde_json::json!([
+        {"op":"replace","path":"dst","range":{"start":3,"count":0},"text":"mid\n"},
+        {"op":"move","from":"other","range":{"start":2,"count":1},"to":"dst","before":3}
+    ]));
+    repo.ok(&["land", "--onto", "feature"]);
+    repo.write("note", "unrelated");
+    repo.ok(&["land", "--onto", "feature"]);
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("src", "start\nend\n");
+    repo.ok(&["land"]);
+    assert!(
+        repo.ok(&["land", "--from", "feature", "--onto", "main"])
+            .contains("conflicts in")
+    );
+    assert_eq!(repo.read("dst"), "head\nbody\nend\n");
+}
+
+#[test]
+fn a_move_survives_resolving_a_conflict() {
+    for (file, by_plan) in [("both", false), ("dst", true)] {
+        let repo = Repo::new();
+        repo.write("src", "head\ncall\ntail\n");
+        repo.write("dst", "last\n");
+        repo.write("both", "old\nlast\n");
+        repo.ok(&["land"]);
+        let mover = repo.change();
+        repo.move_second_line("src", "dst", 1);
+        repo.write(file, "ours\nlast\n");
+        repo.ok(&["new", "--on", "main"]);
+        if file == "dst" {
+            repo.write("src", "head\ntheirs\ntail\n");
+        } else {
+            repo.write("both", "theirs\nlast\n");
+        }
+        repo.ok(&["land"]);
+        repo.ok(&["edit", &mover]);
+        assert!(repo.ok(&["pull"]).contains(&format!("Conflicts: {file}.")));
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("src", &repo.read("src").replace("head", "start"));
+        repo.ok(&["land"]);
+        repo.ok(&["edit", &mover]);
+        assert!(repo.ok(&["pull"]).contains(&format!("Conflicts: {file}.")));
+        if by_plan {
+            let plan = repo.ok(&["conflicts", "--json"]);
+            let plan = plan.replace("null", r#""resolved\n""#);
+            let decisions = repo.config().join("decisions.json");
+            fs::write(&decisions, plan).expect("write plan");
+            repo.ok(&["resolve", "--plan", decisions.to_str().expect("path")]);
+        } else {
+            repo.write(file, "resolved\nlast\n");
+            repo.ok(&["resolve", file]);
+        }
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("src", "start\ntail\n");
+        repo.ok(&["land"]);
+        assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
+    }
+}
+
+#[test]
+fn a_move_survives_a_conflict_over_its_destination() {
+    for deleted in ["call", "added"] {
+        let repo = Repo::new();
+        repo.write("src", "head\ncall\ntail\n");
+        repo.write("dst", "last\n");
+        repo.ok(&["land"]);
+        let mover = repo.change();
+        repo.move_second_line("src", "dst", 1);
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("dst", "dropped\nadded\nlast\n");
+        repo.ok(&["land"]);
+        repo.ok(&["edit", &mover]);
+        assert!(repo.ok(&["pull"]).contains("Conflicts: dst."));
+        repo.write("dst", "added\ncall\nlast\n");
+        repo.ok(&["resolve", "dst"]);
+        repo.ok(&["new", "--on", "main"]);
+        if deleted == "call" {
+            repo.write("src", "head\ntail\n");
+        } else {
+            repo.write("dst", "last\n");
+        }
+        repo.ok(&["land"]);
+        assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
+    }
+}
+
+#[test]
+fn a_move_survives_a_conflict_with_the_landing_queue_rebase() {
+    let repo = Repo::new();
+    repo.write("src", "head\ncall\ntail\n");
+    repo.write("dst", "last\n");
+    repo.ok(&["land"]);
+    let mover = repo.change();
+    repo.move_second_line("src", "dst", 1);
+    repo.require_tests();
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("src", "head\ntheirs\ntail\n");
+    repo.ok(&["annotate", "@", "ci.test", "--pass"]);
+    repo.ok(&["land"]);
+    repo.ok(&["edit", &mover]);
+    let dir = tempfile::tempdir().expect("workspace directory");
+    let other = dir.path().join("other");
+    repo.workspace(&other, &["--change", &mover]);
+    assert!(repo.ok_in(&other, &["land"]).contains("waits for ci.test"));
+    repo.write("dst", "ours\nlast\n");
+    assert!(repo.ok(&["pull"]).contains("Conflicts: dst."));
+    repo.write("dst", "resolved\nlast\n");
+    repo.ok(&["resolve", "dst"]);
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("src", "head\ntail\n");
+    repo.ok(&["annotate", "@", "ci.test", "--pass"]);
+    repo.ok(&["land"]);
+    assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
+}
+
+#[test]
+fn a_move_survives_a_conflict_from_converging_either_way() {
+    for moved_here in [false, true] {
+        let repo = Repo::new();
+        repo.write("src", "head\ncall\ntail\n");
+        repo.write("dst", "last\n");
+        repo.ok(&["land"]);
+        let draft = repo.converge_draft(|other| {
+            let [mover, editor] = if moved_here {
+                [repo.root(), other]
+            } else {
+                [other, repo.root()]
+            };
+            repo.move_second_line_in(mover, "src", "dst", 1);
+            fs::write(mover.join("dst"), "ours\nlast\n").expect("edit the moved line");
+            fs::write(editor.join("src"), "head\ntheirs\ntail\n").expect("edit the line");
+        });
+        repo.write("dst", "resolved\nlast\n");
+        repo.ok(&["resolve", "dst"]);
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("src", "head\ntail\n");
+        repo.ok(&["land"]);
+        assert!(repo.ok(&["land", &draft]).contains("conflicts in dst"));
+    }
+}
+
+#[test]
+fn converging_a_stacked_change_keeps_a_move_made_after_a_pull() {
+    let repo = Repo::new();
+    repo.write("src", "head\ncall\ntail\n");
+    repo.write("dst", "last\n");
+    repo.ok(&["land"]);
+    let below = repo.change();
+    repo.write("below", "below\n");
+    repo.ok(&["new", "Stacked"]);
+    let draft = repo.converge_draft(|other| {
+        repo.ok(&["land", &below]);
+        repo.ok(&["pull"]);
+        repo.move_second_line("src", "dst", 1);
+        fs::write(other.join("src"), "head\ntail\n").expect("delete the line");
+    });
+    assert!(repo.fails(&["land", &draft]).contains("conflicts in dst"));
+}
+
+#[test]
+fn converging_after_a_pull_keeps_a_move_made_on_the_shared_draft() {
+    let cases = [
+        ("head\ntail\n", "dst", false),
+        ("head\ntail\n", "dst", true),
+        ("head\ntail\n", "new", false),
+        ("head\ncall\ntail\n", "new", false),
+    ];
+    for (landed, renamed, mover_pulls) in cases {
+        let repo = Repo::new();
+        repo.write("src", landed);
+        repo.write("dst", "last\n");
+        repo.write("guide", "title\nstep\n");
+        repo.ok(&["land"]);
+        repo.write("src", "head\ncall\ntail\n");
+        repo.ok(&["record"]);
+        let draft = repo.converge_draft(|other| {
+            repo.move_second_line("src", "dst", 1);
+            fs::write(other.join("src"), "head\ntail\n").expect("delete the line");
+            fs::write(other.join("guide"), "title\nSTEP\n").expect("edit the guide");
+            let dir = tempfile::tempdir().expect("workspace directory");
+            let third = dir.path().join("third");
+            repo.workspace(&third, &[]);
+            fs::rename(third.join("dst"), third.join(renamed)).expect("rename the file");
+            if mover_pulls {
+                fs::write(third.join("dst"), "added\nlast\n").expect("add a line");
+                let rename = serde_json::json!([{"op":"rename","from":"guide","to":"manual"}]);
+                repo.apply_operations_in(&third, rename);
+                fs::write(third.join("guide"), "stub\n").expect("reuse the old path");
+            }
+            fs::write(third.join("note"), "unrelated\n").expect("write a note");
+            repo.ok_in(&third, &["land"]);
+            if mover_pulls {
+                assert!(repo.ok(&["pull"]).contains("Conflicts: dst."));
+                repo.write("dst", "added\nCALL\nlast\n");
+                repo.ok(&["resolve", "dst"]);
+            } else {
+                repo.ok_in(other, &["pull"]);
+            }
+        });
+        let guide = if mover_pulls { "manual" } else { "guide" };
+        assert_eq!(repo.read(guide), "title\nSTEP\n");
+        let conflict = format!("conflicts in {renamed}");
+        assert!(repo.fails(&["land", &draft]).contains(&conflict));
+    }
+}
+
+#[test]
+fn a_stacked_deletion_conflicts_if_the_line_moved_below_it() {
+    for case in [
+        "draft",
+        "draft empty",
+        "draft rebased",
+        "main",
+        "main rebased",
+        "main three deep",
+    ] {
+        let repo = Repo::new();
+        let empty = case.ends_with("empty");
+        repo.write(
+            "src",
+            if empty {
+                "head\ncall\ntail\n"
+            } else {
+                "head\ntail\n"
+            },
+        );
+        repo.write("dst", "last\n");
+        repo.write("guide", "title\nstep\nend\n");
+        repo.ok(&["land"]);
+        let below = repo.change();
+        repo.write("src", "head\ncall\ntail\n");
+        repo.ok(&["new", "Between"]);
+        let between = repo.change();
+        if case.ends_with("deep") {
+            repo.write("between", "between\n");
+            repo.ok(&["new", "Stacked"]);
+        }
+        let stacked = repo.change();
+        repo.write("src", "head\ntail\n");
+        repo.write("guide", "title\nSTEP\nend\n");
+        if case.starts_with("draft") {
+            repo.ok(&["edit", &below]);
+            repo.move_second_line("src", "dst", 1);
+        }
+        if empty {
+            repo.move_second_line("guide", "steps", 1);
+        }
+        repo.ok(&["new", "--on", "main"]);
+        if case.ends_with("rebased") {
+            repo.move_second_line("guide", "steps", 1);
+            repo.ok(&["land"]);
+        }
+        repo.ok(&["land", &below]);
+        if case.starts_with("main") {
+            repo.ok(&["new", "--on", "main"]);
+            repo.move_second_line("src", "dst", 1);
+            repo.ok(&["land"]);
+        }
+        if case.ends_with("deep") {
+            repo.ok(&["land", &between]);
+        }
+        let landing = repo.ok(&["land", &stacked]);
+        assert!(landing.contains("conflicts in dst\n"), "{case}: {landing}");
+    }
+}
+
+#[test]
+fn moves_survive_conflicts_over_the_new_path_of_a_rename() {
+    for (renamed, taken, conflict) in [("new", "new", "new"), ("dir/new", "dir", "dst")] {
+        let repo = Repo::new();
+        repo.write("src", "head\ncall\ntail\n");
+        repo.write("dst", "last\n");
+        repo.write("other", "other\n");
+        repo.ok(&["land"]);
+        let draft = repo.change();
+        if conflict == "dst" {
+            repo.move_second_line("src", "dst", 1);
+            repo.rename_file("other", renamed);
+        } else {
+            repo.rename_file("src", renamed);
+        }
+        repo.ok(&["new", "--on", "main"]);
+        repo.write(taken, "independent\n");
+        repo.ok(&["land"]);
+        repo.ok(&["edit", &draft]);
+        repo.ok(&["pull"]);
+        repo.ok(&["resolve", taken]);
+        repo.ok(&["new", "--on", "main"]);
+        if conflict == "dst" {
+            repo.write("src", "head\ntail\n");
+        } else {
+            fs::remove_file(repo.path("src")).expect("delete the file");
+        }
+        repo.ok(&["land"]);
+        let landing = repo.ok(&["land", &draft]);
+        assert!(landing.contains(&format!("conflicts in {conflict}")));
+    }
+}
+
+#[test]
+fn a_rename_survives_pulling_after_another_workspace_landed_the_change() {
+    let repo = Repo::new();
+    repo.write("src", "call\n");
+    repo.ok(&["land"]);
+    repo.write("notes", "note\n");
+    let dir = tempfile::tempdir().expect("workspace directory");
+    let other = dir.path().join("other");
+    repo.workspace(&other, &["--change", &repo.change()]);
+    repo.ok_in(&other, &["land"]);
+    fs::rename(repo.path("src"), repo.path("dst")).expect("rename the file");
+    repo.ok(&["pull"]);
+    let draft = repo.change();
+    repo.ok(&["new", "--on", "main"]);
+    fs::remove_file(repo.path("src")).expect("delete the file");
+    repo.ok(&["land"]);
+    assert!(repo.ok(&["land", &draft]).contains("conflicts in dst"));
 }
 
 #[test]
