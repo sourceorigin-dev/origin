@@ -329,7 +329,13 @@ enum WorkspaceCommand {
     /// Fetch from the remote, if there is one, then move the working copy to
     /// where its change went, or onto its target's new tip, keeping the edits
     /// made since.
-    Pull,
+    Pull {
+        /// Keep your text at unresolved overlaps instead of adding markers,
+        /// then resolve each conflict explicitly. Fails unless the change is
+        /// current, free of conflicts and based directly on a target.
+        #[arg(long)]
+        structured: bool,
+    },
     /// Sign in with the configured remote token and adopt your current unshared stack.
     Login,
     /// Show who the remote thinks you are.
@@ -761,7 +767,7 @@ impl WorkspaceCommand {
             Self::Undo => workspace.undo()?,
             Self::Remote { url } => workspace.set_remote(url.as_deref())?,
             Self::Fetch { target, change } => workspace.fetch(&target, &change)?,
-            Self::Pull => workspace.pull()?,
+            Self::Pull { structured } => workspace.pull(structured)?,
             Self::Login => workspace.login()?,
             Self::Record => println!("{}", workspace.record_draft()?),
             Self::Whoami => workspace.whoami()?,

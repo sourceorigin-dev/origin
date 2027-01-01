@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::{mem, slice};
 
 use origin_shared::api::{LandRequest, Landings, NewTarget};
-use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
+use origin_shared::landing::{Blocked, Landing, Pending, Projection, Proposal};
 use origin_shared::object::work::Recipe;
 use origin_shared::{
     AcceptanceId, Base, ChangeId, EncodedObject, Record, RecordId, Revision, RevisionId, Source,
@@ -26,7 +26,7 @@ use crate::index::Index;
 use crate::oplog::Why;
 use crate::remote::Remote;
 use crate::service::Caller;
-use crate::tree::{Merge, Moves};
+use crate::tree::{Merge, Moves, OnConflict};
 
 impl Workspace {
     /// `origin land [<change>] [--onto <target>]`: lands a change, by default the
@@ -259,17 +259,26 @@ impl Workspace {
     /// working copy to where its change went, merging the edits made since: to a
     /// new change on the target's tip if it landed, to the queue's rebase if it
     /// was rebased, else onto its stack's target once the change below landed or it moved.
+    /// With `structured`, leaves overlaps unmarked.
     ///
     /// # Errors
     ///
     /// Fails like [`Workspace::fetch`], or if the working copy cannot be
     /// snapshotted, a file was edited during the move, or the records cannot be
-    /// read or written.
-    pub fn pull(&mut self) -> Result<(), WorkspaceError> {
+    /// read or written. With `structured`, also fails if the change is behind,
+    /// conflicted or not based directly on a target.
+    pub fn pull(&mut self, structured: bool) -> Result<(), WorkspaceError> {
         if self.remote()?.is_some() {
             self.fetch(&[], &[])?;
         }
         let mut working_copy = self.save_draft()?;
+        if structured
+            && (working_copy.behind.is_some()
+                || !working_copy.conflicts.is_empty()
+                || !matches!(working_copy.revision.base, Base::Acceptance(_)))
+        {
+            return Err(WorkspaceError::StructuredPull);
+        }
         if self.follow(&mut working_copy)? {
             return Ok(());
         }
@@ -286,7 +295,7 @@ impl Workspace {
             println!("The working copy is on the tip of `{target}`.");
             return Ok(());
         }
-        self.rebase_onto_tip(&mut working_copy, &target)
+        self.rebase_onto_tip(&mut working_copy, &target, structured)
     }
 
     /// Starts a change with `description` on the tip of `target`, carrying over the
@@ -420,7 +429,7 @@ impl Workspace {
             return Ok(false);
         };
         let target = self.target_name(landing.body().target)?;
-        self.rebase_onto_tip(working_copy, &target)?;
+        self.rebase_onto_tip(working_copy, &target, false)?;
         Ok(true)
     }
 
@@ -484,6 +493,7 @@ impl Workspace {
         &mut self,
         working_copy: &mut WorkingCopy,
         onto: &TargetName,
+        structured: bool,
     ) -> Result<(), WorkspaceError> {
         let tip = self
             .store
@@ -491,9 +501,10 @@ impl Workspace {
             .ok_or_else(|| WorkspaceError::UnknownTarget(onto.clone()))?;
         let current = working_copy.revision.clone();
         let local = working_copy.conflicts.clone();
+        let project = structured.then_some(working_copy.id);
         let index = &mut working_copy.index;
         let (rebased, conflicts, _) =
-            self.rebase_revision(index, current, local, tip.acceptance)?;
+            self.rebase_revision(index, current, local, tip.acceptance, project)?;
         let revision = Revision {
             timestamp: self.store.now(),
             predecessors: vec![working_copy.id],
@@ -514,38 +525,51 @@ impl Workspace {
     /// Rebases `revision`, whose unresolved conflicts are `local`, onto `onto`,
     /// fetching what it needs. Stores the merged objects and returns the
     /// revision with its new base, files and work, its unresolved conflicts, and
-    /// what moved under it.
+    /// what moved under it. With `project`, the id those conflicts give as their
+    /// source, leaves overlaps unmarked and ignores `local`.
     pub(super) fn rebase_revision(
         &self,
         index: &mut Index,
         revision: Revision,
         local: Conflicts,
         onto: AcceptanceId,
+        project: Option<RevisionId>,
     ) -> Result<(Revision, Conflicts, Moves), WorkspaceError> {
         self.need(&[RecordId::Acceptance(onto), revision.base.into()])?;
         let inherited = self.base_conflicts(index, revision.base)?;
         let tip = self.store.get(onto)?;
         let state = tip.body().state;
-        let label = format!(
-            "{} #{}",
-            self.target_name(tip.body().target)?,
-            tip.body().seq
-        );
-        let merge = self.merge_work(
-            &inherited,
-            true,
-            [(revision.snapshot, local), (state, Conflicts::default())],
-            [Self::OURS, &label],
-            |_, mode| {
-                self.store.rebase(
-                    &revision,
-                    onto,
-                    mode,
-                    |ids| self.need_records(ids),
-                    |records| self.need(records),
-                )
-            },
-        )?;
+        let rebase = |mode: OnConflict<'_>| {
+            self.store.rebase(
+                &revision,
+                onto,
+                mode,
+                |ids| self.need_records(ids),
+                |records| self.need(records),
+            )
+        };
+        let merge = if let Some(source) = project {
+            let merge = rebase(OnConflict::Project(Projection {
+                source,
+                target: onto,
+                span: None,
+            }))?;
+            self.write(slice::from_ref(&merge.objects))?;
+            merge
+        } else {
+            let label = format!(
+                "{} #{}",
+                self.target_name(tip.body().target)?,
+                tip.body().seq
+            );
+            self.merge_work(
+                &inherited,
+                true,
+                [(revision.snapshot, local), (state, Conflicts::default())],
+                [Self::OURS, &label],
+                |_, mode| rebase(mode),
+            )?
+        };
         let revision = Revision {
             work: self.store.rebased_work(&revision, state, &merge)?,
             base: Base::Acceptance(onto),
