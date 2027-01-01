@@ -197,18 +197,23 @@ conflict at the file level.
 - A snapshot carries unresolved paths through saves, undo, new changes
   and other workspaces. Accepting a path creates a successor revision.
   If a child kept a parent conflict unchanged, merging the parent's
-  resolution into it selects the resolved version.
+  resolution into it selects the resolved version. With a clean base,
+  equal sides and bases cancel in pairs. For untouched drafts, a single
+  remaining side becomes the result and three terms merge again from
+  their original inputs. Edited drafts still need review.
+  If two people resolve the
+  same conflict differently, their choices still need review.
 - The landing queue refuses a revision with unresolved paths.
 - Markers are only an editing aid. Origin never scans files for them.
 - A merge writes both versions of a text file between markers naming the
   sides, for example:
 
   ```text
-  <<<<<<< 3f1c9a2e07b4
+  <<<<<<< ours
   our version
   =======
   their version
-  >>>>>>> 8d02e5b1c4f9
+  >>>>>>> theirs
   ```
 
   For a binary file, or a path that is a directory on either side, it keeps
@@ -231,7 +236,10 @@ the result and records a successor just as for a manual resolution.
 
 Resolve outstanding conflicts with the previous version before upgrading.
 The CLI refuses to snapshot, edit, restore or converge revisions with
-unresolved legacy claims.
+unresolved legacy claims. If a child still points to an old conflict
+after the parent was resolved, run `origin pull` in the child before
+creating a workspace on its base or abandoning it.
+
 Clean snapshots keep their IDs. Older clients cannot decode trees with
 unresolved alternatives. Upgrade clients and servers together.
 
@@ -264,7 +272,10 @@ another workspace, or the queue may rebase it. The working copy is then
 remote, then moves the working copy:
 - onto the landed tip, if the change landed;
 - onto the queue's rebase, if the queue rebased it;
-- onto the tip of the target below it, if what it was stacked on landed.
+- onto the tip of the target below it, if what it was stacked on landed;
+- onto a unique successor of its parent in the stack. A child that still
+  has the exact conflict and draft it inherited takes the parent's resolution.
+  A child that edited the draft keeps a conflict for review.
 
 In every case it merges the edits made meanwhile, with conflict markers where
 they collide. No other command checks files out on its own.
@@ -1006,7 +1017,7 @@ get new change IDs so the original versions stay private and recoverable.
 Each original change records the adopting principal and new change ID in
 `.origin/adopted/`. Workspaces on the same draft reuse that copy. A second
 principal cannot adopt the original again.
-Login copies the author's statements too, including conflict markers,
+Login copies the author's statements too,
 and updates their subjects and references to other statements. Local
 promotions follow a copied result and keep their node issuer. A promotion
 from outside the stack stays on the original draft. Run `origin promote` on
@@ -1881,6 +1892,7 @@ origin describe "..."               # refine its intent
 origin edit <change>                # move the working copy
 origin status | diff | show [<change>] | log [<target>] | evolog [<change>]
 origin converge <change>            # merge divergent heads
+origin conflicts [--json]           # list unresolved paths and inputs
 origin resolve <path>...            # accept conflicted files as they are
 origin abandon [<change>] --reason "..."
 origin annotate <rev> <kind> --pass|--fail|--neutral|--withdraw [--inputs ...] [--external] [-m <text> | --payload <file|->]

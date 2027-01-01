@@ -170,12 +170,11 @@ pub struct Merge {
 
 /// What a merge leaves at a path both sides changed in different ways.
 #[derive(Clone, Copy, Debug)]
-enum OnConflict<'l> {
+enum OnConflict {
     /// Our version.
     KeepOurs,
-    /// Both versions between conflict markers labeled with these labels; see
-    /// [`Conflicts::mark`].
-    Mark([&'l str; 2]),
+    /// The alternatives and a marked text draft.
+    Mark,
     /// `Store::UNKNOWN`, an entry neither side can have.
     Unknown,
 }
@@ -202,10 +201,9 @@ impl<P: Platform> Store<P> {
         self.merge_with(base, ours, theirs, OnConflict::KeepOurs)
     }
 
-    /// Merges like [`Store::merge`], but where both sides changed a text
-    /// file, the merged file holds both versions between conflict markers
-    /// labeled with `labels` (see [`Conflicts::mark`]). Binary files, and paths
-    /// that are a directory on either side, keep `ours`.
+    /// Merges like [`Store::merge`], keeping unresolved alternatives in the
+    /// tree. Text drafts mark overlapping edits with `ours` and `theirs`.
+    /// Binary and directory conflicts keep our draft.
     ///
     /// # Errors
     ///
@@ -215,9 +213,8 @@ impl<P: Platform> Store<P> {
         base: Option<TreeId>,
         ours: TreeId,
         theirs: TreeId,
-        labels: [&str; 2],
     ) -> Result<Merge, StoreError> {
-        self.merge_with(base, ours, theirs, OnConflict::Mark(labels))
+        self.merge_with(base, ours, theirs, OnConflict::Mark)
     }
 
     /// The entry a merge of merge bases leaves where they conflict. Its id
@@ -251,7 +248,7 @@ impl<P: Platform> Store<P> {
         base: Option<TreeId>,
         ours: TreeId,
         theirs: TreeId,
-        on_conflict: OnConflict<'_>,
+        on_conflict: OnConflict,
     ) -> Result<Merge, StoreError> {
         let mut merge = Merge {
             tree: ours,
@@ -295,7 +292,7 @@ impl<P: Platform> Store<P> {
         base: Option<TreeId>,
         ours: Option<TreeId>,
         theirs: Option<TreeId>,
-        on_conflict: OnConflict<'_>,
+        on_conflict: OnConflict,
         merge: &mut Merge,
     ) -> Result<Option<TreeEntry>, StoreError> {
         let read = |id: Option<TreeId>| id.map(|id| self.get(id)).transpose();
@@ -350,19 +347,12 @@ impl<P: Platform> Store<P> {
                     merge,
                 )?
             } else {
-                let (written, conflict) = if withheld.is_none_or(|a| a.reads(&path)) {
-                    self.merge_file([base, ours, theirs], on_conflict, merge)?
-                } else {
-                    (ours, true)
-                };
-                if !conflict && values.iter().all(|(_, c)| c.is_none()) {
-                    if let Some(entry) = written {
-                        merged.insert(name.clone(), entry);
-                    }
-                    continue;
-                }
-                if matches!(on_conflict, OnConflict::Mark(_)) {
-                    let mut terms = Vec::new();
+                let inherited = values.iter().any(|(_, c)| c.is_some());
+                let edited = values.iter().any(|(_, c)| c.is_some_and(|c| c.edited));
+                let readable = withheld.is_none_or(|a| a.reads(&path));
+                let mut terms = Vec::new();
+                let mut inputs = [base, ours, theirs];
+                if inherited {
                     for (entry, conflict) in [l, b, r] {
                         if let Some(existing) = conflict {
                             terms.extend_from_slice(existing.terms());
@@ -370,10 +360,42 @@ impl<P: Platform> Store<P> {
                             terms.push(entry.filter(|entry| *entry != Self::UNKNOWN));
                         }
                     }
-                    let edited = values.iter().any(|(_, c)| c.is_some_and(|c| c.edited));
-                    if let Some(value) = Conflict::new(terms, edited) {
-                        merged.set_conflict(name.clone(), value);
+                    if readable && base != Some(Self::UNKNOWN) && b.1.is_none() {
+                        Self::cancel(&mut terms, edited);
+                        match terms.as_slice() {
+                            [single] => {
+                                if let Some(entry) = single {
+                                    merged.insert(name.clone(), *entry);
+                                }
+                                continue;
+                            }
+                            [left, original, right] if !edited => {
+                                inputs = [*original, *left, *right];
+                                terms.clear();
+                            }
+                            _ => {}
+                        }
                     }
+                }
+                let (written, conflict) = if readable {
+                    self.merge_file(inputs, on_conflict, merge)?
+                } else {
+                    (ours, true)
+                };
+                if terms.is_empty() {
+                    if !conflict {
+                        if let Some(entry) = written {
+                            merged.insert(name.clone(), entry);
+                        }
+                        continue;
+                    }
+                    let [base, ours, theirs] = inputs;
+                    terms.extend([ours, base.filter(|e| *e != Self::UNKNOWN), theirs]);
+                }
+                if matches!(on_conflict, OnConflict::Mark)
+                    && let Some(value) = Conflict::new(terms, edited)
+                {
+                    merged.set_conflict(name.clone(), value);
                 }
                 // INVARIANT: paths come in order, each once.
                 merge.conflicts.push(Conflicted {
@@ -387,6 +409,35 @@ impl<P: Platform> Store<P> {
             }
         }
         Ok(Self::finish_directory(&merged, &mut merge.objects))
+    }
+
+    fn cancel(terms: &mut Vec<Option<TreeEntry>>, edited: bool) {
+        let mut counts = HashMap::new();
+        for (index, &entry) in terms.iter().enumerate() {
+            *counts.entry(entry).or_insert(0_isize) += if index.is_multiple_of(2) { 1 } else { -1 };
+        }
+        if edited && counts.values().all(|&count| count >= 0) {
+            return;
+        }
+        let mut remaining = [Vec::new(), Vec::new()];
+        for (index, entry) in terms.drain(..).enumerate() {
+            let sign = if index.is_multiple_of(2) { 1 } else { -1 };
+            if let Some(count) = counts.get_mut(&entry)
+                && count.signum() == sign
+            {
+                remaining[index % 2].push(entry);
+                *count -= sign;
+            }
+        }
+        let [sides, bases] = remaining;
+        let mut sides = sides.into_iter();
+        terms.extend(sides.next());
+        for (base, side) in bases.into_iter().zip(sides) {
+            terms.extend([base, side]);
+        }
+        if !edited && terms.len() == 3 && terms[0] == terms[2] {
+            terms.truncate(1);
+        }
     }
 
     fn finish_directory(tree: &Tree, objects: &mut Vec<EncodedObject>) -> Option<TreeEntry> {
@@ -405,7 +456,7 @@ impl<P: Platform> Store<P> {
     fn merge_file(
         &self,
         [base, ours, theirs]: [Option<TreeEntry>; 3],
-        mode: OnConflict<'_>,
+        mode: OnConflict,
         merge: &mut Merge,
     ) -> Result<(Option<TreeEntry>, bool), StoreError> {
         let unresolved = match mode {
@@ -430,10 +481,7 @@ impl<P: Platform> Store<P> {
         {
             return Ok((unresolved, true));
         }
-        let labels = match mode {
-            OnConflict::Mark(labels) => labels,
-            _ => ["ours", "theirs"],
-        };
+        let labels = ["ours", "theirs"];
         let (bytes, conflict) = if base.is_some() && ours.is_some() && theirs.is_some() {
             Conflicts::merge_text([&original, &left, &right], labels)
         } else {
@@ -441,7 +489,7 @@ impl<P: Platform> Store<P> {
             Conflicts::write_markers(&mut bytes, &left, &right, labels);
             (bytes, true)
         };
-        if conflict && !matches!(mode, OnConflict::Mark(_)) {
+        if conflict && !matches!(mode, OnConflict::Mark) {
             return Ok((unresolved, true));
         }
         let kind = match (base, ours, theirs) {

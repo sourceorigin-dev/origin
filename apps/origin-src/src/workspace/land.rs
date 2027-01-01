@@ -274,13 +274,9 @@ impl Workspace {
             .ok_or_else(|| WorkspaceError::UnknownTarget(target.clone()))?;
         self.need(&[RecordId::Acceptance(tip.acceptance)])?;
         let state = self.store.get(tip.acceptance)?.body().state;
-        let tip_label = format!("{target} #{}", tip.seq);
-        let merge = self.store.merge_marked(
-            Some(base),
-            working_copy.files,
-            state,
-            [Self::OURS, &tip_label],
-        )?;
+        let merge = self
+            .store
+            .merge_marked(Some(base), working_copy.files, state)?;
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
             timestamp: self.store.now(),
@@ -303,9 +299,6 @@ impl Workspace {
         )
     }
 
-    /// The name conflict markers give the working copy's side.
-    const OURS: &str = "working copy";
-
     /// Moves the working copy to where its change went without it, merging the
     /// edits made since, or rebases it onto the tip once the change below it
     /// landed. Returns whether it moved.
@@ -325,15 +318,27 @@ impl Workspace {
         let Base::Revision(below) = working_copy.revision.base else {
             return Ok(false);
         };
-        let below: Revision = self.store.get(below)?;
-        let [head] = working_copy.index.heads(below.change)[..] else {
+        let parent: Revision = self.store.get(below)?;
+        let [head] = working_copy.index.heads(parent.change)[..] else {
             return Ok(false);
         };
-        let Some(landing) = self.store.landing(head, &self.store.get(head)?)? else {
-            return Ok(false);
+        let latest = self.editable(head, &working_copy.index)?;
+        let Some(landing) = self.store.landing(head, &latest)? else {
+            if below == head || !self.ancestry(&[head])?.descends(head, below) {
+                return Ok(false);
+            }
+            self.need(&[RecordId::Revision(below), RecordId::Revision(head)])?;
+            self.rebase(
+                working_copy,
+                parent.snapshot,
+                Base::Revision(head),
+                latest.snapshot,
+            )?;
+            return Ok(true);
         };
         let target = self.target_name(landing.body().target)?;
-        self.rebase_onto_tip(working_copy, below.snapshot, &target)?;
+        let base = self.base_tree(working_copy.revision.base)?;
+        self.rebase_onto_tip(working_copy, base, &target)?;
         Ok(true)
     }
 
@@ -353,7 +358,6 @@ impl Workspace {
             Some(working_copy.revision.snapshot),
             working_copy.files,
             theirs.snapshot,
-            [Self::OURS, &rebased.short()],
         )?;
         let revision = Revision {
             timestamp: self.store.now(),
@@ -386,18 +390,24 @@ impl Workspace {
             .ok_or_else(|| WorkspaceError::UnknownTarget(onto.clone()))?;
         self.need(&[RecordId::Acceptance(tip.acceptance)])?;
         let state = self.store.get(tip.acceptance)?.body().state;
+        self.rebase(working_copy, base, Base::Acceptance(tip.acceptance), state)
+    }
+
+    fn rebase(
+        &mut self,
+        working_copy: &mut WorkingCopy,
+        old: TreeId,
+        base: Base,
+        state: TreeId,
+    ) -> Result<(), WorkspaceError> {
         let current = &working_copy.revision;
-        let tip_label = format!("{onto} #{}", tip.seq);
-        let merge = self.store.merge_marked(
-            Some(base),
-            current.snapshot,
-            state,
-            [Self::OURS, &tip_label],
-        )?;
+        let merge = self
+            .store
+            .merge_marked(Some(old), current.snapshot, state)?;
         let revision = Revision {
             timestamp: self.store.now(),
             predecessors: vec![working_copy.id],
-            base: Base::Acceptance(tip.acceptance),
+            base,
             snapshot: merge.tree,
             author: self.config.user(),
             ..current.clone()
