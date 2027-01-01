@@ -125,7 +125,7 @@ impl<P: Platform> Session<'_, '_, P> {
             if !conflicts.is_empty() {
                 return Err(LandError::Unresolved {
                     change,
-                    paths: conflicts.paths(),
+                    paths: self.queue.paths.shown_all(&conflicts.paths()),
                 });
             }
             if let Base::Revision(below) = revision.base {

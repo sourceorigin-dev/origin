@@ -25,7 +25,7 @@ use origin_os::{DurableWrite, LockMode, LockedFile, Native, Platform, WritableEr
 use origin_shared::access::PathAccess;
 use origin_shared::object::{DecodeError, IdMismatch};
 use origin_shared::{
-    AttachmentId, EncodedObject, Head, ObjectId, ParseIdError, TargetName, TypedId,
+    AttachmentId, EncodedObject, Head, ObjectId, ParseIdError, RecordId, TargetName, TypedId,
 };
 use parking_lot::Mutex;
 
@@ -897,6 +897,14 @@ pub enum StoreError {
     /// The store does not have the object.
     #[error("object {0} not found")]
     NotFound(ObjectId),
+    /// The store lacks the list of a record's conflicts, which is sent only to those
+    /// who read every file in it, or lacks one of those files.
+    #[error(
+        "{} has conflicts in files you can't read: ask someone who can to resolve them, \
+         or run `origin fetch` if you were given access",
+        .0.describe()
+    )]
+    WithheldConflicts(RecordId),
     /// A file operation failed.
     #[error("cannot access {}", path.display())]
     Io {

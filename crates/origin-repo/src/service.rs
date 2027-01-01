@@ -29,14 +29,15 @@ use origin_shared::object::DecodeError;
 use origin_shared::object::work::{Step, Work};
 use origin_shared::pack::{Pack, Packer, Part};
 use origin_shared::{
-    AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, NodeKey, NodePublicKey, Object,
-    ObjectId, ObjectKind, Principal, PrincipalName, RecordId, RepoPath, Revision, Statement,
-    StatementId, TargetName, TreeEntry, TreeId,
+    AcceptanceId, Base, ChangeId, EncodedObject, Head, NodeKey, NodePublicKey, Object, ObjectId,
+    ObjectKind, Principal, PrincipalName, RecordId, RepoPath, Revision, Statement, StatementId,
+    TargetName, TreeEntry, TreeId,
 };
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use crate::annotations::{AnnotateError, Annotations};
 use crate::config::{ConfigError, LazyKey, UserConfig};
+use crate::conflict::Conflicts;
 use crate::events::{EventSink, Events, Wakeup};
 use crate::index::Index;
 pub use crate::permissions::Caller;
@@ -363,7 +364,8 @@ impl OriginService {
     /// Returns the records `ids` name, in that order, as a pack: the revisions,
     /// statements and acceptances that the caller sees, each followed by the
     /// attachment it carries, and a revision by its recipe too if the caller reads
-    /// every path the recipe names. Snapshots are fetched with [`OriginService::snapshot`].
+    /// every path the recipe names. A list of conflicts comes only if the caller reads every
+    /// path in it. Snapshots are fetched with [`OriginService::snapshot`].
     /// It stops short at [`Pack::LIMIT`], before a record that doesn't fit with what
     /// it carries: ask again for the ids after the last record it holds.
     ///
@@ -390,7 +392,7 @@ impl OriginService {
                 }
                 Object::Statement(statement) => {
                     let id = RecordId::Statement(id.into());
-                    (id, statement.payload, Work::Snapshot)
+                    (id, reader.payload(&statement)?, Work::Snapshot)
                 }
                 Object::Acceptance(_) => (RecordId::Acceptance(id.into()), None, Work::Snapshot),
             };
@@ -925,7 +927,7 @@ impl OriginService {
     /// Checks that the recipe or payload `record` (`id`) carries, if any, is a recipe
     /// or an attachment, as far as `kind` knows the object. The repository may lack
     /// it, since it is a detail, except the payloads of `core.conflict` and `core.blocked`: reading
-    /// the conflicts needs the list (see [`Conflicts::listed`](crate::conflict::Conflicts::listed)).
+    /// the conflicts needs the list (see [`Conflicts::listed`]).
     fn check_detail(
         id: ObjectId,
         record: &Object,
@@ -936,12 +938,13 @@ impl OriginService {
                 work: Work::Plan(recipe),
                 ..
             }) => ((*recipe).into(), ObjectKind::Recipe, false),
-            Object::Statement(Statement {
-                payload: Some(payload),
-                kind,
-                ..
-            }) => {
-                let required = [Kind::BLOCKED, Kind::CONFLICT].contains(kind);
+            Object::Statement(
+                statement @ Statement {
+                    payload: Some(payload),
+                    ..
+                },
+            ) => {
+                let required = Conflicts::lists(statement);
                 ((*payload).into(), ObjectKind::Attachment, required)
             }
             _ => return Ok(()),
@@ -1354,7 +1357,7 @@ impl OriginService {
         if let Ok(result) = &mut landed {
             for landing in &mut result.landings {
                 if let Landing::Pending(pending) = landing {
-                    Self::filter_hunks(pending, &rights.paths);
+                    Self::redact(pending, &rights.paths);
                 }
             }
         }
@@ -1390,15 +1393,17 @@ impl OriginService {
         let mut seen = Vec::new();
         for mut pending in Queue::pending(&self.store)? {
             if reader.sees(pending.subject)? {
-                Self::filter_hunks(&mut pending, &rights.paths);
+                Self::redact(&mut pending, &rights.paths);
                 seen.push(pending);
             }
         }
         Ok(seen)
     }
 
-    fn filter_hunks(pending: &mut Pending, access: &PathAccess) {
-        if let Blocked::Conflict { hunks, .. } = &mut pending.blocked {
+    /// Hides what the caller may not read from the conflicts `pending` waits for.
+    fn redact(pending: &mut Pending, access: &PathAccess) {
+        if let Blocked::Conflict { paths, hunks, .. } = &mut pending.blocked {
+            *paths = access.shown_all(paths);
             hunks.retain(|path, _| access.reads(path));
         }
     }
@@ -2022,7 +2027,7 @@ mod tests {
             author: "user:ada".parse().expect("`parse()` succeeds"),
         }
         .encode();
-        let conflicts = crate::conflict::Conflicts::new(vec![crate::conflict::Conflicted {
+        let conflicts = Conflicts::new(vec![crate::conflict::Conflicted {
             hunks: Vec::new(),
             path: RepoPath::new("a").expect("`RepoPath::new()` succeeds"),
             written: None,

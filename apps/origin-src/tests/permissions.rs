@@ -144,6 +144,57 @@ fn granting_read_access_restores_withheld_files() {
 }
 
 #[test]
+fn changes_with_hidden_conflicts_wait_for_someone_who_reads_them() {
+    let (server, alice) = server();
+    let other = Repo::clone(&User::new("alice"), &server.url(), &[]);
+    other.write("src/lib.rs", "fn other() {}\n");
+    other.write("secrets/key", "other\n");
+    other.ok(&["push"]);
+    other.ok(&["land"]);
+    alice.write("src/lib.rs", "fn mine() {}\n");
+    alice.write("secrets/key", "mine\n");
+    alice.ok(&["pull"]);
+    alice.ok(&["push"]);
+    let change = alice.full_change();
+
+    let bob = Repo::clone(&User::new("bob"), &server.url(), &[]);
+    bob.ok(&["fetch", "--change", &change]);
+    bob.ok(&["show", &change]);
+    let before = bob.revision();
+    let error = bob.fails(&["edit", &change]);
+    assert!(
+        error.contains("conflicts in files you can't read"),
+        "{error}"
+    );
+    let dir = tempfile::tempdir().expect("a temporary directory is created");
+    let workspace = dir.path().join("conflicted");
+    let at = workspace.to_str().expect("the path is text");
+    let error = bob.fails(&["workspace", "new", at, "--change", &change]);
+    assert!(
+        error.contains("conflicts in files you can't read"),
+        "{error}"
+    );
+    assert!(!workspace.exists());
+    assert_eq!(bob.revision(), before);
+
+    let admin = Repo::clone(&User::new("alice"), &server.url(), &["--target", "policy"]);
+    let policy = admin
+        .read("policy.toml")
+        .replace("all = \"none\"", "all = \"read\"");
+    admin.write("policy.toml", &policy);
+    admin.ok(&["describe", "Let everyone read secrets"]);
+    admin.ok(&["push"]);
+    admin.ok(&["land"]);
+    for _ in 0..2 {
+        let error = bob.fails(&["edit", &change]);
+        assert!(error.contains("run `origin fetch`"), "{error}");
+    }
+    bob.ok(&["fetch"]);
+    bob.ok(&["edit", &change]);
+    assert!(bob.ok(&["status"]).contains("secrets/key"));
+}
+
+#[test]
 fn removing_a_workspace_keeps_withheld_edits_under_ignored_directories() {
     let (server, alice) = server();
     let bob = Repo::clone(&User::new("bob"), &server.url(), &[]);

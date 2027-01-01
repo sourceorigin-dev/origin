@@ -1449,10 +1449,15 @@ Reading:
   it as if it recorded a snapshot alone. So the recipe doesn't show them
   hidden paths or what moved between them. A clone whose user gains access
   later doesn't get the recipes it was refused.
-- A statement and its attachment are visible with its subject. For a
-  revision that also changes a readable path, this includes conflict paths,
-  object ids and line ranges on withheld paths. The landing API omits
-  ranges for those paths from its summaries. The file contents stay withheld.
+- A statement and its attachment are visible with its subject.
+- A list of conflicts is sent only to callers who read every file in it.
+  Others get the statement alone, so they know the revision has conflicts.
+  They can view the revision, but can't edit it or build on it until someone
+  who reads those files resolves them, or until they gain access and run
+  `origin fetch`. Landings name only the outermost directory they can't read.
+
+This hides names and contents. It doesn't hide that something changed, or stop
+a caller from confirming an exact guess, such as by comparing its ID.
 
 Writing:
 - Writes are attributed: a revision's author and a statement's issuer must be
@@ -1465,7 +1470,8 @@ Writing:
   - a stacked revision must sit on the same change below as its
     predecessors;
   - unresolved conflicts must be carried forward exactly, none dropped and
-    none added; a first revision lists only those of the revision it is on.
+    none added; a first revision carries those of the revision it is on, and
+    one that moves onto another revision also carries the new ones there.
 
   So nobody can empty, revert or redirect another person's work without
   write access to it. Rebasing onto a newer tip still works, and so does
@@ -1515,15 +1521,16 @@ the queue):
   must be each predecessor's, though it may leave some out. Otherwise the
   landing queue, which reads and writes everything, would follow them for that
   writer. It must also list, in its `core.conflict`, exactly its predecessors'
-  unresolved conflicts at those paths, including their recorded hunks. A root
-  lists those of the revision it is on. Only a `core.conflict` may supersede a
-  `core.conflict`, and once a revision's listing is stored, it may not change at
-  those paths. So a successor never reverts, replaces or resolves someone else's
-  edits, or adds a conflict, where its writer may not write, and never brings in
-  a stack that would land with it. Rebasing onto a newer tip keeps the effect
-  and the conflicts, so it is refused if the new base changed a conflicted
-  entry. Someone who takes a change over edits only what they may write, and
-  hands it on.
+  unresolved conflicts at those paths, including their recorded hunks, and
+  those of the revision it is on that none of its predecessors' bases had.
+  Only a `core.conflict` may supersede a `core.conflict`, and once a
+  revision's listing is stored, it may not change at those paths. So a
+  successor never reverts, replaces or resolves someone else's edits, or adds
+  a conflict, where its writer may not write, and never brings in a stack that
+  would land with it. Rebasing onto a newer tip keeps the effect and the
+  conflicts, so it is refused if the new base changed a conflicted entry.
+  Someone who takes a change over edits only what they may write, and hands it
+  on.
 - **Content.** A revision may only hold content the caller supplies, or that
   a snapshot it refers to holds at the same path (`Store::unsupplied`), so no
   one reads a file by placing its id where they may read.

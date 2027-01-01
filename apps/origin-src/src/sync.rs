@@ -1157,6 +1157,17 @@ impl<'a> Sync<'a> {
         Ok(())
     }
 
+    /// Fetches the record `id` again, for what it carries that this node lacks.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the remote or the store fails.
+    pub fn fetch_again(&self, id: ObjectId) -> Result<(), SyncError> {
+        let _held = self.store.hold_objects()?;
+        let part = self.remote.records(&FetchRecords { ids: vec![id] })?;
+        Ok(self.write(part.pack.objects)?)
+    }
+
     /// Fetches missing records and their dependencies under the caller's
     /// collection lock. Returns one change ID per new revision and the number
     /// of new statements. Fails if the remote or the store fails.

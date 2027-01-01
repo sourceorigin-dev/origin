@@ -17,8 +17,8 @@ use origin_shared::access::{Capability, PathAccess, Rights};
 use origin_shared::event::EventKind;
 use origin_shared::object::work::{Recipe, Work};
 use origin_shared::{
-    Base, ChangeId, EncodedObject, Kind, Object, ObjectId, Principal, RecipeId, RecordId, RepoPath,
-    Revision, RevisionId, Statement, StatementId, TargetName, TreeId,
+    AttachmentId, Base, ChangeId, EncodedObject, Kind, Object, ObjectId, Principal, RecipeId,
+    RecordId, RepoPath, Revision, RevisionId, Statement, StatementId, TargetName, TreeId,
 };
 
 use crate::annotations::{Annotations, Claim, RevisionView};
@@ -157,6 +157,26 @@ impl<'a, P: Platform> Reader<'a, P> {
         let reads = |recipe: &Recipe| recipe.paths().all(|path| self.paths.reads(path));
         let recipe = recipe.filter(|(_, recipe)| reads(recipe));
         Ok(recipe.map(|(object, _)| object))
+    }
+
+    /// Returns the payload of `statement`, or `None` if it has none or it lists a
+    /// conflict at a path the caller doesn't read.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a list of conflicts cannot be read.
+    pub fn payload(&self, statement: &Statement) -> Result<Option<AttachmentId>, StoreError> {
+        let Some(payload) = statement.payload else {
+            return Ok(None);
+        };
+        if self.sees_all() || !Conflicts::lists(statement) {
+            return Ok(Some(payload));
+        }
+        match Conflicts::listed(self.store, statement) {
+            Ok(listed) => Ok(listed.readable(payload, self.paths).then_some(payload)),
+            Err(StoreError::WithheldConflicts(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Whether the caller sees what `event` is about.
@@ -479,20 +499,23 @@ impl<'a, P: Platform> Writer<'a, P> {
 
     /// Checks that `listed`, the unresolved conflicts of `revision`, are
     /// exactly those it carries at paths the caller may not write: its
-    /// predecessors' unresolved conflicts, or for a root, its base revision's.
+    /// predecessors' unresolved conflicts, and those of its base revision that none of
+    /// theirs had.
     /// `listed` only holds conflicts whose entry `revision` still has, so a
     /// revision on a base that changed a conflicted entry is refused.
     fn keeps_conflicts(&self, revision: &Revision, listed: &Conflicts) -> Result<(), PutError> {
-        let from = match (&revision.predecessors[..], revision.base) {
-            ([], Base::Revision(base)) => vec![base],
-            (predecessors, _) => predecessors.to_vec(),
+        let below = |base| match base {
+            Base::Revision(id) => self.conflicts(id, &self.batch.revision(id)?),
+            Base::Acceptance(_) => Ok(Conflicts::default()),
         };
         let mut carried = Conflicts::default();
-        for id in from {
+        let mut new = below(revision.base)?;
+        for &id in &revision.predecessors {
             let from = self.batch.revision(id)?;
+            new.remove(&below(from.base)?);
             carried = carried.with(self.conflicts(id, &from)?);
         }
-        self.keeps(&carried, listed)
+        self.keeps(&carried.with(new), listed)
     }
 
     /// Checks that `listed` preserves every conflict and its hunks at paths
