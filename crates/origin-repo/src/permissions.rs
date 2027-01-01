@@ -1,12 +1,12 @@
 //! Enforces what callers may read and put, as their [`Rights`] say; landings
-//! check their changes in the [queue](crate::queue). A caller who reads no
-//! path does not see the repository. Otherwise they see the targets,
-//! acceptances, revisions that change a path they read or nothing, and
-//! statements about what they see; snapshots withhold the other paths
-//! ([`Store::added`]). Every record put must be the caller's, of a kind they
-//! may annotate, about what they see, with its attachments ([`Batch`]). A
-//! revision must extend its change's history, keep its predecessors' effect
-//! where its writer may not write, and hold only content the caller supplies
+//! check their changes in the [queue](crate::queue). A caller who reads no path
+//! does not see the repository. Otherwise they see the targets, acceptances,
+//! revisions that change a path they read or nothing, and statements about what
+//! they see; snapshots withhold the other paths ([`Store::added`]), and recipes
+//! that name one are withheld. Every record put must be the caller's, of a kind
+//! they may annotate, about what they see, with what it carries ([`Batch`]). A
+//! revision must extend its change's history, keep its predecessors' effect where
+//! its writer may not write, and hold only content the caller supplies
 //! ([`Store::unsupplied`]). `docs/design.md` has the rules.
 
 use std::collections::{HashMap, HashSet};
@@ -15,10 +15,10 @@ use std::iter;
 use origin_os::Platform;
 use origin_shared::access::{Capability, PathAccess, Rights};
 use origin_shared::event::EventKind;
-use origin_shared::object::work::Work;
+use origin_shared::object::work::{Recipe, Work};
 use origin_shared::{
-    Base, ChangeId, Kind, Object, ObjectId, Principal, RecordId, RepoPath, Revision, RevisionId,
-    Statement, StatementId, TargetName, TreeId,
+    Base, ChangeId, EncodedObject, Kind, Object, ObjectId, Principal, RecipeId, RecordId, RepoPath,
+    Revision, RevisionId, Statement, StatementId, TargetName, TreeId,
 };
 
 use crate::annotations::{Annotations, Claim, RevisionView};
@@ -144,6 +144,19 @@ impl<'a, P: Platform> Reader<'a, P> {
             .store
             .diff(self.store.base_snapshot(revision.base)?, revision.snapshot)?;
         Ok(changes.is_empty() || changes.iter().any(|change| self.paths.reads(&change.path)))
+    }
+
+    /// Returns the recipe `id` if the caller reads every path it names, or `None` if
+    /// they don't or the store lacks it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be read.
+    pub fn recipe(&self, id: RecipeId) -> Result<Option<EncodedObject>, StoreError> {
+        let recipe = self.store.try_recipe(id)?;
+        let reads = |recipe: &Recipe| recipe.paths().all(|path| self.paths.reads(path));
+        let recipe = recipe.filter(|(_, recipe)| reads(recipe));
+        Ok(recipe.map(|(object, _)| object))
     }
 
     /// Whether the caller sees what `event` is about.
@@ -422,6 +435,12 @@ impl<'a, P: Platform> Writer<'a, P> {
             }
             references.push(predecessor.snapshot);
         }
+        if let Work::Plan(recipe) = revision.work
+            && !self.writes_all()
+            && self.reader.recipe(recipe)?.is_none()
+        {
+            return Err(Forbidden::Recipe(recipe).into());
+        }
         if let Some(forbidden) = self.effects.check(revision)? {
             return Err(forbidden.into());
         }
@@ -481,10 +500,10 @@ impl<'a, P: Platform> Writer<'a, P> {
     fn keeps(&self, kept: &Conflicts, listed: &Conflicts) -> Result<(), PutError> {
         let unwritable = |path: &&RepoPath| !self.rights.paths.writes(path);
         if let Some(path) = kept.difference(listed).find(unwritable) {
-            return Err(Forbidden::Resolve(path.clone()).into());
+            return Err(Forbidden::Resolve(self.rights.paths.shown(path)).into());
         }
         if let Some(path) = listed.difference(kept).find(unwritable) {
-            return Err(Forbidden::Conflict(path.clone()).into());
+            return Err(Forbidden::Conflict(self.rights.paths.shown(path)).into());
         }
         Ok(())
     }
@@ -533,12 +552,12 @@ impl<'a, P: Platform, V: RevisionView> Effects<'a, P, V> {
     /// Returns what `revision` says it moved, and the snapshot it moved it
     /// from unless that is its base's.
     fn moves(&self, revision: &Revision) -> Result<(Option<TreeId>, Moves), StoreError> {
-        let Work::Plan(recipe) = &revision.work else {
+        let Some(recipe) = self.store.recipe_of(revision)? else {
             return Ok(Default::default());
         };
         let base = self.base_snapshot(revision.base)?;
         let input = Some(recipe.input).filter(|input| *input != base);
-        Ok((input, Moves::from(&**recipe)))
+        Ok((input, Moves::from(&recipe)))
     }
 
     /// Returns what `revision` does that the writer may not do, if anything.
@@ -559,7 +578,8 @@ impl<'a, P: Platform, V: RevisionView> Effects<'a, P, V> {
         if revision.predecessors.is_empty() {
             let changed = ours.first().map(|change| change.path.clone());
             let named = || moves.forbidden(&Moves::default(), self.paths);
-            return Ok(changed.or_else(named).map(Forbidden::Write));
+            let path = changed.or_else(named);
+            return Ok(path.map(|path| Forbidden::Write(self.paths.shown(&path))));
         }
         let below = match revision.base {
             Base::Revision(below) => Some(self.revisions.revision(below)?.change),
@@ -598,7 +618,7 @@ impl<'a, P: Platform, V: RevisionView> Effects<'a, P, V> {
             }
             let differs = differs.or_else(|| moves.forbidden(&earlier, self.paths));
             if let Some(path) = differs {
-                return Ok(Some(Forbidden::Write(path)));
+                return Ok(Some(Forbidden::Write(self.paths.shown(&path))));
             }
         }
         Ok(None)
@@ -665,6 +685,9 @@ pub enum Forbidden {
         /// The path.
         path: RepoPath,
     },
+    /// A revision's recipe is missing or names a path the caller may not read.
+    #[error("the recorded operations {0} are missing or name a path you may not read")]
+    Recipe(RecipeId),
     /// A record carries an attachment the repository has, as a revision's
     /// description or a statement's payload, but its batch doesn't bring it.
     #[error("the {record} carries attachment {attachment}, which it doesn't bring")]

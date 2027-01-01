@@ -1,6 +1,6 @@
 use origin_os::Native;
 use origin_shared::object::work::Span;
-use origin_shared::{EntryKind, Record as _, Tree};
+use origin_shared::{EntryKind, Tree};
 
 use super::*;
 use crate::conflict::Conflicted;

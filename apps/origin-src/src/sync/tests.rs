@@ -1462,7 +1462,11 @@ fn revisions_go_with_their_reserved_statements() {
     let [conflict, result, abandon, listing] =
         [0, 1, 2, 3].map(|at| ObjectId::from(statements[at].0));
     let mut transfer = Transfer::default();
-    let others = transfer.add_revisions(&[(first, revision(1)), (second, revision(2))], statements);
+    let others = transfer.add_revisions(
+        &[(first, revision(1)), (second, revision(2))],
+        HashSet::new(),
+        statements,
+    );
     assert_eq!(
         others
             .iter()
@@ -1491,7 +1495,11 @@ fn revisions_go_with_their_reserved_statements() {
     ];
     let [abandon, divergent] = [0, 1].map(|at| ObjectId::from(statements[at].0));
     let mut transfer = Transfer::default();
-    transfer.add_revisions(&[(first, revision(1)), (second, revision(2))], statements);
+    transfer.add_revisions(
+        &[(first, revision(1)), (second, revision(2))],
+        HashSet::new(),
+        statements,
+    );
     assert_eq!(
         transfer.ids,
         [first.into(), abandon, second.into(), divergent]

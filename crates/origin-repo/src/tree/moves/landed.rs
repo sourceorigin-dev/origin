@@ -80,7 +80,7 @@ impl<P: Platform> Store<P> {
             }
             let mut stack = below.iter().enumerate().skip(top);
             if let Some((i, (_, own))) = stack.find(|(_, (_, r))| r.change == revision.change) {
-                let moves = self.moves_of(&revision, own.snapshot);
+                let moves = self.moves_of(&revision, own.snapshot)?;
                 let met = own.snapshot == state(at)?;
                 let direct = !moves.is_empty();
                 if met || direct || !landings.is_empty() {
@@ -95,8 +95,8 @@ impl<P: Platform> Store<P> {
                     continue;
                 }
             }
-            if let Work::Plan(recipe) = &revision.work {
-                let own = Moves::from(&**recipe);
+            if let Some(recipe) = self.recipe_of(&revision)? {
+                let own = Moves::from(&recipe);
                 if !own.is_empty() {
                     landings.push((before, at, recipe.input, own));
                 }
@@ -137,7 +137,7 @@ impl<P: Platform> Store<P> {
     ) -> Result<Moves, E> {
         for (id, revision) in stack.iter().rev() {
             let start = self.base_snapshot(revision.base)?;
-            let own = self.moves_of(revision, start);
+            let own = self.moves_of(revision, start)?;
             if own.is_empty() && moves.is_empty() {
                 continue;
             }
@@ -278,7 +278,7 @@ impl<P: Platform> Store<P> {
         let base = self.base_snapshot(revision.base)?;
         let state = self.get(tip)?.body().state;
         let sides = [revision.snapshot, state];
-        let ours = self.moves_of(revision, base);
+        let ours = self.moves_of(revision, base)?;
         let theirs = self.landed_moves(revision.base, tip, &mut fetch, &mut need)?;
         Ok(self.merge_moved(Some(base), sides, [&ours, &theirs], mode)?)
     }
@@ -298,14 +298,15 @@ impl<P: Platform> Store<P> {
     ) -> Result<Work, StoreError> {
         let mut input = state;
         let mut moves = merge.moves[0].clone();
-        if let Work::Plan(recipe) = &revision.work
+        let recipe = self.recipe_of(revision)?;
+        if let Some(recipe) = &recipe
             && moves.is_empty()
             && recipe.input != self.base_snapshot(revision.base)?
             && self.holds(recipe.input)?
         {
             input = recipe.input;
             let trees = [input, revision.snapshot, merge.tree];
-            let own = self.moves_of(revision, input);
+            let own = self.moves_of(revision, input)?;
             let both = [&own, &merge.moves[1]];
             moves = self.follow(trees, both, false, &merge.objects, None)?;
             moves = moves.widened(&merge.conflicts);
@@ -313,12 +314,10 @@ impl<P: Platform> Store<P> {
         if moves.is_empty() {
             return Ok(Work::Snapshot);
         }
-        let digest = match &revision.work {
-            Work::Plan(recipe) if recipe.digest != Recipe::snapshot_digest(revision.snapshot) => {
-                recipe.digest
-            }
-            _ => Recipe::snapshot_digest(merge.tree),
-        };
+        let named = Recipe::snapshot_digest(revision.snapshot);
+        let digest = recipe.map(|recipe| recipe.digest);
+        let digest = digest.filter(|digest| *digest != named);
+        let digest = digest.unwrap_or_else(|| Recipe::snapshot_digest(merge.tree));
         self.work([input, merge.tree], &merge.objects, &moves, digest)
     }
 }

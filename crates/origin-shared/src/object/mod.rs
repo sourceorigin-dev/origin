@@ -12,6 +12,7 @@ use std::io::{self, Read};
 use bytes::Bytes;
 
 use crate::ObjectId;
+use work::Recipe;
 
 pub(crate) use acceptance::ED25519;
 pub use acceptance::{
@@ -73,6 +74,8 @@ pub enum ObjectKind {
     Acceptance = 5,
     /// A revision's description or a statement's payload.
     Attachment = 6,
+    /// The operations recorded with a revision.
+    Recipe = 7,
 }
 
 impl ObjectKind {
@@ -84,6 +87,7 @@ impl ObjectKind {
             4 => Ok(Self::Statement),
             5 => Ok(Self::Acceptance),
             6 => Ok(Self::Attachment),
+            7 => Ok(Self::Recipe),
             _ => Err(DecodeError::UnknownObjectKind(byte)),
         }
     }
@@ -98,6 +102,7 @@ impl fmt::Display for ObjectKind {
             Self::Statement => "statement",
             Self::Acceptance => "acceptance",
             Self::Attachment => "attachment",
+            Self::Recipe => "recipe",
         })
     }
 }
@@ -173,7 +178,7 @@ macro_rules! object {
     };
 }
 
-object!(Tree, Revision, Statement, Acceptance);
+object!(Tree, Revision, Recipe, Statement, Acceptance);
 
 impl Object {
     /// Whether this object's author time is within the receiving node's

@@ -133,6 +133,7 @@ impl Workspace {
         } else {
             let conflicts = self.conflicts(&mut working_copy.index, from, &revision)?;
             let restored = Revision {
+                work: self.store.work_of(&revision)?,
                 timestamp: self.store.now(),
                 predecessors: heads,
                 author: self.config.user(),

@@ -30,8 +30,8 @@ use origin_shared::object::work::{Step, Work};
 use origin_shared::pack::{Pack, Packer, Part};
 use origin_shared::{
     AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, NodeKey, NodePublicKey, Object,
-    ObjectId, ObjectKind, Principal, PrincipalName, RecordId, RepoPath, Statement, StatementId,
-    TargetName, TreeEntry, TreeId,
+    ObjectId, ObjectKind, Principal, PrincipalName, RecordId, RepoPath, Revision, Statement,
+    StatementId, TargetName, TreeEntry, TreeId,
 };
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
@@ -362,32 +362,37 @@ impl OriginService {
 
     /// Returns the records `ids` name, in that order, as a pack: the revisions,
     /// statements and acceptances that the caller sees, each followed by the
-    /// attachment it carries. Snapshots are fetched with [`OriginService::snapshot`].
-    /// It stops short at [`Pack::LIMIT`], before a record that doesn't fit with its
-    /// attachment: ask again for the ids after the last record it holds.
+    /// attachment it carries, and a revision by its recipe too if the caller reads
+    /// every path the recipe names. Snapshots are fetched with [`OriginService::snapshot`].
+    /// It stops short at [`Pack::LIMIT`], before a record that doesn't fit with what
+    /// it carries: ask again for the ids after the last record it holds.
     ///
     /// # Errors
     ///
-    /// Fails if the repository doesn't have a record, if one is a blob, a tree or
-    /// an attachment, or if a record cannot be read.
+    /// Fails if the repository doesn't have a record, if one is a blob, a tree, an
+    /// attachment or a recipe, or if a record cannot be read.
     pub fn records(&self, caller: &Caller, ids: &[ObjectId]) -> Result<Part, ServiceError> {
         let rights = self.rights(caller)?;
         let mut reader = Reader::new(&self.store, &rights.paths);
         let mut packer = Packer::new(self.pack_limit);
         for &id in ids {
             let object = self.store.read(id)?;
-            let (record, carried) = match object
+            let (record, carried, work) = match object
                 .decode()
                 .map_err(|source| StoreError::Decode { id, source })?
             {
-                Object::Blob(_) | Object::Tree(_) | Object::Attachment(_) => {
+                Object::Blob(_) | Object::Tree(_) | Object::Attachment(_) | Object::Recipe(_) => {
                     return Err(ServiceError::NotARecord(id));
                 }
                 Object::Revision(revision) => {
-                    (RecordId::Revision(id.into()), Some(revision.description))
+                    let id = RecordId::Revision(id.into());
+                    (id, Some(revision.description), revision.work)
                 }
-                Object::Statement(statement) => (RecordId::Statement(id.into()), statement.payload),
-                Object::Acceptance(_) => (RecordId::Acceptance(id.into()), None),
+                Object::Statement(statement) => {
+                    let id = RecordId::Statement(id.into());
+                    (id, statement.payload, Work::Snapshot)
+                }
+                Object::Acceptance(_) => (RecordId::Acceptance(id.into()), None, Work::Snapshot),
             };
             if !reader.sees(record)? {
                 continue;
@@ -397,7 +402,11 @@ impl OriginService {
                 .transpose()?
                 .flatten()
                 .filter(|object| object.kind().ok() == Some(ObjectKind::Attachment));
-            let group: Vec<_> = iter::once(object).chain(carried).collect();
+            let recipe = match work {
+                Work::Plan(id) => reader.recipe(id)?,
+                Work::Snapshot => None,
+            };
+            let group: Vec<_> = iter::once(object).chain(carried).chain(recipe).collect();
             if !packer.fits(&group) {
                 return Ok(Part {
                     pack: packer.finish(),
@@ -536,14 +545,18 @@ impl OriginService {
         };
         let snapshot = self.snapshot_of(&mut Reader::new(&self.store, &rights.paths), record)?;
         let withheld = self.filter(&rights, record)?.cloned();
+        let refused = |access: &PathAccess| Forbidden::Read(access.shown(&query.path));
+        if let Some(access) = withheld.as_ref().filter(|a| !a.reads_under(&query.path)) {
+            return Err(refused(access).into());
+        }
         let entry = Snapshots::new(&self.store)
             .entry_at(snapshot, &query.path)?
             .ok_or_else(|| ServiceError::NoSuchPath(query.path.clone()))?;
-        if withheld
+        if let Some(access) = withheld
             .as_ref()
-            .is_some_and(|access| !access.reads_entry(&query.path, &entry))
+            .filter(|a| !a.reads_entry(&query.path, &entry))
         {
-            return Err(Forbidden::Read(query.path.clone()).into());
+            return Err(refused(access).into());
         }
         Ok((withheld, snapshot, entry))
     }
@@ -694,6 +707,8 @@ impl OriginService {
         let mut decoded = Vec::new();
         let mut changes = HashSet::new();
         let mut subjects = HashSet::new();
+        let mut recipes = Vec::new();
+        let mut named = HashSet::new();
         let now = self.store.now();
         for object in pack.objects {
             let id = object.id();
@@ -703,6 +718,16 @@ impl OriginService {
                 }
                 source => ServiceError::Malformed { id, source },
             })?;
+            match &record {
+                Object::Recipe(_) => recipes.push(id),
+                Object::Revision(Revision {
+                    work: Work::Plan(recipe),
+                    ..
+                }) if !self.store.contains(id)? => {
+                    named.insert(ObjectId::from(*recipe));
+                }
+                _ => {}
+            }
             if !record.admissible_at(now) {
                 return Err(ServiceError::Future(id));
             }
@@ -724,7 +749,7 @@ impl OriginService {
                     None => return Err(ServiceError::Missing { id, needed }),
                 }
             }
-            Self::check_payload(id, &record, |id| match held.get(&id) {
+            Self::check_detail(id, &record, |id| match held.get(&id) {
                 Some(&kind) => Ok(kind),
                 None if dependencies.depend(id)? => Ok(self
                     .store
@@ -734,7 +759,7 @@ impl OriginService {
             })?;
             match record {
                 Object::Acceptance(_) => return Err(ServiceError::Acceptance(id.into())),
-                Object::Blob(_) | Object::Tree(_) | Object::Attachment(_) => {
+                Object::Blob(_) | Object::Tree(_) | Object::Attachment(_) | Object::Recipe(_) => {
                     snapshots.add(object, &record);
                 }
                 Object::Revision(ref revision) => {
@@ -749,6 +774,11 @@ impl OriginService {
                     statements.add(object, statement.clone());
                     decoded.push((id, record));
                 }
+            }
+        }
+        for id in recipes {
+            if !named.contains(&id) && !self.store.contains(id)? {
+                return Err(ServiceError::UnnamedRecipe(id));
             }
         }
         self.check_kinds(&stored)?;
@@ -832,7 +862,7 @@ impl OriginService {
                     if let Some(writer) = &mut writer {
                         writer.revision((*id).into(), revision)?;
                     }
-                    if let Work::Plan(recipe) = &revision.work {
+                    if let Some(recipe) = self.store.recipe_of(revision)? {
                         for step in &recipe.steps {
                             let (path, expected) = match step {
                                 Step::Write(w) => (&w.path, Some(w.entry)),
@@ -892,30 +922,36 @@ impl OriginService {
         checked.into_iter().collect()
     }
 
-    /// Checks that the payload `record` (`id`) carries, if any, is an attachment,
-    /// as far as `kind` knows the object. The repository may lack a payload, since
-    /// it is a detail, except those of `core.conflict` and `core.blocked`: reading
+    /// Checks that the recipe or payload `record` (`id`) carries, if any, is a recipe
+    /// or an attachment, as far as `kind` knows the object. The repository may lack
+    /// it, since it is a detail, except the payloads of `core.conflict` and `core.blocked`: reading
     /// the conflicts needs the list (see [`Conflicts::listed`](crate::conflict::Conflicts::listed)).
-    fn check_payload(
+    fn check_detail(
         id: ObjectId,
         record: &Object,
         kind: impl Fn(ObjectId) -> Result<Option<ObjectKind>, StoreError>,
     ) -> Result<(), ServiceError> {
-        let Object::Statement(statement) = record else {
-            return Ok(());
-        };
-        let Some(payload) = statement.payload else {
-            return Ok(());
-        };
-        let needed = payload.into();
-        match kind(needed)? {
-            None if [Kind::BLOCKED, Kind::CONFLICT].contains(&statement.kind) => {
-                Err(ServiceError::Missing { id, needed })
+        let (needed, expected, required) = match record {
+            Object::Revision(Revision {
+                work: Work::Plan(recipe),
+                ..
+            }) => ((*recipe).into(), ObjectKind::Recipe, false),
+            Object::Statement(Statement {
+                payload: Some(payload),
+                kind,
+                ..
+            }) => {
+                let required = [Kind::BLOCKED, Kind::CONFLICT].contains(kind);
+                ((*payload).into(), ObjectKind::Attachment, required)
             }
-            Some(kind) if kind != ObjectKind::Attachment => Err(ServiceError::WrongKind {
+            _ => return Ok(()),
+        };
+        match kind(needed)? {
+            None if required => Err(ServiceError::Missing { id, needed }),
+            Some(kind) if kind != expected => Err(ServiceError::WrongKind {
                 id,
                 needed,
-                kind: ObjectKind::Attachment,
+                kind: expected,
             }),
             _ => Ok(()),
         }
@@ -1499,9 +1535,9 @@ impl Drop for Taken<'_> {
     }
 }
 
-/// The blobs, trees and attachments of a pack, which [`OriginService::push`]
-/// writes in layers: blobs and attachments first, then each tree after the
-/// trees it holds that the pack has. So neither a crash nor a failed write
+/// The blobs, trees, attachments and recipes of a pack, which
+/// [`OriginService::push`] writes in layers: all but trees first, then each tree
+/// after the trees it holds that the pack has. So neither a crash nor a failed write
 /// leaves a tree in the repository without its contents, which a later pack
 /// needing the tree relies on.
 #[derive(Debug, Default)]
@@ -1525,8 +1561,8 @@ impl SnapshotLayers {
         self.objects.push(object);
     }
 
-    /// Returns the objects by layer. Blobs and attachments are in the first layer;
-    /// a tree is one layer past the highest of its subtrees in the pack.
+    /// Returns the objects by layer. All but trees are in the first layer; a tree
+    /// is one layer past the highest of its subtrees in the pack.
     fn layers(self) -> Vec<Vec<EncodedObject>> {
         let mut heights: HashMap<ObjectId, usize> = HashMap::new();
         let mut stack: Vec<ObjectId> = self.subtrees.keys().copied().collect();
@@ -1628,10 +1664,10 @@ impl StatementRounds {
 
 /// What an object needs the repository to have to be usable, as
 /// [`OriginService::put_records`] lists, and the kind each must be: the records
-/// it refers to, and its content (trees and blobs). A revision's predecessors
-/// and a statement's payload are not needed: they are history and detail, and
-/// retention may have dropped a payload. An acceptance needs nothing here: its
-/// chain brings what it refers to.
+/// it refers to, and its content (trees, blobs and attachments). A revision's
+/// predecessors and recipe and a statement's payload are not needed: they are
+/// history and detail, which whoever puts the record may lack. An acceptance
+/// needs nothing here: its chain brings what it refers to.
 #[derive(Debug, Default)]
 pub struct Dependencies {
     /// Revisions, statements and acceptances.
@@ -1645,7 +1681,9 @@ impl Dependencies {
     #[must_use]
     pub fn of(object: &Object) -> Self {
         match object {
-            Object::Blob(_) | Object::Attachment(_) | Object::Acceptance(_) => Self::default(),
+            Object::Blob(_) | Object::Attachment(_) | Object::Recipe(_) | Object::Acceptance(_) => {
+                Self::default()
+            }
             Object::Tree(tree) => Self {
                 records: Vec::new(),
                 content: tree
@@ -1665,13 +1703,11 @@ impl Dependencies {
                         .iter()
                         .map(|&id| (id.into(), ObjectKind::Revision)),
                 );
-                Self {
-                    records,
-                    content: vec![
-                        (revision.snapshot.into(), ObjectKind::Tree),
-                        (revision.description.into(), ObjectKind::Attachment),
-                    ],
-                }
+                let content = vec![
+                    (revision.snapshot.into(), ObjectKind::Tree),
+                    (revision.description.into(), ObjectKind::Attachment),
+                ];
+                Self { records, content }
             }
             Object::Statement(statement) => Self::of_statement(statement),
         }
@@ -1723,6 +1759,9 @@ pub enum ServiceError {
     /// A blob, a tree or an attachment was fetched as a record.
     #[error("{0} is not a record: fetch snapshots by walking them")]
     NotARecord(ObjectId),
+    /// A recipe was put without a new revision that it is the recipe of.
+    #[error("recipe {0} comes without the revision that recorded it")]
+    UnnamedRecipe(ObjectId),
     /// The repository has no such record, or the caller doesn't see it.
     #[error("record {0} not found")]
     UnknownRecord(RecordId),
@@ -1852,6 +1891,7 @@ impl ServiceError {
             | Self::NoSuchPath(_) => ErrorCode::NotFound,
             Self::NoTarget
             | Self::NotARecord(_)
+            | Self::UnnamedRecipe(_)
             | Self::NotASnapshot(_)
             | Self::NotADirectory(_)
             | Self::NotAFile(_)
@@ -2018,17 +2058,19 @@ mod tests {
                 entry,
             }),
         ] {
-            revision.work = Work::Plan(Box::new(Recipe {
+            let recipe = Recipe {
                 input: revision.snapshot,
                 digest: Recipe::snapshot_digest(revision.snapshot),
                 steps: vec![step],
-            }));
+            }
+            .encode();
+            revision.work = Work::Plan(recipe.id().into());
             let object = revision.encode();
             let id = object.id();
             let result = service.put_records(
                 &Caller::Owner,
                 Pack {
-                    objects: vec![description.clone(), object],
+                    objects: vec![description.clone(), recipe, object],
                 },
             );
             assert!(

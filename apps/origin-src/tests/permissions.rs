@@ -309,11 +309,14 @@ fn users_with_other_rights_take_changes_over() {
     alice.ok(&["new", "Shared work"]);
     alice.write("README.md", "hello, bob\n");
     alice.write("src/lib.rs", "fn lib() { alice() }\n");
+    fs::rename(alice.path("secrets/key"), alice.path("secrets/vault")).expect("the file moves");
     alice.ok(&["push"]);
     let change = alice.full_change();
     let bob = Repo::clone(&User::new("bob"), &server.url(), &[]);
     bob.ok(&["fetch", "--change", &change]);
     bob.ok(&["edit", &change]);
+    bob.ok(&["describe", "Taken over"]);
+    bob.ok(&["push", &change]);
     bob.write("src/lib.rs", "fn lib() { bob() }\n");
     bob.ok(&["push", &change]);
 

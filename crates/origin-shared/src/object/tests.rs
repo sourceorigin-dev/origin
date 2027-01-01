@@ -85,16 +85,13 @@ pub(crate) fn sample_acceptance() -> Acceptance {
     .sign(&sample_key())
 }
 
-fn samples() -> [Object; 10] {
+fn samples() -> [Object; 11] {
     use super::work::{Choice, Paths, Recipe, Step, Transfer, Work};
     let plan = |steps| {
-        Object::Revision(Revision {
-            work: Work::Plan(Box::new(Recipe {
-                input: id("input"),
-                digest: Digest::of(b"plan"),
-                steps,
-            })),
-            ..sample_revision()
+        Object::Recipe(Recipe {
+            input: id("input"),
+            digest: Digest::of(b"plan"),
+            steps,
         })
     };
     let write = || work::Write {
@@ -114,6 +111,10 @@ fn samples() -> [Object; 10] {
         Object::Revision(sample_revision()),
         Object::Statement(sample_statement()),
         Object::Acceptance(sample_acceptance()),
+        Object::Revision(Revision {
+            work: Work::Plan(id("recipe")),
+            ..sample_revision()
+        }),
         plan(vec![
             Step::Write(write()),
             Step::Delete(RepoPath::new("deleted").expect("path")),
@@ -298,7 +299,7 @@ fn distinguishes_new_recipe_versions_from_malformed_revisions() {
         EncodedObject::hash(bytes).decode_as::<Revision>()
     };
     assert_eq!(decode(&[]), Err(DecodeError::Truncated));
-    assert_eq!(decode(&[1]), Err(DecodeError::RetiredRecipe));
-    assert_eq!(decode(&[2]), Err(DecodeError::Truncated));
-    assert_eq!(decode(&[3]), Err(DecodeError::UnsupportedRecipeVersion(3)));
+    assert_eq!(decode(&[2]), Err(DecodeError::RetiredRecipe(2)));
+    assert_eq!(decode(&[3]), Err(DecodeError::Truncated));
+    assert_eq!(decode(&[4]), Err(DecodeError::UnsupportedRecipeVersion(4)));
 }

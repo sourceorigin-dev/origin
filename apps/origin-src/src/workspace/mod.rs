@@ -1144,6 +1144,7 @@ impl Workspace {
         let mut working_copy = self.following(draft)?;
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
+            work: self.store.work_of(&working_copy.revision)?,
             timestamp: self.store.now(),
             predecessors: vec![working_copy.id],
             description: description.id().into(),
@@ -1176,6 +1177,7 @@ impl Workspace {
             return Ok(());
         }
         let revision = Revision {
+            work: self.store.work_of(&working_copy.revision)?,
             timestamp: self.store.now(),
             predecessors: vec![working_copy.id],
             author: self.config.user(),
@@ -1381,7 +1383,7 @@ impl Workspace {
             let (revision, conflicts, _) = level(index, revision, conflicts)?;
             let mut moves = self.moves_since(base, fork.as_ref(), &revision)?;
             if let (Some(shared), Some(base), true) = (shared, base, moves.is_empty()) {
-                let direct = self.store.moves_of(&revision, shared);
+                let direct = self.store.moves_of(&revision, shared)?;
                 if !direct.is_empty() {
                     let trees = [revision.snapshot, shared, base];
                     moves = self
@@ -1424,7 +1426,9 @@ impl Workspace {
         }
         let input = self.base_tree(kept_revision.base)?;
         if let Some(base) = base {
-            let before = fork.map(|fork| self.store.moves_of(&fork, input));
+            let before = fork
+                .map(|fork| self.store.moves_of(&fork, input))
+                .transpose()?;
             let trees = [input, base, snapshot];
             moves = self
                 .store
@@ -1502,11 +1506,14 @@ impl Workspace {
             return Ok(Moves::default());
         };
         let base = self.base_tree(head.base)?;
-        let before = fork.map(|fork| self.store.moves_of(fork, base).inverse());
+        let before = fork
+            .map(|fork| self.store.moves_of(fork, base))
+            .transpose()?;
+        let before = before.map(Moves::inverse);
         Ok(self.store.follow_moves(
             [start, base, head.snapshot],
             &before.unwrap_or_default(),
-            &self.store.moves_of(head, base),
+            &self.store.moves_of(head, base)?,
         )?)
     }
 

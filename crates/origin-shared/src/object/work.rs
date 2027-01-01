@@ -2,17 +2,21 @@
 
 use std::ops::Range;
 
-use super::{DecodeError, EntryKind, Field, Reader, TreeEntry, fields, tagged};
-use crate::{Digest, RepoPath, TreeId};
+use super::{DecodeError, EntryKind, Field, ObjectKind, Reader, Record, TreeEntry, fields, tagged};
+use crate::{Digest, RecipeId, RepoPath, TreeId};
 
 /// Operations recorded with a revision.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Work {
     /// No recorded operations.
     Snapshot,
-    /// Recorded edits relative to the plan's original input tree.
-    Plan(Box<Recipe>),
+    /// The id of the recipe that holds the recorded edits, relative to the plan's
+    /// original input tree. Only callers who read every path the recipe names
+    /// receive the recipe.
+    Plan(RecipeId),
 }
 
 impl Field for Work {
@@ -20,7 +24,7 @@ impl Field for Work {
         match self {
             Self::Snapshot => out.push(0),
             Self::Plan(plan) => {
-                out.push(2);
+                out.push(3);
                 plan.write(out);
             }
         }
@@ -29,8 +33,8 @@ impl Field for Work {
     fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.u8()? {
             0 => Ok(Self::Snapshot),
-            1 => Err(DecodeError::RetiredRecipe),
-            2 => Ok(Self::Plan(Field::read(reader)?)),
+            version @ (1 | 2) => Err(DecodeError::RetiredRecipe(version)),
+            3 => Ok(Self::Plan(Field::read(reader)?)),
             version => Err(DecodeError::UnsupportedRecipeVersion(version)),
         }
     }
@@ -53,7 +57,25 @@ fields!(Recipe {
     steps
 });
 
+impl Record for Recipe {
+    const KIND: ObjectKind = ObjectKind::Recipe;
+}
+
 impl Recipe {
+    /// Returns every path the steps name.
+    pub fn paths(&self) -> impl Iterator<Item = &RepoPath> {
+        self.steps.iter().flat_map(|step| {
+            let (path, source) = match step {
+                Step::Write(write) => (&write.path, None),
+                Step::Delete(path) => (path, None),
+                Step::Resolve(choice) => (&choice.path, None),
+                Step::Rename(paths) | Step::WriteFrom(paths) => (&paths.to, Some(&paths.from)),
+                Step::Move(moved) => (&moved.paths.to, Some(&moved.paths.from)),
+            };
+            std::iter::once(path).chain(source)
+        })
+    }
+
     /// Returns whether the plan moves lines or renames a file.
     #[must_use]
     pub fn has_transfers(&self) -> bool {

@@ -13,8 +13,8 @@ use crate::api::At;
 use crate::policy::{KindPattern, Principals};
 use crate::{
     AcceptanceId, AttachmentId, BlobId, ChangeId, Digest, EntryKind, EntryName, Kind,
-    NodePublicKey, ObjectId, Principal, PrincipalName, RecordId, RepoPath, RevisionId, StatementId,
-    TargetId, TargetName, Timestamp, TreeId, Verdict,
+    NodePublicKey, ObjectId, Principal, PrincipalName, RecipeId, RecordId, RepoPath, RevisionId,
+    StatementId, TargetId, TargetName, Timestamp, TreeId, Verdict,
 };
 
 /// Implements serialization for each type as the string it displays as, and
@@ -58,6 +58,7 @@ as_text! {
     AttachmentId => ID;
     TreeId => ID;
     RevisionId => ID;
+    RecipeId => ID;
     StatementId => ID;
     AcceptanceId => ID;
     TargetId => ID;
