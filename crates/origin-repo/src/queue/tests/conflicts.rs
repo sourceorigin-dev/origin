@@ -55,42 +55,16 @@ fn unresolved_conflicts_never_land() {
             written: Some(EncodedObject::blob(content.as_bytes()).id()),
         }])
     };
-    let foreign = conflicts(marked).statement(
+    let (payload, mut statement) = conflicts(marked).statement(
         origin_shared::Timestamp(0),
         RecordId::Revision(revision),
-        "user:eve".parse().expect("`parse()` succeeds"),
+        "user:ada".parse().expect("the author"),
         None,
     );
-    let (payload, statement) = conflicts(marked).statement(
-        origin_shared::Timestamp(0),
-        RecordId::Revision(revision),
-        "user:ada".parse().expect("`parse()` succeeds"),
-        None,
-    );
+    statement.kind = Kind::CONFLICT;
     repo.store
-        .write_all(&[foreign.0, foreign.1.encode()])
-        .expect("`write_all(&[foreign.0, foreign.1.encode()])` succeeds");
-    let mut annotations =
-        Annotations::open(&repo.store).expect("`Annotations::open(&repo.store)` succeeds");
-    assert_eq!(
-        annotations
-            .claims(RecordId::Revision(revision))
-            .expect("`claims(RecordId::Revision(revision))` succeeds")
-            .len(),
-        1
-    );
-    annotations
-        .issue(&statement, Some(payload))
-        .expect("`issue(&statement, Some(payload))` succeeds");
-    annotations =
-        Annotations::open(&repo.store).expect("`Annotations::open(&repo.store)` succeeds");
-    assert_eq!(
-        annotations
-            .claims(RecordId::Revision(revision))
-            .expect("`claims(RecordId::Revision(revision))` succeeds")
-            .len(),
-        2
-    );
+        .write_all(&[payload, statement.encode()])
+        .expect("legacy list");
     let error = repo
         .queue()
         .land_change(
@@ -104,15 +78,6 @@ fn unresolved_conflicts_never_land() {
         "{error}"
     );
 
-    let edited = repo.change_on_main(2, &[("file", "Heading\n=======\n")]);
-    let (payload, statement) = conflicts(marked).statement(
-        origin_shared::Timestamp(0),
-        RecordId::Revision(edited),
-        "user:ada".parse().expect("`parse()` succeeds"),
-        None,
-    );
-    annotations
-        .issue(&statement, Some(payload))
-        .expect("`issue(&statement, Some(payload))` succeeds");
+    repo.change_on_main(2, &[("file", "Heading\n=======\n")]);
     assert!(matches!(repo.land(2)[..], [Landing::Landed { .. }]));
 }

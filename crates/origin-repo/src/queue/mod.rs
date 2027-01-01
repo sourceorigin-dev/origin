@@ -511,8 +511,7 @@ pub enum LandError {
     Abandoned(ChangeId),
     /// The change's head has unresolved conflicts.
     #[error(
-        "change {} has unresolved conflicts, so it cannot land: edit {}, or accept them as they \
-         are with `origin resolve`",
+        "change {} has unresolved conflicts, so it cannot land: edit {} and run `origin resolve <path>...`",
         change.short(),
         paths.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
     )]

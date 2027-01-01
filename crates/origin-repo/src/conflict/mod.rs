@@ -97,15 +97,6 @@ impl Conflicts {
             .collect()
     }
 
-    /// Returns these conflicts merged with `newer`, whose entries replace those
-    /// on the same paths. This is what a merge of a revision with these
-    /// conflicts leaves.
-    #[must_use]
-    pub fn with(mut self, newer: Self) -> Self {
-        self.0.extend(newer.0);
-        Self::new(self.0)
-    }
-
     /// Removes the conflicts on `paths` and returns the paths that had one.
     pub fn resolve(&mut self, paths: &[RepoPath]) -> Vec<RepoPath> {
         let mut resolved = Vec::new();
@@ -152,7 +143,7 @@ impl Conflicts {
         marked.extend_from_slice(format!("{}{}\n", Self::THEIRS, labels[1]).as_bytes());
     }
 
-    /// Builds the `core.conflict` statement about `subject` from `issuer`, and
+    /// Builds the `core.blocked` statement about `subject` from `issuer`, and
     /// the payload listing these conflicts, and returns both. Each conflict is
     /// written as the entry id (or `-` for none), a space and the path, ended
     /// by a NUL byte.
@@ -178,7 +169,7 @@ impl Conflicts {
         let statement = Statement {
             timestamp,
             subject,
-            kind: Kind::CONFLICT,
+            kind: Kind::BLOCKED,
             verdict: None,
             issuer,
             inputs: None,
@@ -222,41 +213,25 @@ impl Conflicts {
         Ok(Self::new(conflicted))
     }
 
-    /// Returns the unresolved conflicts of `revision`, given `claims`, the
-    /// claims about it that hold. These are the paths listed in the latest
-    /// `core.conflict` from the revision's author where the revision still has
-    /// the written entry.
+    /// Returns entries from the author's latest `core.conflict` claim that
+    /// still match the snapshot, or no conflicts if the claim is absent.
     ///
     /// # Errors
     ///
-    /// Fails if the statement's payload is missing, or if it or a tree on the
-    /// way to a path cannot be read.
+    /// Fails if a required tree or payload is missing.
     pub fn of<P: Platform>(
         store: &Store<P>,
         claims: &[Claim],
         revision: &Revision,
     ) -> Result<Self, StoreError> {
-        Self::latest(store, claims.iter().map(Claim::statement), revision)
-    }
-
-    /// Returns the unresolved conflicts of `revision`, like [`Conflicts::of`],
-    /// from `statements` about it in arrival order.
-    ///
-    /// # Errors
-    ///
-    /// Fails like [`Conflicts::of`].
-    pub fn latest<'s, P: Platform>(
-        store: &Store<P>,
-        statements: impl IntoIterator<Item = &'s Statement>,
-        revision: &Revision,
-    ) -> Result<Self, StoreError> {
-        let latest = statements.into_iter().filter(|statement| {
-            statement.kind == Kind::CONFLICT && statement.issuer == revision.author
-        });
-        let Some(statement) = latest.last() else {
-            return Ok(Self::default());
-        };
-        Self::listed(store, statement)?.remaining(store, revision.snapshot)
+        let legacy = claims
+            .iter()
+            .map(Claim::statement)
+            .rfind(|s| s.kind == Kind::CONFLICT && s.issuer == revision.author);
+        match legacy {
+            Some(s) => Self::listed(store, s)?.remaining(store, revision.snapshot),
+            None => Ok(Self::default()),
+        }
     }
 
     /// Returns the conflicts that `snapshot` still has: those whose path still

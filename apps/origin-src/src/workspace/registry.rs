@@ -44,7 +44,7 @@ impl Workspace {
         let (id, revision, records) = if let Some(change) = change {
             let change = working_copy.find_change(change)?;
             let head = Self::single_head(&working_copy.index, change)?;
-            (head, self.store.get(head)?, Vec::new())
+            (head, self.editable(head, &working_copy.index)?, Vec::new())
         } else {
             let description = EncodedObject::attachment(b"");
             let base = working_copy.revision.base;
@@ -54,7 +54,7 @@ impl Workspace {
                 predecessors: Vec::new(),
                 base,
                 deps: Vec::new(),
-                snapshot: self.base_tree(base)?,
+                snapshot: self.editable_base(base, &working_copy.index)?,
                 description: description.id().into(),
                 author: self.config.user(),
             };

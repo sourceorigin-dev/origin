@@ -323,7 +323,7 @@ enum WorkspaceCommand {
     /// remote. Runs until interrupted.
     Watch {
         /// Only show events with this name, such as `check.requested`, or events
-        /// about statements of this kind, such as `core.conflict` or `ci.*`.
+        /// about statements of this kind, such as `core.blocked` or `ci.*`.
         #[arg(long)]
         kind: Vec<KindPattern>,
         /// Only show events about this subject: a revision or change id prefix, or

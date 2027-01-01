@@ -132,41 +132,6 @@ fn only_the_authors_conflicts_leave_a_revision_unresolved() {
 }
 
 #[test]
-fn newer_conflicts_replace_older_ones() {
-    let older = Conflicts::new(vec![
-        Conflicted {
-            path: path("a"),
-            written: None,
-        },
-        Conflicted {
-            path: path("b"),
-            written: None,
-        },
-    ]);
-    let id = EncodedObject::blob(b"newer").id();
-    let newer = Conflicts::new(vec![Conflicted {
-        path: path("b"),
-        written: Some(id),
-    }]);
-    let mut both = older.with(newer);
-    assert_eq!(
-        both,
-        Conflicts::new(vec![
-            Conflicted {
-                path: path("a"),
-                written: None,
-            },
-            Conflicted {
-                path: path("b"),
-                written: Some(id),
-            },
-        ])
-    );
-    assert_eq!(both.resolve(&[path("a"), path("c")]), [path("a")]);
-    assert_eq!(both.paths(), [path("b")]);
-}
-
-#[test]
 fn marks_both_sides() {
     let marked = Conflicts::mark(b"ours\n", b"theirs", ["a", "b"])
         .expect("`Conflicts::mark()` yields a value");

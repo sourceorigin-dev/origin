@@ -99,7 +99,7 @@ before its latest operation; records and targets stay as they are, so an
 undone landing still landed. `origin watch` prints events derived from the
 op log, one a line starting with a cursor: `statement.issued`,
 `revision.created`, `target.advanced` and `check.requested`. `--kind`
-takes an event name or a statement kind (`core.conflict`, `ci.*`), and
+takes an event name or a statement kind (`core.blocked`, `ci.*`), and
 `--since` resumes after a cursor.
 
 A repository can have one remote, a server or another repository's path,
@@ -244,7 +244,7 @@ converges it again. The statements you push need their kind's `annotate`, promot
 included, but for the reserved `core.*` kinds, which come only from whom
 core names: `core.abandon` from the change's creator, who made its root
 revision, or an `admin`, so you can't abandon a change you took over;
-`core.conflict` from a revision's author; `core.blocked` and
+`core.blocked` and
 `core.divergent` from a node. Each user of a clone, and each scope of their
 tokens, keeps their own rights on the remote, as of their last fetch, so
 workspaces of one clone can act for different users, or agents.
@@ -260,13 +260,12 @@ waits is retried for its submitter when its evidence arrives, until their
 token expires: then `origin land --status` says so, and it waits for
 someone to land it again.
 
-`converge` merges the files of a change's heads. A text file two heads
-changed holds both versions between conflict markers (`<<<<<<<`, `=======`,
-`>>>>>>>`), and a binary one keeps one side. A `core.conflict` statement
-records which files conflict and what the merge wrote there, and the change
-doesn't land while they're unchanged: edit them, or accept a file as it is
-with `origin resolve <path>`. `status` lists those left, and every new
-revision, `describe` included, keeps them.
+Landing, pulling and converging combine independent edits to the same
+text file by line. Pull and converge mark overlapping edits with
+`<<<<<<<`, `=======` and `>>>>>>>`. Binary conflicts keep one side.
+The snapshot holds all unresolved alternatives. Run `origin status`,
+edit the files and run `origin resolve <path>...` to accept the result.
+Saving or deleting a file alone leaves it unresolved.
 
 ## Building from a target
 

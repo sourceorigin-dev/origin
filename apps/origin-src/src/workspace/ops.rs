@@ -126,7 +126,7 @@ impl Workspace {
     pub fn undo(&mut self) -> Result<(), WorkspaceError> {
         let working_copy = self.refresh()?;
         let (op, command, from) = self.last_undoable(working_copy.id)?;
-        let revision: Revision = self.store.get(from)?;
+        let revision = self.editable(from, &working_copy.index)?;
         let heads = working_copy.index.heads(revision.change);
         let (to, restored, layers) = if heads.contains(&from) {
             (from, revision, Vec::new())

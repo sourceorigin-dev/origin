@@ -427,11 +427,34 @@ impl Workspace {
         })
     }
 
+    fn editable_base(&self, base: Base, index: &Index) -> Result<TreeId, WorkspaceError> {
+        match base {
+            Base::Acceptance(_) => self.base_tree(base),
+            Base::Revision(id) => {
+                self.need(&[base.into()])?;
+                Ok(self.editable(id, index)?.snapshot)
+            }
+        }
+    }
+
+    fn editable(&self, id: RevisionId, index: &Index) -> Result<Revision, WorkspaceError> {
+        let revision = self.store.get(id)?;
+        let subject = RecordId::Revision(id);
+        if !index.statements(subject).is_empty() {
+            let claims = crate::annotations::Annotations::open(&self.store)?.claims(subject)?;
+            if !Conflicts::of(&self.store, &claims, &revision)?.is_empty() {
+                return Err(WorkspaceError::LegacyConflict);
+            }
+        }
+        Ok(revision)
+    }
+
     /// Snapshots the working copy into a draft without recording it, for
     /// commands that only read the working copy.
     fn snapshot(&mut self) -> Result<WorkingCopy, WorkspaceError> {
         let held = self.store.hold_objects()?;
-        let revision: Revision = self.store.get(self.revision)?;
+        let index = Index::open(&self.store)?;
+        let revision = self.editable(self.revision, &index)?;
         let path = self.meta(Self::STATE);
         let loaded = StatCache::load(&path);
         let (found, cache) = Worktree::new(&self.root, &self.store)
@@ -449,7 +472,6 @@ impl Workspace {
         if !trees.is_empty() {
             self.store.write_all(&trees)?;
         }
-        let index = Index::open(&self.store)?;
         let behind = self.behind(&index, self.revision, &revision)?;
         let conflicts = Conflicts::in_tree(&self.store, files)?;
         Ok(WorkingCopy {
@@ -1120,7 +1142,7 @@ impl Workspace {
         let index = &working_copy.index;
         let change = working_copy.find_change(change)?;
         let head = Self::single_head(index, change)?;
-        let revision: Revision = self.store.get(head)?;
+        let revision = self.editable(head, index)?;
         if head != working_copy.id {
             self.switch_to(&working_copy, head, &revision, &[], Why::Command)?;
         }
@@ -1181,7 +1203,7 @@ impl Workspace {
             predecessors: Vec::new(),
             base: abandoned.base,
             deps: abandoned.deps,
-            snapshot: self.base_tree(abandoned.base)?,
+            snapshot: self.editable_base(abandoned.base, index)?,
             description: empty.id().into(),
             author: self.config.user(),
         };
@@ -1220,7 +1242,7 @@ impl Workspace {
         } else {
             heads[heads.len() - 1]
         };
-        let kept_revision: Revision = self.store.get(kept)?;
+        let kept_revision = self.editable(kept, &working_copy.index)?;
         let records: Vec<_> = heads.iter().copied().map(RecordId::Revision).collect();
         self.need(&records)?;
         let base = self.merge_base(&heads)?;
@@ -1235,7 +1257,7 @@ impl Workspace {
             let merge = self.store.merge_marked(
                 base,
                 snapshot,
-                self.store.get(head)?.snapshot,
+                self.editable(head, &working_copy.index)?.snapshot,
                 [&ours, &head.short()],
             )?;
             self.write(&[merge.objects])?;
@@ -1554,6 +1576,11 @@ impl Workspace {
 /// A failure to operate on a working copy.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
+    /// This revision still uses the former statement-based conflict format.
+    #[error(
+        "resolve this revision’s legacy conflicts with the previous version of origin. If the parent is already resolved, run `origin pull` in the child"
+    )]
+    LegacyConflict,
     /// The remote did not identify this caller.
     #[error("login needs an authenticated remote token")]
     Anonymous,
