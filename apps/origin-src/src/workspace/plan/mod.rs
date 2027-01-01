@@ -12,12 +12,12 @@ use origin_shared::access::PathAccess;
 use origin_shared::landing::{ConflictHunk, Projection};
 use origin_shared::object::work::{Choice, Recipe, Step, Work};
 use origin_shared::{
-    Digest, EncodedObject, EntryKind, EntryName, Record, RecordId, RepoPath, Revision, RevisionId,
-    Tree, TreeEntry, TreeId,
+    Base, Digest, EncodedObject, EntryKind, EntryName, Record, RecordId, RepoPath, Revision,
+    RevisionId, Tree, TreeEntry, TreeId,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Conflicts, Why, WorkingCopy, Workspace, WorkspaceError};
+use super::{Conflicts, Index, Why, WorkingCopy, Workspace, WorkspaceError};
 use crate::store::Store;
 use crate::tree::{Moves, OnConflict, Snapshots};
 
@@ -412,15 +412,17 @@ impl Workspace {
     }
 
     /// Applies decisions from a JSON file, a saved digest or `rev:<revision>`.
-    /// Supply every decision in each selected structured file.
-    /// Returns the plan id. Takes the shared collection lock.
+    /// Supply every decision in each selected structured file. Returns the
+    /// plan id. With `through`, applies the same choices to each descendant up
+    /// to the named tip and checks out the resolved revision of the current
+    /// change. Takes the shared collection lock and the push lock when publishing.
     ///
     /// # Errors
     ///
-    /// Fails if no replacement is selected, the plan changes nothing, or a
-    /// choice is invalid, stale, overlapping or duplicated.
-    /// Also fails if the plan, files or revision cannot be read or written.
-    pub fn apply_decisions(&mut self, source: &str) -> Result<Digest> {
+    /// Fails if nothing is selected or changes, a choice is invalid, stale,
+    /// overlapping or duplicated, or a read or write fails. With `through`, also
+    /// if the draft isn't recorded or the stack landed, diverged or isn't on it.
+    pub fn apply_decisions(&mut self, source: &str, through: Option<&str>) -> Result<Digest> {
         let plans = self.store.root().join("resolutions");
         let (expected, mut decisions): (_, Vec<Decision>) =
             if let Some(rev) = source.strip_prefix("rev:") {
@@ -445,10 +447,31 @@ impl Workspace {
             "recorded choices do not match their digest"
         );
         let copy = self.snapshot_for_edit()?;
-        let copy = self.following(copy)?;
+        let mut copy = self.following(copy)?;
         let edit = self.resolve_tree(copy.files, &copy.conflicts, &decisions)?;
+        let mut descendants = Vec::new();
+        if let Some(tip) = through {
+            ensure!(
+                copy.files == copy.revision.snapshot,
+                "record the draft before resolving a stack"
+            );
+            let mut id = copy.find_revision(tip)?;
+            while id != copy.id {
+                let revision = self.store.get(id)?;
+                let Base::Revision(parent) = revision.base else {
+                    anyhow::bail!("the named stack does not descend from this revision");
+                };
+                self.need(&[RecordId::Revision(id)])?;
+                let conflicts = self.conflicts(&mut copy.index, id, &revision)?;
+                let edit = self
+                    .resolve_tree(revision.snapshot, &conflicts, &decisions)
+                    .with_context(|| format!("cannot reuse choices on {}", id.short()))?;
+                descendants.push((id, revision, edit));
+                id = parent;
+            }
+        }
         self.write_durably(plans.join(plan.to_hex()), &encoded)?;
-        self.publish_edits(copy, plan, edit)?;
+        self.publish_edits(copy, plan, edit, through.map(|_| descendants))?;
         Ok(plan)
     }
 
@@ -641,32 +664,84 @@ impl Workspace {
                 steps: Vec::new(),
                 conflicts,
             },
+            None,
         )
     }
 
-    fn publish_edits(&mut self, copy: WorkingCopy, plan: Digest, edit: Edit) -> Result<()> {
+    fn publish_edits(
+        &mut self,
+        copy: WorkingCopy,
+        plan: Digest,
+        edit: Edit,
+        descendants: Option<Vec<(RevisionId, Revision, Edit)>>,
+    ) -> Result<()> {
         let mut copy = self.record_snapshot(copy)?;
         let mut layers = Vec::new();
-        let (id, lower) =
-            self.plan_revision(copy.id, copy.revision.clone(), edit, plan, &mut layers)?;
-        self.switch_to(&copy, id, &lower, &layers, Why::Command)?;
+        let lock = descendants
+            .as_ref()
+            .map(|_| self.store.lock_pushes())
+            .transpose()?;
+        if lock.is_some() {
+            copy.index = Index::open(&self.store)?;
+        }
+        let mut stack = lock.as_ref().map(|_| &mut copy.index);
+        let (id, lower) = self.plan_revision(
+            (copy.id, copy.revision.clone()),
+            edit,
+            None,
+            plan,
+            &mut layers,
+            stack.as_deref_mut(),
+        )?;
+        let mut parent = (id, lower.snapshot);
+        for (old, revision, edit) in descendants.unwrap_or_default().into_iter().rev() {
+            let (id, revision) = self.plan_revision(
+                (old, revision),
+                edit,
+                Some(parent),
+                plan,
+                &mut layers,
+                stack.as_deref_mut(),
+            )?;
+            parent = (id, revision.snapshot);
+        }
+        if lock.is_some() {
+            let publish = |ws: &Self| {
+                ws.store.write_layers(&layers)?;
+                Ok(())
+            };
+            self.switch_with(&copy, id, &lower, parent.0, Some(publish), Why::Command)?;
+        } else {
+            self.switch_to(&copy, id, &lower, &layers, Why::Command)?;
+        }
+        drop(lock);
         copy.index.add(layers.iter().flatten())?;
         self.flag_divergence(&copy.index, lower.change)?;
         Ok(())
     }
 
+    /// Returns `revision`, saved as `old`, with `edit` made by `plan`, and adds
+    /// its records to `layers`. Rebases it onto `parent`, given with its
+    /// snapshot, if set.
     fn plan_revision(
         &self,
-        old: RevisionId,
-        revision: Revision,
+        (old, mut revision): (RevisionId, Revision),
         edit: Edit,
+        parent: Option<(RevisionId, TreeId)>,
         plan: Digest,
         layers: &mut Vec<Vec<EncodedObject>>,
+        stack: Option<&mut Index>,
     ) -> Result<(RevisionId, Revision)> {
-        let (base, moves) = self.moves_after(&revision, edit.tree, &edit.moves)?;
+        let (mut base, mut moves) = self.moves_after(&revision, edit.tree, &edit.moves)?;
+        if let Some((parent, snapshot)) = parent {
+            let trees = [snapshot, base, edit.tree];
+            moves = self.store.follow_moves(trees, &Moves::default(), &moves)?;
+            base = snapshot;
+            revision.base = Base::Revision(parent);
+        }
         let mut recipe = self.store.recipe([base, edit.tree], &[], &moves, plan)?;
         recipe.steps.extend(edit.steps);
-        let revision = Revision {
+        let mut revision = Revision {
             timestamp: self.store.now(),
             work: Work::Plan(Box::new(recipe)),
             predecessors: vec![old],
@@ -674,6 +749,24 @@ impl Workspace {
             author: self.config.user(),
             ..revision
         };
+        if let Some(index) = stack {
+            let [head] = index.heads(revision.change)[..] else {
+                return Err(WorkspaceError::StackChanged(revision.change).into());
+            };
+            let current = self.store.get(head)?;
+            ensure!(
+                self.store.landing(head, &current)?.is_none(),
+                WorkspaceError::StackChanged(revision.change)
+            );
+            if head != old {
+                revision.timestamp = current.timestamp;
+                ensure!(
+                    current == revision && self.conflicts(index, head, &current)? == edit.conflicts,
+                    WorkspaceError::StackChanged(revision.change)
+                );
+                return Ok((head, current));
+            }
+        }
         let encoded = revision.encode();
         let payload = EncodedObject::attachment(plan.to_hex().as_bytes());
         let statement = origin_shared::Statement {
