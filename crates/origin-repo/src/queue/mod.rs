@@ -28,6 +28,7 @@ use crate::conflict::Conflicts;
 use crate::permissions::{Caller, Forbidden};
 use crate::policy::{Policy, PolicyError};
 use crate::store::{Store, StoreError};
+use crate::tree::OnConflict;
 
 use pending::PendingFile;
 use session::{Candidate, Session};
@@ -202,7 +203,23 @@ impl<'a, P: Platform> Queue<'a, P> {
                 onto: onto.clone(),
             });
         };
-        let merge = self.store.merge(base, state, session.state)?;
+        let common = history.ancestry.best_common(&[&tips[..1], &tips[1..]]);
+        let merge = if let [common] = common[..] {
+            let landed = |tip| {
+                self.store.landed_moves(
+                    Base::Acceptance(common),
+                    tip,
+                    &mut |_| Ok::<_, StoreError>(()),
+                    &mut |_| Ok(()),
+                )
+            };
+            let [onto, source] = [landed(tips[0])?, landed(tips[1])?];
+            let sides = [state, session.state];
+            self.store
+                .merge_moved(base, sides, [&source, &onto], OnConflict::KeepOurs)?
+        } else {
+            self.store.merge(base, state, session.state)?
+        };
         let proposal = Proposal::Target(source.clone());
         if !merge.conflicts.is_empty() {
             let subject = RecordId::Acceptance(tip.acceptance);

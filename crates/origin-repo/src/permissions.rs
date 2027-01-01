@@ -15,6 +15,7 @@ use std::iter;
 use origin_os::Platform;
 use origin_shared::access::{Capability, PathAccess, Rights};
 use origin_shared::event::EventKind;
+use origin_shared::object::work::Work;
 use origin_shared::{
     Base, ChangeId, Kind, Object, ObjectId, Principal, RecordId, RepoPath, Revision, RevisionId,
     Statement, StatementId, TargetName, TreeId,
@@ -23,7 +24,7 @@ use origin_shared::{
 use crate::annotations::{Annotations, Claim, RevisionView};
 use crate::conflict::Conflicts;
 use crate::store::{Store, StoreError};
-use crate::tree::FileChange;
+use crate::tree::{FileChange, Moves};
 
 /// Who calls the service.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -529,9 +530,21 @@ impl<'a, P: Platform, V: RevisionView> Effects<'a, P, V> {
         Ok(changes)
     }
 
+    /// Returns what `revision` says it moved, and the snapshot it moved it
+    /// from unless that is its base's.
+    fn moves(&self, revision: &Revision) -> Result<(Option<TreeId>, Moves), StoreError> {
+        let Work::Plan(recipe) = &revision.work else {
+            return Ok(Default::default());
+        };
+        let base = self.base_snapshot(revision.base)?;
+        let input = Some(recipe.input).filter(|input| *input != base);
+        Ok((input, Moves::from(&**recipe)))
+    }
+
     /// Returns what `revision` does that the writer may not do, if anything.
-    /// A root may have no effect. A successor must have exactly each
-    /// predecessor's effect and, if it sits on another change, its
+    /// A root may have no effect, nor say it moved anything from or to a path
+    /// the writer may not write. A successor must have exactly each
+    /// predecessor's effect, add no such moves and, if it sits on another change, its
     /// predecessors must sit on that same change.
     ///
     /// # Errors
@@ -542,10 +555,11 @@ impl<'a, P: Platform, V: RevisionView> Effects<'a, P, V> {
             return Ok(None);
         }
         let ours = self.effect(revision)?;
+        let (input, moves) = self.moves(revision)?;
         if revision.predecessors.is_empty() {
-            return Ok(ours
-                .first()
-                .map(|change| Forbidden::Write(change.path.clone())));
+            let changed = ours.first().map(|change| change.path.clone());
+            let named = || moves.forbidden(&Moves::default(), self.paths);
+            return Ok(changed.or_else(named).map(Forbidden::Write));
         }
         let below = match revision.base {
             Base::Revision(below) => Some(self.revisions.revision(below)?.change),
@@ -578,6 +592,11 @@ impl<'a, P: Platform, V: RevisionView> Effects<'a, P, V> {
                     let path = longer.get(ours.len().min(theirs.len()));
                     path.map(|change| change.path.clone())
                 });
+            let (from, mut earlier) = self.moves(&predecessor)?;
+            if from != input {
+                earlier = Moves::default();
+            }
+            let differs = differs.or_else(|| moves.forbidden(&earlier, self.paths));
             if let Some(path) = differs {
                 return Ok(Some(Forbidden::Write(path)));
             }

@@ -6,6 +6,7 @@
 //! them out.
 
 mod compose;
+mod moves;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -22,6 +23,8 @@ use origin_shared::{
 };
 
 use crate::conflict::{Conflicted, Conflicts, Locations, Origin, Render, TextMerge};
+pub use moves::Moves;
+
 use crate::store::{Batch, Store, StoreError};
 
 /// A file that differs between two trees.
@@ -204,6 +207,11 @@ pub struct Merge {
     /// The paths the merge could not combine, with what it left at each.
     pub conflicts: Conflicts,
     pub(crate) locations: HashMap<ObjectId, Locations>,
+    /// What our side and theirs moved, each from the other side's snapshot to
+    /// `tree`. Leaves out moves that conflict.
+    pub moves: [Moves; 2],
+    /// Objects to read that the store does not hold.
+    inputs: HashMap<ObjectId, EncodedObject>,
 }
 
 impl Merge {
@@ -217,10 +225,12 @@ impl Merge {
 
 /// What a merge leaves at a path both sides changed in different ways.
 #[derive(Clone, Copy, Debug)]
-enum OnConflict<'l> {
+pub enum OnConflict<'l> {
     /// Our version.
     KeepOurs,
-    /// Mark each unresolved text overlap with these labels.
+    /// Mark each unresolved text overlap with these labels. Each block recorded
+    /// for the base, ours and theirs, in that order, is one unit. Keeps ours
+    /// where a conflict cannot be marked.
     Mark([&'l str; 2], [&'l Conflicts; 3]),
     /// `Store::UNKNOWN`, an entry neither side can have.
     Unknown,
@@ -241,26 +251,7 @@ impl<P: Platform> Store<P> {
         ours: TreeId,
         theirs: TreeId,
     ) -> Result<Merge, StoreError> {
-        self.merge_with(base, ours, theirs, OnConflict::KeepOurs)
-    }
-
-    /// Merges like [`Store::merge`], marking just the unresolved text
-    /// overlaps with `labels`. Treats each recorded block as one unit.
-    /// `conflicts` lists the blocks for `base`, `ours` and `theirs`, in that
-    /// order. Keeps `ours` for conflicts that cannot be marked.
-    ///
-    /// # Errors
-    ///
-    /// Fails if a tree that differs, or a file that conflicts, cannot be read.
-    pub fn merge_marked(
-        &self,
-        base: Option<TreeId>,
-        ours: TreeId,
-        theirs: TreeId,
-        labels: [&str; 2],
-        conflicts: [&Conflicts; 3],
-    ) -> Result<Merge, StoreError> {
-        self.merge_with(base, ours, theirs, OnConflict::Mark(labels, conflicts))
+        self.merge_with(base, ours, theirs, OnConflict::KeepOurs, HashMap::new())
     }
 
     /// The entry a merge of merge bases leaves where they conflict. Its id
@@ -285,7 +276,7 @@ impl<P: Platform> Store<P> {
         ours: TreeId,
         theirs: TreeId,
     ) -> Result<Merge, StoreError> {
-        self.merge_with(base, ours, theirs, OnConflict::Unknown)
+        self.merge_with(base, ours, theirs, OnConflict::Unknown, HashMap::new())
     }
 
     fn merge_with(
@@ -294,8 +285,10 @@ impl<P: Platform> Store<P> {
         ours: TreeId,
         theirs: TreeId,
         on_conflict: OnConflict<'_>,
+        inputs: HashMap<ObjectId, EncodedObject>,
     ) -> Result<Merge, StoreError> {
         let mut merge = Merge::clean(ours);
+        merge.inputs = inputs;
         let merged = self.merge_dir(
             &RepoPath::root(),
             base,
@@ -388,7 +381,16 @@ impl<P: Platform> Store<P> {
         if base == ours {
             return Ok(theirs);
         }
-        let read = |id: Option<TreeId>| id.map(|id| self.get(id)).transpose();
+        let read = |id: Option<TreeId>| {
+            id.map(|id| match merge.inputs.get(&id.into()) {
+                Some(object) => object.decode_as().map_err(|source| StoreError::Decode {
+                    id: id.into(),
+                    source,
+                }),
+                None => self.get(id),
+            })
+            .transpose()
+        };
         let (base, ours, theirs): (Tree, Tree, Tree) = (
             read(base)?.unwrap_or_default(),
             read(ours)?.unwrap_or_default(),
@@ -478,7 +480,7 @@ impl<P: Platform> Store<P> {
         let entries = [base, ours, theirs];
         let mut hunks = Vec::new();
         if self.read_access().is_none_or(|access| access.reads(&path))
-            && let Some([original, left, right]) = self.text_inputs(entries)?
+            && let Some([original, left, right]) = self.text_inputs(entries, &merge.inputs)?
         {
             let kind = match (base, ours, theirs) {
                 (Some(base), Some(ours), Some(theirs)) if base.kind == ours.kind => theirs.kind,
@@ -532,12 +534,14 @@ impl<P: Platform> Store<P> {
         Ok(written)
     }
 
-    /// Returns the text inputs, treating absent entries as empty.
+    /// Returns the text inputs, treating absent entries as empty. Reads blobs
+    /// from `made` before the store.
     /// Returns `None` for missing blobs, binary content or non-file entries.
     /// Fails if a blob cannot be read or decoded.
     fn text_inputs<const N: usize>(
         &self,
         entries: [Option<TreeEntry>; N],
+        made: &HashMap<ObjectId, EncodedObject>,
     ) -> Result<Option<[Vec<u8>; N]>, StoreError> {
         let mut inputs = std::array::from_fn(|_| Vec::new());
         for (entry, bytes) in entries.into_iter().zip(&mut inputs) {
@@ -547,7 +551,15 @@ impl<P: Platform> Store<P> {
             {
                 return Ok(None);
             }
-            let Some(text) = self.try_blob(entry.id)? else {
+            let id = entry.id;
+            let text = match made.get(&id) {
+                Some(object) => match object.blob_content() {
+                    Ok(content) => Some(content.to_vec()),
+                    Err(source) => return Err(StoreError::Decode { id, source }),
+                },
+                None => self.try_blob(id)?,
+            };
+            let Some(text) = text else {
                 return Ok(None);
             };
             if text.contains(&0) {
@@ -696,6 +708,20 @@ impl<'a, P: Platform> Snapshots<'a, P> {
             }
         }
         Ok(Some(entry))
+    }
+
+    /// Returns whether two snapshots hold the same at each of `paths`.
+    fn agree<'p>(
+        &mut self,
+        [a, b]: [TreeId; 2],
+        paths: impl IntoIterator<Item = &'p RepoPath>,
+    ) -> Result<bool, StoreError> {
+        for path in paths {
+            if a != b && self.entry_at(a, path)? != self.entry_at(b, path)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Computes the input digest of the record whose trees are `trees`, with

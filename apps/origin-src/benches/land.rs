@@ -21,6 +21,7 @@ use origin_shared::{
 use origin_src::annotations::Annotations;
 use origin_src::queue::Queue;
 use origin_src::store::Store;
+use origin_src::tree::{Moves, OnConflict};
 
 fn main() {
     divan::main();
@@ -315,18 +316,27 @@ impl Repo {
     }
 
     fn file_tree(&self, name: &str, text: &[u8]) -> origin_shared::TreeId {
-        let file = EncodedObject::blob(text);
+        self.files_tree(&[(name, text)])
+    }
+
+    fn files_tree(&self, files: &[(&str, &[u8])]) -> origin_shared::TreeId {
+        let mut objects = Vec::new();
         let mut tree = Tree::default();
-        tree.insert(
-            EntryName::new(name).expect("file name"),
-            TreeEntry {
-                kind: EntryKind::File,
-                id: file.id(),
-            },
-        );
+        for &(name, text) in files {
+            let file = EncodedObject::blob(text);
+            tree.insert(
+                EntryName::new(name).expect("file name"),
+                TreeEntry {
+                    kind: EntryKind::File,
+                    id: file.id(),
+                },
+            );
+            objects.push(file);
+        }
         let tree = tree.encode();
         let id = tree.id().into();
-        self.store.write_all(&[file, tree]).expect("write fixture");
+        objects.push(tree);
+        self.store.write_all(&objects).expect("write fixture");
         id
     }
 }
@@ -341,7 +351,12 @@ fn relocate_reversed(bencher: Bencher<'_, '_>, count: usize) {
     let empty = origin_src::conflict::Conflicts::default();
     let merge = repo
         .store
-        .merge_marked(Some(base), left, right, ["left", "right"], [&empty; 3])
+        .merge_moved(
+            Some(base),
+            [left, right],
+            [&Moves::default(); 2],
+            OnConflict::Mark(["left", "right"], [&empty; 3]),
+        )
         .expect("merge");
     repo.store
         .write_all(&merge.objects)
@@ -379,12 +394,11 @@ fn carry_merged(bencher: Bencher<'_, '_>, reuse: bool) {
     let empty = origin_src::conflict::Conflicts::default();
     let mark = |a, b, recorded| {
         repo.store
-            .merge_marked(
+            .merge_moved(
                 Some(base),
-                a,
-                b,
-                ["left", "right"],
-                [&empty, recorded, &empty],
+                [a, b],
+                [&Moves::default(); 2],
+                OnConflict::Mark(["left", "right"], [&empty, recorded, &empty]),
             )
             .expect("merge")
     };
@@ -526,6 +540,133 @@ impl Repo {
         assert!(run().conflicts.is_empty());
         bencher.bench_local(run);
     }
+}
+
+#[divan::bench(args=[1,100,10000],sample_count=50)]
+fn recorded_rename(bencher: Bencher<'_, '_>, count: usize) {
+    use origin_shared::object::work::Step;
+    let repo = Repo::new("[]");
+    let text = Repo::sections(count, "base");
+    let changed = Repo::sections(count, "changed");
+    let base = repo.file_tree("old", text.as_bytes());
+    let onto = repo.file_tree("old", changed.as_bytes());
+    let expected = repo.file_tree("new", changed.as_bytes());
+    let snapshot = repo.file_tree("new", text.as_bytes());
+    repo.bench_transfer(
+        bencher,
+        [base, snapshot, onto, expected],
+        vec![Step::Rename(Repo::paths())],
+    );
+}
+
+#[divan::bench(args=[(10,"both"),(1000,"both"),(10,"edit"),(1000,"edit"),(1000,"indent")],sample_count=50)]
+fn recorded_block(bencher: Bencher<'_, '_>, (count, change): (usize, &str)) {
+    use origin_shared::object::work::{Span, Step, Transfer};
+    let repo = Repo::new("[]");
+    let body = Repo::sections(count, "    value");
+    let updated = match change {
+        "indent" => body.replace("    value", "        value"),
+        _ => body.replacen("value", "fixed", 1),
+    };
+    let source = |text| repo.file_tree("old", format!("head\nstart\n{text}end\ntail\n").as_bytes());
+    let moved = |text: &str| {
+        repo.files_tree(&[
+            ("old", b"head\ntail\n"),
+            ("new", format!("start\n{text}end\n").as_bytes()),
+        ])
+    };
+    let both = change == "both";
+    let snapshot = |text: &str| {
+        if both {
+            moved(&format!("{text}    extra\n"))
+        } else {
+            moved(text)
+        }
+    };
+    let trees = [
+        source(&body),
+        snapshot(&body),
+        source(&updated),
+        snapshot(&updated),
+    ];
+    let lines = count * 2 + 2;
+    let step = Step::Move(Transfer {
+        paths: Repo::paths(),
+        source: Span::from(1..1 + lines),
+        output: Span::from(0..lines + usize::from(both)),
+    });
+    repo.bench_transfer(bencher, trees, vec![step]);
+}
+
+impl Repo {
+    fn paths() -> origin_shared::object::work::Paths {
+        origin_shared::object::work::Paths {
+            from: origin_shared::RepoPath::new("old").expect("path"),
+            to: origin_shared::RepoPath::new("new").expect("path"),
+        }
+    }
+
+    fn bench_transfer(
+        &self,
+        bencher: Bencher<'_, '_>,
+        [base, snapshot, onto, expected]: [origin_shared::TreeId; 4],
+        steps: Vec<origin_shared::object::work::Step>,
+    ) {
+        let moves = Moves::from(&origin_shared::object::work::Recipe {
+            input: base,
+            digest: origin_shared::Digest::of(b"plan"),
+            steps,
+        });
+        let still = Moves::default();
+        let run = || {
+            let (sides, moves) = ([snapshot, onto], [&moves, &still]);
+            self.store
+                .merge_moved(Some(base), sides, moves, OnConflict::KeepOurs)
+                .expect("merge")
+        };
+        assert_eq!(run().tree, expected);
+        bencher.bench_local(run);
+    }
+}
+
+#[divan::bench(args=[3,21,101], sample_count=30)]
+fn split_move(bencher: Bencher<'_, '_>, n: usize) {
+    use origin_shared::object::work::{Span, Step, Transfer};
+    let repo = Repo::new("[]");
+    let chunks: Vec<_> = (0..n)
+        .map(|i| format!("start {i}\nvalue {i}\nend {i}\n"))
+        .collect();
+    let original = chunks.concat();
+    let updated = original.replace("value ", "fixed ");
+    let source = |text| repo.file_tree("old", format!("head\n{text}tail\n").as_bytes());
+    let split = |data: &str| {
+        let mut sides = [String::new(), String::new()];
+        for (i, line) in data.lines().enumerate() {
+            writeln!(sides[(i / 3) % 2], "{line}").expect("line");
+        }
+        repo.files_tree(&[
+            ("old", b"head\ntail\n"),
+            ("new", sides[0].as_bytes()),
+            ("other", sides[1].as_bytes()),
+        ])
+    };
+    let base = source(&original);
+    let onto = source(&updated);
+    let expected = split(&updated);
+    let steps = (0..n)
+        .map(|i| {
+            let mut paths = Repo::paths();
+            if i % 2 == 1 {
+                paths.to = origin_shared::RepoPath::new("other").expect("path");
+            }
+            Step::Move(Transfer {
+                paths,
+                source: Span::from(1 + 3 * i..4 + 3 * i),
+                output: Span::from((i / 2) * 3..(i / 2) * 3 + 3),
+            })
+        })
+        .collect();
+    repo.bench_transfer(bencher, [base, split(&original), onto, expected], steps);
 }
 
 #[divan::bench(args=[1,10,100,1000],sample_count=20)]

@@ -16,9 +16,9 @@ use origin_shared::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Conflicts, Why, WorkingCopy, Workspace};
+use super::{Conflicts, Why, WorkingCopy, Workspace, WorkspaceError};
 use crate::store::Store;
-use crate::tree::Snapshots;
+use crate::tree::{Moves, Snapshots};
 
 /// One choice in a resolution plan. Set `replacement` to select this block.
 /// Replacing an outer block can also resolve conflicts nested inside it.
@@ -38,6 +38,9 @@ pub struct Decision {
 
 struct Edit {
     tree: TreeId,
+    /// What the plan moved.
+    moves: Moves,
+    /// The conflicts it resolved, or nothing for other plans.
     steps: Vec<Step>,
     conflicts: Conflicts,
 }
@@ -159,13 +162,53 @@ impl Workspace {
         Ok(offsets[start]..offsets[end])
     }
 
-    fn writes(&self, before: TreeId, after: TreeId) -> Result<Vec<Step>> {
-        Ok(self
-            .store
-            .diff(before, after)?
-            .into_iter()
-            .map(|change| Step::change(change.path, change.new))
-            .collect())
+    /// Returns the work of a draft of the working copy's files. Keeps the
+    /// moves its revision recorded, and records the files renamed since,
+    /// except those with unresolved conflicts.
+    pub(super) fn snapshot_work(&self, copy: &WorkingCopy) -> Result<Work, WorkspaceError> {
+        let renamed = self.renamed(copy, copy.revision.snapshot)?;
+        let (base, moves) = self.moves_after(&copy.revision, copy.files, &renamed)?;
+        let digest = Recipe::snapshot_digest(copy.files);
+        self.work([base, copy.files], &moves, digest)
+    }
+
+    /// Returns the files renamed between `from` and the working copy's files,
+    /// except those with unresolved conflicts.
+    pub(super) fn renamed(
+        &self,
+        copy: &WorkingCopy,
+        from: TreeId,
+    ) -> Result<Moves, WorkspaceError> {
+        let conflicts = copy.conflicts.paths();
+        let changes = self.store.diff(from, copy.files)?;
+        let changes = changes.iter().filter(|c| !conflicts.contains(&c.path));
+        Ok(Moves::renamed(changes))
+    }
+
+    /// Returns a snapshot and what moved between it and `tree`, given what
+    /// moved between `revision` and `tree`. The snapshot is the base of
+    /// `revision` or, if nothing it has moved, the draft the moves started from.
+    fn moves_after(
+        &self,
+        revision: &Revision,
+        tree: TreeId,
+        moves: &Moves,
+    ) -> Result<(TreeId, Moves), WorkspaceError> {
+        let base = self.base_tree(revision.base)?;
+        let mut inputs = vec![base];
+        if let Work::Plan(recipe) = &revision.work {
+            inputs.extend(self.store.held_whole([recipe.input])?);
+        }
+        inputs.push(revision.snapshot);
+        for input in inputs {
+            let earlier = self.store.moves_of(revision, input);
+            let trees = [input, revision.snapshot, tree];
+            let moves = self.store.follow_moves(trees, &earlier, moves)?;
+            if !moves.is_empty() {
+                return Ok((input, moves));
+            }
+        }
+        Ok((base, Moves::default()))
     }
 
     fn recorded_choices(&mut self, source: &str) -> Result<(Digest, Vec<Decision>)> {
@@ -178,13 +221,14 @@ impl Workspace {
         let mut choices = BTreeMap::new();
         for step in recipe.steps {
             let Step::Resolve(choice) = step else {
-                anyhow::bail!("expected a resolution revision");
+                continue;
             };
             ensure!(
                 choices.insert(choice.id, choice).is_none(),
                 "duplicate decision"
             );
         }
+        ensure!(!choices.is_empty(), "expected a resolution revision");
         self.need(&[RecordId::Revision(id)])?;
         let mut selected = Vec::new();
         let mut file = None;
@@ -327,6 +371,7 @@ impl Workspace {
         let conflicts = conflicts.clone().after_edit(&self.store, tree)?;
         Ok(Edit {
             tree,
+            moves: Moves::default(),
             steps,
             conflicts,
         })
@@ -419,7 +464,7 @@ impl Workspace {
         copy: WorkingCopy,
         tree: TreeId,
         plan: Digest,
-        steps: Vec<Step>,
+        moves: Moves,
     ) -> Result<()> {
         let conflicts = copy.conflicts.clone().after_edit(&self.store, tree)?;
         self.publish_edits(
@@ -427,7 +472,8 @@ impl Workspace {
             plan,
             Edit {
                 tree,
-                steps,
+                moves,
+                steps: Vec::new(),
                 conflicts,
             },
         )
@@ -437,7 +483,7 @@ impl Workspace {
         let mut copy = self.record_snapshot(copy)?;
         let mut layers = Vec::new();
         let (id, lower) =
-            self.plan_revision(copy.id, copy.revision.clone(), edit, plan, &mut layers);
+            self.plan_revision(copy.id, copy.revision.clone(), edit, plan, &mut layers)?;
         self.switch_to(&copy, id, &lower, &layers, Why::Command)?;
         copy.index.add(layers.iter().flatten())?;
         self.flag_divergence(&copy.index, lower.change)?;
@@ -451,14 +497,13 @@ impl Workspace {
         edit: Edit,
         plan: Digest,
         layers: &mut Vec<Vec<EncodedObject>>,
-    ) -> (RevisionId, Revision) {
+    ) -> Result<(RevisionId, Revision)> {
+        let (base, moves) = self.moves_after(&revision, edit.tree, &edit.moves)?;
+        let mut recipe = self.store.recipe([base, edit.tree], &[], &moves, plan)?;
+        recipe.steps.extend(edit.steps);
         let revision = Revision {
             timestamp: self.store.now(),
-            work: Work::Plan(Box::new(Recipe {
-                input: revision.snapshot,
-                digest: plan,
-                steps: edit.steps,
-            })),
+            work: Work::Plan(Box::new(recipe)),
             predecessors: vec![old],
             snapshot: edit.tree,
             author: self.config.user(),
@@ -480,6 +525,6 @@ impl Workspace {
         let mut batch = self.revision_layers(vec![payload], &encoded, &edit.conflicts);
         batch[1].push(statement.encode());
         layers.extend(batch);
-        (encoded.id().into(), revision)
+        Ok((encoded.id().into(), revision))
     }
 }

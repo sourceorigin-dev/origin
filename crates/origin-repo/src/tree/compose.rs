@@ -89,6 +89,8 @@ impl Merge {
             objects: Vec::new(),
             conflicts: Conflicts::default(),
             locations: HashMap::new(),
+            moves: Default::default(),
+            inputs: HashMap::new(),
         }
     }
 
@@ -122,7 +124,7 @@ impl<P: Platform> Store<P> {
         versions: &[Option<TreeEntry>],
         merge: &mut Merge,
     ) -> Result<Option<TreeEntry>, StoreError> {
-        let Some([original]) = self.text_inputs([Some(base)])? else {
+        let Some([original]) = self.text_inputs([Some(base)], &merge.inputs)? else {
             return Ok(None);
         };
         let mut kind = base.kind;
@@ -131,7 +133,7 @@ impl<P: Platform> Store<P> {
             let Some(entry) = version else {
                 return Ok(None);
             };
-            let Some([text]) = self.text_inputs([version])? else {
+            let Some([text]) = self.text_inputs([version], &merge.inputs)? else {
                 return Ok(None);
             };
             if entry.kind != base.kind {

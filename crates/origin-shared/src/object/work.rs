@@ -1,5 +1,7 @@
 //! Operations that produced a revision, with file content in the snapshot.
 
+use std::ops::Range;
+
 use super::{DecodeError, EntryKind, Field, Reader, TreeEntry, fields, tagged};
 use crate::{Digest, RepoPath, TreeId};
 
@@ -77,17 +79,15 @@ pub enum Step {
     Delete(RepoPath),
     /// Change a path without changing its content.
     Rename(Paths),
-    /// Transfer lines from one file to another.
+    /// Move lines between files, or within one.
     Move(Transfer),
     /// Replace a conflict with bytes in the result.
     Resolve(Choice),
     /// Write a file renamed from another path in the same batch, possibly with edits.
     WriteFrom(Paths),
-    /// Delete lines without inserting or editing other text in this file.
-    DeleteLines(Write),
 }
 
-tagged!(Step { Write = 1, Rename = 2, Move = 8, Resolve = 4, WriteFrom = 5, DeleteLines = 6, Delete = 7 });
+tagged!(Step { Write = 1, Rename = 2, Move = 8, Resolve = 4, WriteFrom = 5, Delete = 7 });
 
 impl Step {
     /// Record the file at `path` after an edit, or its removal.
@@ -165,93 +165,42 @@ pub struct Span {
 
 fields!(Span { start, count });
 
-impl Span {
-    /// Returns the line just past this run, or `None` for an invalid or overflowing span.
-    #[must_use]
-    pub fn end(self) -> Option<u64> {
-        (self.start != 0 && self.count != 0).then(|| self.start.checked_add(self.count))?
-    }
-
-    /// Returns the shared span, or `None` if either span is invalid, overflows or the spans do not overlap.
-    #[must_use]
-    pub fn intersection(self, other: Self) -> Option<Self> {
-        let start = self.start.max(other.start);
-        let end = self.end()?.min(other.end()?);
-        (start < end).then(|| Self {
-            start,
-            count: end - start,
-        })
-    }
-
-    /// Returns the byte range of these complete lines, or `None` for an invalid range.
-    #[must_use]
-    pub fn bytes(self, text: &[u8]) -> Option<std::ops::Range<usize>> {
-        let mut ends = text
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| (*b == b'\n').then_some(i + 1))
-            .chain((!text.ends_with(b"\n") && !text.is_empty()).then_some(text.len()));
-        let start = if self.start == 1 {
-            0
-        } else {
-            ends.nth(usize::try_from(self.start.checked_sub(2)?).ok()?)?
-        };
-        let end = ends.nth(usize::try_from(self.count.checked_sub(1)?).ok()?)?;
-        Some(start..end)
+impl From<Range<usize>> for Span {
+    fn from(lines: Range<usize>) -> Self {
+        Self {
+            start: lines.start as u64 + 1,
+            count: lines.len() as u64,
+        }
     }
 }
 
-/// A move of whole lines between files. Positions start at one.
+impl Span {
+    /// Returns the zero-based lines, or `None` if the span is empty, starts
+    /// before line one or overflows.
+    #[must_use]
+    pub fn lines(self) -> Option<Range<usize>> {
+        let start = usize::try_from(self.start).ok()?.checked_sub(1)?;
+        let end = start.checked_add(usize::try_from(self.count).ok()?)?;
+        (start < end).then_some(start..end)
+    }
+}
+
+/// Lines moved between files, or within one, and possibly edited since.
 #[derive(
     Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
 )]
 pub struct Transfer {
-    /// Files affected.
+    /// The file in the plan's input, and the file in the result.
     pub paths: Paths,
-    /// Paths in the plan input if the batch or a rebase renamed either file.
-    pub original: Option<Box<Paths>>,
-    /// First source line.
-    pub start: u64,
-    /// Number of source lines.
-    pub count: u64,
-    /// Destination line before which the lines were inserted.
-    pub before: u64,
-    /// Number of existing destination lines replaced immediately before
-    /// the gap, or zero for an insertion.
-    pub replaced: u64,
-    /// The run in the output file, when the move still has a single known destination.
-    pub output: Option<Span>,
-}
-
-impl Transfer {
-    /// Lines selected in the input file.
-    #[must_use]
-    pub fn source(&self) -> Span {
-        Span {
-            start: self.start,
-            count: self.count,
-        }
-    }
-
-    /// The source and destination in the plan input.
-    #[must_use]
-    pub fn input_paths(&self) -> &Paths {
-        self.original.as_deref().unwrap_or(&self.paths)
-    }
-
-    /// The paths in the result, followed by the original pair when present.
-    pub fn path_pairs(&self) -> impl Iterator<Item = &Paths> {
-        std::iter::once(&self.paths).chain(self.original.as_deref())
-    }
+    /// The lines in the plan's input.
+    pub source: Span,
+    /// The same lines in the result.
+    pub output: Span,
 }
 
 fields!(Transfer {
     paths,
-    original,
-    start,
-    count,
-    before,
-    replaced,
+    source,
     output
 });
 

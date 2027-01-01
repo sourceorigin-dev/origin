@@ -42,10 +42,11 @@ use std::sync::OnceLock;
 
 use origin_os::{LockMode, LockedFile, Native};
 use origin_shared::api::{LogQuery, RevisionEntry, Revisions};
+use origin_shared::object::work::Work;
 use origin_shared::{
-    AcceptanceId, AttachmentId, Base, ChangeId, EncodedObject, Kind, ObjectKind, Principal, Record,
-    RecordId, RepoPath, Revision, RevisionId, Source, Statement, StatementId, TargetId, TargetName,
-    Tree, TreeId,
+    AcceptanceId, AttachmentId, Base, ChangeId, Digest, EncodedObject, Kind, ObjectKind, Principal,
+    Record, RecordId, RepoPath, Revision, RevisionId, Source, Statement, StatementId, TargetId,
+    TargetName, Tree, TreeId,
 };
 use origin_workspace::access::SavedAccess;
 use origin_workspace::layout::Layout;
@@ -64,7 +65,7 @@ use crate::remote::{Remote, RemoteError, RemoteUrl};
 use crate::service::{Caller, Node, OriginService, ServiceError};
 use crate::store::{Store, StoreError};
 use crate::sync::SyncError;
-use crate::tree::FileChange;
+use crate::tree::{FileChange, Moves, OnConflict};
 use crate::worktree::{CloneSource, SnapshotError, StatCache, Worktree};
 
 /// A working copy and its repository.
@@ -232,7 +233,7 @@ impl Workspace {
 
         let revision = Revision {
             timestamp: store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Acceptance(main),
@@ -494,7 +495,7 @@ impl Workspace {
         if working_copy.files != working_copy.revision.snapshot && working_copy.behind.is_none() {
             let revision = Revision {
                 timestamp: self.store.now(),
-                work: origin_shared::object::work::Work::Snapshot,
+                work: self.snapshot_work(&working_copy)?,
                 predecessors: vec![working_copy.id],
                 snapshot: working_copy.files,
                 author: self.config.user(),
@@ -1092,7 +1093,7 @@ impl Workspace {
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
             timestamp: self.store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Revision(working_copy.id),
@@ -1238,7 +1239,7 @@ impl Workspace {
         let empty = EncodedObject::attachment(b"");
         let revision = Revision {
             timestamp: self.store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Snapshot,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: abandoned.base,
@@ -1282,9 +1283,12 @@ impl Workspace {
         };
         let (a, accepted_left) = prepare(ours, &left)?;
         let (b, accepted_right) = prepare(theirs, &right)?;
-        let merge = self
-            .store
-            .merge_marked(base, ours, theirs, labels, [inherited, &a, &b])?;
+        let merge = self.store.merge_moved(
+            base,
+            [ours, theirs],
+            [&Moves::default(); 2],
+            OnConflict::Mark(labels, [inherited, &a, &b]),
+        )?;
         self.write(std::slice::from_ref(&merge.objects))?;
         let shared = if share_resolutions {
             inherited
@@ -1355,7 +1359,7 @@ impl Workspace {
         }
         let revision = Revision {
             timestamp: self.store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Snapshot,
             predecessors: heads.clone(),
             snapshot,
             author: self.config.user(),
@@ -1379,6 +1383,21 @@ impl Workspace {
             Self::print_conflicts(&conflicts);
         }
         Ok(())
+    }
+
+    /// Returns the plan, named by `digest`, of a revision that turned `input`
+    /// into `output` with `moves`, or [`Work::Snapshot`] if nothing moved.
+    fn work(
+        &self,
+        [input, output]: [TreeId; 2],
+        moves: &Moves,
+        digest: Digest,
+    ) -> Result<Work, WorkspaceError> {
+        if moves.is_empty() {
+            return Ok(Work::Snapshot);
+        }
+        let recipe = self.store.recipe([input, output], &[], moves, digest)?;
+        Ok(Work::Plan(Box::new(recipe)))
     }
 
     /// Prints a revision's unresolved conflicts and how to resolve them.
@@ -1983,7 +2002,7 @@ mod tests {
             .expect("the objects are stored");
         let draft = working_copy.revision.clone();
         let revision = |predecessor: RevisionId, snapshot: TreeId| Revision {
-            work: origin_shared::object::work::Work::Snapshot,
+            work: Work::Snapshot,
             predecessors: vec![predecessor],
             snapshot,
             ..draft.clone()
