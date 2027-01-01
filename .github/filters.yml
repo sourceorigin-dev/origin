@@ -16,6 +16,16 @@ rust:
   - apps/**
   - crates/**
   - tools/**
+# What decides how files merge.
+merges:
+  - .github/workflows/ci.yml
+  - .github/filters.yml
+  - Cargo.lock
+  - justfile
+  - crates/origin-merge/**
+  - crates/origin-repo/**
+  - crates/origin-shared/**
+  - tools/xtask/**
 deny:
   - Cargo.toml
   - Cargo.lock

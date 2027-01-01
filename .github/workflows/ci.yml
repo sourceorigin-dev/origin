@@ -40,6 +40,7 @@ jobs:
       pull-requests: read
     outputs:
       rust: ${{ github.event_name != 'pull_request' || steps.filter.outputs.rust == 'true' }}
+      merges: ${{ github.event_name != 'pull_request' || steps.filter.outputs.merges == 'true' }}
       deny: ${{ github.event_name != 'pull_request' || steps.filter.outputs.deny == 'true' }}
     steps:
       - if: github.event_name == 'pull_request'
@@ -101,6 +102,8 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
       - run: just doc-test
+      - if: needs.changes.outputs.merges == 'true'
+        run: just replay-merges
 
   # Builds with the `rust-version` of Cargo.toml rather than stable, so a
   # newer toolchain cannot silently raise the MSRV.

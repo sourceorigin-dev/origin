@@ -63,6 +63,10 @@ check-changed *ARGS:
 openapi:
     @UPDATE_OPENAPI=1 cargo nextest run --locked --package origin-src --test http openapi
 
+# Merge files of a real history again, and compare the results with git's.
+replay-merges:
+    @cargo xtask replay-merges
+
 # Serve repositories over HTTP (see `origin serve --help`).
 serve *ARGS:
     @cargo run --locked --package origin-src --bin origin -- serve {{ARGS}}
