@@ -319,7 +319,8 @@ fn divergence_shows_until_converged() {
     assert!(refused.contains("unresolved conflicts"), "{refused}");
     assert!(refused.contains("edit file"), "{refused}");
     repo.write("file", "Heading\n=======\nboth\n");
-    assert!(!repo.ok(&["status"]).contains("Conflicts"));
+    assert!(repo.ok(&["status"]).contains("Conflicts"));
+    repo.ok(&["resolve", "file"]);
     assert!(repo.ok(&["land"]).starts_with("Landed change"));
     assert!(
         repo.fails(&["converge", &change])
@@ -357,52 +358,22 @@ fn binary_conflicts_resolve_only_when_accepted() {
 }
 
 #[test]
-fn a_revision_is_published_only_after_its_conflicts() {
-    use origin_shared::RecordId;
-    use origin_src::oplog::Effect;
-
+fn a_draft_deletion_stays_unresolved_until_accepted() {
     let repo = Repo::new();
-    repo.write("file", "base\n");
-    repo.ok(&["describe", "Shared work"]);
-    let change = repo.change();
-    let pointer = repo.path(".origin/workspace");
-    let started = fs::read_to_string(&pointer).expect("`fs::read_to_string(&pointer)` succeeds");
-    repo.write("file", "left\n");
-    repo.ok(&["describe", "Shared work"]);
-    fs::write(&pointer, started).expect("`fs::write(&pointer, started)` succeeds");
-    repo.write("file", "right\n");
-    repo.ok(&["converge", &change]);
-
-    let store = Store::new(repo.path(".origin"), origin_os::Native::default());
-    let oplog = store.oplog();
-    let before = oplog.last_seq().expect("the sequence is read");
-    repo.ok(&["describe", "Described"]);
-    let described = revision_of(&repo);
-    let entries = oplog
-        .after(before)
-        .expect("the publication is logged")
-        .entries;
-    let records: Vec<_> = entries
-        .iter()
-        .filter_map(|entry| match &entry.effect {
-            Effect::Wrote(records) if !records.is_empty() => {
-                let [record] = records.as_slice() else {
-                    panic!("expected separate publication of the conflict and revision");
-                };
-                Some(record.record())
-            }
-            _ => None,
-        })
-        .collect();
-    let [RecordId::Statement(conflict), RecordId::Revision(revision)] = records[..] else {
-        panic!("expected conflicts before the revision, found {records:?}");
-    };
-    assert_eq!(revision, described);
-    let statement = store.get(conflict).expect("the conflict is stored");
-    assert_eq!(statement.kind, Kind::CONFLICT);
-    assert_eq!(statement.subject, RecordId::Revision(described));
-    let refused = repo.fails(&["land"]);
-    assert!(refused.contains("unresolved conflicts"), "{refused}");
+    repo.write("src/file", "base\n");
+    repo.ok(&["land"]);
+    repo.write("src/file", "left\n");
+    let left = repo.change();
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("src/file", "right\n");
+    repo.ok(&["land"]);
+    repo.ok(&["edit", &left]);
+    repo.ok(&["pull"]);
+    fs::remove_file(repo.path("src/file")).expect("delete draft");
+    repo.ok(&["describe", "delete"]);
+    assert!(repo.fails(&["land"]).contains("unresolved conflicts"));
+    repo.ok(&["resolve", "src/file"]);
+    assert!(repo.ok(&["land"]).starts_with("Landed change"));
 }
 
 #[test]
@@ -1789,6 +1760,7 @@ fn a_workspace_follows_its_change_once_it_lands_elsewhere() {
     );
     assert!(repo.fails_in(&conflicting, &["land"]).contains("shared"));
     fs::write(conflicting.join("shared"), "resolved\n").expect("`fs::write()` succeeds");
+    repo.ok_in(&conflicting, &["resolve", "shared"]);
     assert!(
         repo.ok_in(&conflicting, &["land"])
             .contains(" on main #4\n")

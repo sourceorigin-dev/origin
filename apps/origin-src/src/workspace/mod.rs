@@ -49,7 +49,7 @@ use origin_workspace::access::SavedAccess;
 use origin_workspace::layout::Layout;
 
 use crate::ancestry::Ancestry;
-use crate::annotations::{AnnotateError, Annotations};
+use crate::annotations::AnnotateError;
 use crate::config::{ConfigError, UserConfig};
 use crate::conflict::Conflicts;
 use crate::index::{FindChangeError, FindError, Index};
@@ -445,16 +445,13 @@ impl Workspace {
             }
             None => loaded,
         };
-        let (files, trees) = self.store.keep_withheld(found, revision.snapshot)?;
+        let (files, trees) = self.store.draft(found, revision.snapshot, &[])?;
         if !trees.is_empty() {
             self.store.write_all(&trees)?;
         }
-        let mut index = Index::open(&self.store)?;
+        let index = Index::open(&self.store)?;
         let behind = self.behind(&index, self.revision, &revision)?;
-        let mut conflicts = self.conflicts(&mut index, self.revision, &revision)?;
-        if behind.is_none() {
-            conflicts = conflicts.remaining(&self.store, files)?;
-        }
+        let conflicts = Conflicts::in_tree(&self.store, files)?;
         Ok(WorkingCopy {
             id: self.revision,
             revision,
@@ -595,53 +592,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Returns the unresolved conflicts of `revision`, whose ID is `id`, found
-    /// through `index`.
-    fn conflicts(
-        &self,
-        index: &mut Index,
-        id: RevisionId,
-        revision: &Revision,
-    ) -> Result<Conflicts, WorkspaceError> {
-        let annotations = Annotations::new(&self.store, mem::take(index));
-        let claims = annotations.claims(RecordId::Revision(id));
-        *index = annotations.into_index();
-        Ok(Conflicts::of(&self.store, &claims?, revision)?)
-    }
-
-    /// Returns the unresolved conflicts a new change on `base` starts with: those
-    /// of the revision `base` is, or none if `base` is an acceptance.
-    fn base_conflicts(&self, index: &mut Index, base: Base) -> Result<Conflicts, WorkspaceError> {
-        match base {
-            Base::Revision(id) => self.conflicts(index, id, &self.store.get(id)?),
-            Base::Acceptance(_) => Ok(Conflicts::default()),
-        }
-    }
-
-    /// Returns the layers of objects that write `revision`, a new revision, in
-    /// order: `first`, with the objects it refers to, then the statements about it,
-    /// then the revision itself. If `conflicts` isn't empty, the statements include
-    /// a `core.conflict` statement listing them (see
-    /// [`conflict`](crate::conflict)). Callers may add statements to the second
-    /// layer. Written in this order, the revision is never found without its
-    /// statements, even after an error or a crash.
-    fn revision_layers(
-        &self,
-        mut first: Vec<EncodedObject>,
-        revision: &EncodedObject,
-        conflicts: &Conflicts,
-    ) -> Vec<Vec<EncodedObject>> {
-        let mut statements = Vec::new();
-        if !conflicts.is_empty() {
-            let subject = RecordId::Revision(revision.id().into());
-            let (payload, statement) =
-                conflicts.statement(self.store.now(), subject, self.config.user(), None);
-            first.push(payload);
-            statements.push(statement.encode());
-        }
-        vec![first, statements, vec![revision.clone()]]
-    }
-
     /// Returns the snapshot and shared collection lock from [`Self::record`].
     /// Flags a divergent change under the supersession lock even if the draft
     /// was already saved. Propagates recording and flagging errors.
@@ -681,7 +631,7 @@ impl Workspace {
     ) -> Result<RevisionId, WorkspaceError> {
         let encoded = revision.encode();
         let id = encoded.id().into();
-        let layers = self.revision_layers(attachments, &encoded, &working_copy.conflicts);
+        let layers = vec![attachments, vec![encoded]];
         self.switch_to(working_copy, id, revision, &layers, why)?;
         working_copy.index.add(layers.iter().flatten())?;
         if why == Why::Command {
@@ -1139,10 +1089,15 @@ impl Workspace {
             println!("No conflict to resolve there.");
             return Ok(());
         }
+        let (snapshot, trees) =
+            self.store
+                .draft(working_copy.files, working_copy.files, &resolved)?;
+        self.store.write_all(&trees)?;
         let revision = Revision {
             timestamp: self.store.now(),
             predecessors: vec![working_copy.id],
             author: self.config.user(),
+            snapshot,
             ..working_copy.revision.clone()
         };
         self.save(&mut working_copy, &revision, Vec::new(), Why::Command)?;
@@ -1185,7 +1140,7 @@ impl Workspace {
     /// records cannot be written. Then no abandonment is written and nothing is
     /// checked out.
     pub fn abandon(&mut self, change: Option<&str>, reason: &str) -> Result<(), WorkspaceError> {
-        let mut working_copy = self.refresh()?;
+        let working_copy = self.refresh()?;
         let index = &working_copy.index;
         let change = match change {
             Some(change) => working_copy.find_change(change)?,
@@ -1231,11 +1186,10 @@ impl Workspace {
             author: self.config.user(),
         };
         let encoded = revision.encode();
-        let conflicts = self.base_conflicts(&mut working_copy.index, revision.base)?;
-        let mut layers = self.revision_layers(vec![reason, empty], &encoded, &conflicts);
+        let id = encoded.id().into();
+        let mut layers = vec![vec![reason, empty], Vec::new(), vec![encoded]];
         // INVARIANT: Published before the revision that replaces the change.
         layers[1].push(statement);
-        let id = encoded.id().into();
         self.switch_to(&working_copy, id, &revision, &layers, Why::Command)?;
         println!("Abandoned change {}", change.short());
         println!("Working copy: {}", self.headline(&revision)?);
@@ -1247,7 +1201,7 @@ impl Workspace {
     /// evolves from all its heads. It merges their files one by one, from the latest
     /// revision they all evolve from, and keeps the base and description of the
     /// working copy if it is one of the heads, or else of the newest head. Where
-    /// heads changed the same text file, the revision gets a `core.conflict` (see
+    /// heads have overlapping edits, the snapshot records the alternatives (see
     /// [`conflict`](crate::conflict)).
     ///
     /// # Errors
@@ -1255,7 +1209,7 @@ impl Workspace {
     /// Fails if the change cannot be found or hasn't diverged, or the revision
     /// cannot be written.
     pub fn converge(&mut self, change: &str) -> Result<(), WorkspaceError> {
-        let mut working_copy = self.refresh()?;
+        let working_copy = self.refresh()?;
         let change = working_copy.find_change(change)?;
         let heads = working_copy.index.heads(change);
         if heads.len() < 2 {
@@ -1271,7 +1225,7 @@ impl Workspace {
         self.need(&records)?;
         let base = self.merge_base(&heads)?;
         let mut snapshot = kept_revision.snapshot;
-        let mut merged = Conflicts::default();
+
         for (merged_heads, &head) in heads.iter().filter(|&&head| head != kept).enumerate() {
             let ours = if merged_heads == 0 {
                 kept.short()
@@ -1286,15 +1240,8 @@ impl Workspace {
             )?;
             self.write(&[merge.objects])?;
             snapshot = merge.tree;
-            merged = merged.with(merge.conflicts);
         }
-        let mut conflicts = Conflicts::default();
-        for &head in &heads {
-            let revision = self.store.get(head)?;
-            let unresolved = self.conflicts(&mut working_copy.index, head, &revision)?;
-            conflicts = conflicts.with(unresolved.remaining(&self.store, snapshot)?);
-        }
-        let conflicts = conflicts.with(merged);
+        let conflicts = Conflicts::in_tree(&self.store, snapshot)?;
         let revision = Revision {
             timestamp: self.store.now(),
             predecessors: heads.clone(),
@@ -1304,7 +1251,7 @@ impl Workspace {
         };
         let encoded = revision.encode();
         let id = encoded.id().into();
-        let layers = self.revision_layers(Vec::new(), &encoded, &conflicts);
+        let layers = vec![vec![encoded]];
         if change == working_copy.revision.change {
             self.switch_to(&working_copy, id, &revision, &layers, Why::Command)?;
         } else {
@@ -1326,7 +1273,7 @@ impl Workspace {
     fn print_conflicts(conflicts: &Conflicts) {
         println!(
             "Conflicts: {} hold both versions between conflict markers, or one side for a \
-             binary file. Edit them, or run `origin resolve <path>...` to accept them as they \
+             binary file. Review them, then run `origin resolve <path>...` to accept them as they \
              are.",
             Self::list_paths(&conflicts.paths())
         );

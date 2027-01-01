@@ -258,6 +258,12 @@ impl<P: Platform> Store<P> {
             objects: Vec::new(),
             conflicts: Conflicts::default(),
         };
+        if ours == theirs || Some(theirs) == base || Some(ours) == base {
+            if Some(ours) == base {
+                merge.tree = theirs;
+            }
+            return Ok(merge);
+        }
         let merged = self.merge_dir(
             &RepoPath::root(),
             base,
@@ -267,7 +273,7 @@ impl<P: Platform> Store<P> {
             &mut merge,
         )?;
         merge.tree = if let Some(tree) = merged {
-            tree
+            tree.id.into()
         } else {
             let empty = Tree::default().encode();
             let id = empty.id().into();
@@ -291,13 +297,7 @@ impl<P: Platform> Store<P> {
         theirs: Option<TreeId>,
         on_conflict: OnConflict<'_>,
         merge: &mut Merge,
-    ) -> Result<Option<TreeId>, StoreError> {
-        if ours == theirs || base == theirs {
-            return Ok(ours);
-        }
-        if base == ours {
-            return Ok(theirs);
-        }
+    ) -> Result<Option<TreeEntry>, StoreError> {
         let read = |id: Option<TreeId>| id.map(|id| self.get(id)).transpose();
         let (base, ours, theirs): (Tree, Tree, Tree) = (
             read(base)?.unwrap_or_default(),
@@ -306,21 +306,36 @@ impl<P: Platform> Store<P> {
         );
         let mut names: Vec<&EntryName> = [&base, &ours, &theirs]
             .into_iter()
-            .flat_map(|tree| tree.iter().map(|(name, _)| name))
+            .flat_map(|tree| {
+                tree.iter()
+                    .map(|(name, _)| name)
+                    .chain(tree.conflicts().keys())
+            })
             .collect();
         names.sort_unstable();
         names.dedup();
         let withheld = self.withheld_under(dir);
         let mut merged = Tree::default();
         for name in names {
-            let [base, ours, theirs] =
-                [&base, &ours, &theirs].map(|tree| tree.get(name.as_str()).copied());
-            let readable = withheld.is_none_or(|access| access.reads_under(&dir.join(name)));
-            let entry = if ours == theirs || base == theirs {
-                ours
-            } else if base == ours {
-                theirs
-            } else if readable
+            let values = [&base, &ours, &theirs]
+                .map(|tree| (tree.get(name.as_str()).copied(), tree.conflicts().get(name)));
+            let [b, l, r] = values;
+            let [base, ours, theirs] = values.map(|(entry, _)| entry);
+            let path = dir.join(name);
+            let selected = if l == r || b == r {
+                Some(l)
+            } else if b == l {
+                Some(r)
+            } else {
+                None
+            };
+            let entry = if let Some((entry, conflict)) = selected {
+                if let Some(conflict) = conflict {
+                    merged.set_conflict(name.clone(), conflict.clone());
+                }
+                entry
+            } else if withheld.is_none_or(|access| access.reads_under(&path))
+                && values.iter().all(|(_, c)| c.is_none())
                 && base != Some(Self::UNKNOWN)
                 && ours.is_none_or(|ours| ours.kind.is_tree())
                 && theirs.is_none_or(|theirs| theirs.kind.is_tree())
@@ -334,21 +349,31 @@ impl<P: Platform> Store<P> {
                     on_conflict,
                     merge,
                 )?
-                .map(|tree| TreeEntry {
-                    kind: EntryKind::Tree,
-                    id: tree.into(),
-                })
             } else {
-                let (written, conflict) = if withheld.is_none_or(|a| a.reads(&dir.join(name))) {
+                let (written, conflict) = if withheld.is_none_or(|a| a.reads(&path)) {
                     self.merge_file([base, ours, theirs], on_conflict, merge)?
                 } else {
                     (ours, true)
                 };
-                if !conflict {
+                if !conflict && values.iter().all(|(_, c)| c.is_none()) {
                     if let Some(entry) = written {
                         merged.insert(name.clone(), entry);
                     }
                     continue;
+                }
+                if matches!(on_conflict, OnConflict::Mark(_)) {
+                    let mut terms = Vec::new();
+                    for (entry, conflict) in [l, b, r] {
+                        if let Some(existing) = conflict {
+                            terms.extend_from_slice(existing.terms());
+                        } else {
+                            terms.push(entry.filter(|entry| *entry != Self::UNKNOWN));
+                        }
+                    }
+                    let edited = values.iter().any(|(_, c)| c.is_some_and(|c| c.edited));
+                    if let Some(value) = Conflict::new(terms, edited) {
+                        merged.set_conflict(name.clone(), value);
+                    }
                 }
                 // INVARIANT: paths come in order, each once.
                 merge.conflicts.push(Conflicted {
@@ -361,13 +386,20 @@ impl<P: Platform> Store<P> {
                 merged.insert(name.clone(), entry);
             }
         }
-        if merged.is_empty() {
-            return Ok(None);
+        Ok(Self::finish_directory(&merged, &mut merge.objects))
+    }
+
+    fn finish_directory(tree: &Tree, objects: &mut Vec<EncodedObject>) -> Option<TreeEntry> {
+        if tree.is_empty() {
+            return None;
         }
-        let encoded = merged.encode();
-        let id = encoded.id().into();
-        merge.objects.push(encoded);
-        Ok(Some(id))
+        let object = tree.encode();
+        let entry = TreeEntry {
+            kind: tree.kind(),
+            id: object.id(),
+        };
+        objects.push(object);
+        Some(entry)
     }
 
     fn merge_file(
@@ -427,22 +459,31 @@ impl<P: Platform> Store<P> {
 }
 
 impl<P: Platform> Store<P> {
-    /// Returns the working copy's tree `files`, with the withheld paths taken
-    /// from `kept`, the revision the working copy was. Files the user cannot
-    /// read are never in the working copy, so this keeps them in its snapshots
-    /// as they were. Returns the tree and the trees it made, which the store may
-    /// not have yet. Only the directories leading to withheld paths are read.
+    /// Restores withheld paths and all conflicts except `resolved` from
+    /// `kept` into `files`. Returns the snapshot and new directory objects.
     ///
     /// # Errors
     ///
-    /// Fails if a tree on the way cannot be read.
-    pub fn keep_withheld(
+    /// Fails if a required tree cannot be read or a file hides unresolved children.
+    pub fn draft(
         &self,
         files: TreeId,
         kept: TreeId,
+        resolved: &[RepoPath],
     ) -> Result<(TreeId, Vec<EncodedObject>), StoreError> {
+        if files == kept && resolved.is_empty() {
+            return Ok((files, Vec::new()));
+        }
         let mut trees = Vec::new();
-        let tree = self.keep_dir(&RepoPath::root(), Some(files), Some(kept), &mut trees)?;
+        let tree = self
+            .keep_dir(
+                &RepoPath::root(),
+                Some(files),
+                Some(kept),
+                resolved,
+                &mut trees,
+            )?
+            .map(|e| TreeId::from(e.id));
         let tree = tree.unwrap_or_else(|| {
             let empty = Tree::default().encode();
             let id = empty.id().into();
@@ -460,19 +501,21 @@ impl<P: Platform> Store<P> {
         dir: &RepoPath,
         files: Option<TreeId>,
         kept: Option<TreeId>,
+        resolved: &[RepoPath],
         trees: &mut Vec<EncodedObject>,
-    ) -> Result<Option<TreeId>, StoreError> {
-        let Some(access) = self.withheld_under(dir) else {
-            return Ok(files);
-        };
-        if files == kept {
-            return Ok(files);
-        }
+    ) -> Result<Option<TreeEntry>, StoreError> {
+        let access = self.withheld_under(dir);
         let read = |id: Option<TreeId>| id.map(|id| self.get(id)).transpose();
         let (on_disk, held): (Tree, Tree) = (
             read(files)?.unwrap_or_default(),
             read(kept)?.unwrap_or_default(),
         );
+        if access.is_none() && held.kind() == EntryKind::Tree {
+            return Ok(files.map(|id| TreeEntry {
+                kind: on_disk.kind(),
+                id: id.into(),
+            }));
+        }
         let mut names: Vec<&EntryName> = on_disk
             .iter()
             .chain(held.iter())
@@ -487,18 +530,19 @@ impl<P: Platform> Store<P> {
             let kept = held.get(name.as_str()).copied();
             let is_tree =
                 |entry: Option<TreeEntry>| entry.is_some_and(|entry| entry.kind.is_tree());
+            let conflicted = kept.is_some_and(|e| e.kind == EntryKind::ConflictedTree);
             let entry = if is_tree(file) || file.is_none() && is_tree(kept) {
-                if access.reads_under(&path) {
-                    let subtree = |entry: Option<TreeEntry>| entry.and_then(TreeEntry::subtree);
-                    self.keep_dir(&path, subtree(file), subtree(kept), trees)?
-                        .map(|tree| TreeEntry {
-                            kind: EntryKind::Tree,
-                            id: tree.into(),
-                        })
-                } else {
+                if access.is_some_and(|a| !a.reads_under(&path)) {
                     kept
+                } else if !conflicted && self.withheld_under(&path).is_none() {
+                    file
+                } else {
+                    let subtree = |entry: Option<TreeEntry>| entry.and_then(TreeEntry::subtree);
+                    self.keep_dir(&path, subtree(file), subtree(kept), resolved, trees)?
                 }
-            } else if access.reads(&path) {
+            } else if conflicted {
+                return Err(StoreError::UnresolvedDirectory(path));
+            } else if access.is_none_or(|a| a.reads(&path)) {
                 file
             } else {
                 kept
@@ -507,13 +551,15 @@ impl<P: Platform> Store<P> {
                 merged.insert(name.clone(), entry);
             }
         }
-        if merged.is_empty() {
-            return Ok(None);
+        for (name, conflict) in held.conflicts() {
+            let path = dir.join(name);
+            if !resolved.contains(&path) || access.is_some_and(|a| !a.reads(&path)) {
+                let mut conflict = conflict.clone();
+                conflict.edited |= held.get(name.as_str()) != merged.get(name.as_str());
+                merged.set_conflict(name.clone(), conflict);
+            }
         }
-        let encoded = merged.encode();
-        let id = encoded.id().into();
-        trees.push(encoded);
-        Ok(Some(id))
+        Ok(Self::finish_directory(&merged, trees))
     }
 }
 
@@ -1338,7 +1384,7 @@ mod withheld_tests {
         let kept = snapshots[0];
         let files = build(&store, &[("src/lib.rs", "edited"), ("new", "n")]);
         let (tree, trees) = store
-            .keep_withheld(files, kept)
+            .draft(files, kept, &[])
             .expect("the withheld records are kept");
         store.write_all(&trees).expect("the objects are stored");
         let changes = store.diff(kept, tree).expect("the diff is computed");
@@ -1354,7 +1400,7 @@ mod withheld_tests {
         let unchanged = build(&store, &[("src/lib.rs", "lib")]);
         assert_eq!(
             store
-                .keep_withheld(unchanged, kept)
+                .draft(unchanged, kept, &[])
                 .expect("the withheld records are kept")
                 .0,
             kept

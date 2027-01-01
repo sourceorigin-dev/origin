@@ -40,7 +40,7 @@ impl Workspace {
         change: Option<&str>,
         path: Option<&Path>,
     ) -> Result<(), WorkspaceError> {
-        let mut working_copy = self.refresh()?;
+        let working_copy = self.refresh()?;
         let (id, revision, records) = if let Some(change) = change {
             let change = working_copy.find_change(change)?;
             let head = Self::single_head(&working_copy.index, change)?;
@@ -60,8 +60,7 @@ impl Workspace {
             };
             let encoded = revision.encode();
             let id = encoded.id().into();
-            let conflicts = self.base_conflicts(&mut working_copy.index, base)?;
-            let layers = self.revision_layers(vec![description], &encoded, &conflicts);
+            let layers = vec![vec![description], vec![encoded]];
             (id, revision, layers)
         };
         let root = self.new_root(path, revision.change)?;
