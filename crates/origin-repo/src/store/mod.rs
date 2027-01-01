@@ -856,6 +856,9 @@ impl<P: Platform> Batch<'_, P> {
 /// A failure to read or write the store.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    /// A draft replaced a directory containing unresolved paths with a file.
+    #[error("resolve the conflicts under {0} before replacing that directory")]
+    UnresolvedDirectory(origin_shared::RepoPath),
     /// The directory to initialize is not empty.
     #[error("{} is not empty", .0.display())]
     NotEmpty(PathBuf),

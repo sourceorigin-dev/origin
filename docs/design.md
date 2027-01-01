@@ -188,16 +188,16 @@ unchanged line between them appears in neither side’s edits. Otherwise,
 the sides must agree on the combined region. Line endings count.
 For overlapping edits, pull and converge keep independent edits and mark
 the disputed lines. Binary files, incompatible types and missing inputs
-conflict at the file level. The new revision gets a `core.conflict`
-statement listing each conflicted path and the exact content written there.
+conflict at the file level.
 
-- A path is resolved once a later revision has different content there, or
-  when the user runs `origin resolve <path>...` to accept it as it is.
-- Every operation that makes a revision carries unresolved paths forward in
-  its own `core.conflict`: recording a draft, `describe`, `new`, `converge`,
-  `pull`, `undo` and `workspace new`.
-- The statement is written before the revision, so nothing can find the
-  revision without its conflicts, even after a crash.
+- Each affected directory stores the alternatives beside the draft.
+  Editing or deleting a file updates the draft and keeps the conflict.
+  Review the result and run `origin resolve <path>...` to accept the file
+  as it stands, including a deletion or any markers left in it.
+- A snapshot carries unresolved paths through saves, undo, new changes
+  and other workspaces. Accepting a path creates a successor revision.
+  If a child kept a parent conflict unchanged, merging the parent's
+  resolution into it selects the resolved version.
 - The landing queue refuses a revision with unresolved paths.
 - Markers are only an editing aid. Origin never scans files for them.
 - A merge writes both versions of a text file between markers naming the
@@ -212,11 +212,15 @@ statement listing each conflicted path and the exact content written there.
   ```
 
   For a binary file, or a path that is a directory on either side, it keeps
-  one side instead. Both people and workers issue `core.conflict` on their own
-  revisions. A path stays unresolved while the revision has that entry.
-- A landing that conflicts makes no revision. The queue issues a
-  `core.blocked` statement instead, whose payload lists the conflicts the same
-  way. It blocks only that landing, and each retry merges again.
+  one side instead.
+- A landing that conflicts leaves the target unchanged. The queue issues
+  a `core.blocked` statement and merges again on retry.
+
+### Upgrading a prototype repository
+
+Resolve outstanding conflicts with the previous version before upgrading.
+Clean snapshots keep their IDs. Older clients cannot decode trees with
+unresolved alternatives. Upgrade clients and servers together.
 
 ### Behind
 

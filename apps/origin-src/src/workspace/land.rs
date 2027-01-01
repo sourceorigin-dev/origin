@@ -293,8 +293,7 @@ impl Workspace {
             author: self.config.user(),
         };
         let encoded = revision.encode();
-        let (conflicts, layers) =
-            self.write_merge(working_copy, merge, vec![description], &encoded)?;
+        let (conflicts, layers) = self.write_merge(merge, vec![description], &encoded)?;
         self.move_to(
             working_copy,
             encoded.id().into(),
@@ -364,7 +363,7 @@ impl Workspace {
             ..theirs
         };
         let encoded = revision.encode();
-        let (conflicts, layers) = self.write_merge(working_copy, merge, Vec::new(), &encoded)?;
+        let (conflicts, layers) = self.write_merge(merge, Vec::new(), &encoded)?;
         self.move_to(
             working_copy,
             encoded.id().into(),
@@ -404,7 +403,7 @@ impl Workspace {
             ..current.clone()
         };
         let encoded = revision.encode();
-        let (conflicts, layers) = self.write_merge(working_copy, merge, Vec::new(), &encoded)?;
+        let (conflicts, layers) = self.write_merge(merge, Vec::new(), &encoded)?;
         self.move_to(
             working_copy,
             encoded.id().into(),
@@ -414,26 +413,16 @@ impl Workspace {
         )
     }
 
-    /// Writes the objects that `merge` of the working copy's files made, for
-    /// `revision`, the revision the merge made. Returns the revision's unresolved
-    /// conflicts, those the merge left and the working copy's that remain, and the
-    /// layers that write the revision: `with`, a `core.conflict` statement listing
-    /// the conflicts, and the revision. The caller writes the layers once the
-    /// revision is checked out.
+    /// Stores the merged snapshot and returns its conflicts and publication layers.
     fn write_merge(
         &self,
-        working_copy: &mut WorkingCopy,
         merge: Merge,
         with: Vec<EncodedObject>,
         revision: &EncodedObject,
     ) -> Result<(Conflicts, Vec<Vec<EncodedObject>>), WorkspaceError> {
         self.write(&[merge.objects])?;
-        let conflicts = working_copy.conflicts.clone();
-        let conflicts = conflicts
-            .remaining(&self.store, merge.tree)?
-            .with(merge.conflicts);
-        let layers = self.revision_layers(with, revision, &conflicts);
-        Ok((conflicts, layers))
+        let conflicts = Conflicts::in_tree(&self.store, merge.tree)?;
+        Ok((conflicts, vec![with, vec![revision.clone()]]))
     }
 
     /// Checks out `revision`, whose ID is `id`, over the working copy, writes

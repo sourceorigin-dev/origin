@@ -12,11 +12,8 @@
 //! >>>>>>> 8d02e5b1c4f9
 //! ```
 //!
-//! The merge then issues a `core.conflict` statement about the new revision,
-//! listing each conflicted path and the entry it wrote there. That list is what
-//! counts, not the markers: a path stays unresolved while a revision still has
-//! that entry there. Binary files, carrying paths forward and the landing queue's
-//! own statement are in `docs/design.md`, under "Conflicts".
+//! Each affected directory records the alternatives alongside its draft
+//! entries. Only explicit resolution removes them.
 
 mod lines;
 
@@ -52,6 +49,21 @@ impl Conflicts {
     const BETWEEN: &str = "=======";
     /// The marker that ends their side, followed by its label.
     const THEIRS: &str = ">>>>>>> ";
+
+    /// Returns the conflicts at readable paths in `tree`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a required tree cannot be read.
+    pub fn in_tree<P: Platform>(store: &Store<P>, tree: TreeId) -> Result<Self, StoreError> {
+        let mut snapshots = Snapshots::new(store);
+        let mut conflicts = Vec::new();
+        for path in store.unresolved(tree)?.into_keys() {
+            let written = snapshots.entry_at(tree, &path)?.map(|e| e.id);
+            conflicts.push(Conflicted { path, written });
+        }
+        Ok(Self(conflicts))
+    }
 
     /// Builds the conflicts from `conflicted`, sorted by path. When a path
     /// appears more than once, the last entry wins.
