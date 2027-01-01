@@ -216,6 +216,17 @@ conflict at the file level.
 - A landing that conflicts leaves the target unchanged. The queue issues
   a `core.blocked` statement and merges again on retry.
 
+Run `origin conflicts --json` for the working snapshot ID and its readable
+conflicts. Each path lists its terms in side, base, side order, followed
+by any further base and side pairs. A deletion is null. Each present term
+has a kind, an object ID and UTF-8 text where available. `edited` records
+any draft edit, including a deletion or mode change, through later merges.
+
+A resolver can pipe one replacement to
+`origin resolve --stdin <snapshot> -- <path>`. The path must still be a
+conflicted regular file in that exact working snapshot. Origin checks out
+the result and records a successor just as for a manual resolution.
+
 ### Upgrading a prototype repository
 
 Resolve outstanding conflicts with the previous version before upgrading.

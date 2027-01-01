@@ -460,7 +460,8 @@ impl<P: Platform> Store<P> {
 
 impl<P: Platform> Store<P> {
     /// Restores withheld paths and all conflicts except `resolved` from
-    /// `kept` into `files`. Returns the snapshot and new directory objects.
+    /// `kept` into `files`. Each resolution accepts the draft or supplies
+    /// a replacement. Returns the snapshot and new directory objects.
     ///
     /// # Errors
     ///
@@ -469,7 +470,7 @@ impl<P: Platform> Store<P> {
         &self,
         files: TreeId,
         kept: TreeId,
-        resolved: &[RepoPath],
+        resolved: &[(RepoPath, Option<TreeEntry>)],
     ) -> Result<(TreeId, Vec<EncodedObject>), StoreError> {
         if files == kept && resolved.is_empty() {
             return Ok((files, Vec::new()));
@@ -501,7 +502,7 @@ impl<P: Platform> Store<P> {
         dir: &RepoPath,
         files: Option<TreeId>,
         kept: Option<TreeId>,
-        resolved: &[RepoPath],
+        resolved: &[(RepoPath, Option<TreeEntry>)],
         trees: &mut Vec<EncodedObject>,
     ) -> Result<Option<TreeEntry>, StoreError> {
         let access = self.withheld_under(dir);
@@ -520,13 +521,18 @@ impl<P: Platform> Store<P> {
             .iter()
             .chain(held.iter())
             .map(|(name, _)| name)
+            .chain(held.conflicts().keys())
             .collect();
         names.sort_unstable();
         names.dedup();
         let mut merged = Tree::default();
         for name in names {
             let path = dir.join(name);
-            let file = on_disk.get(name.as_str()).copied();
+            let replacement = resolved
+                .iter()
+                .find(|(at, _)| *at == path)
+                .and_then(|(_, e)| *e);
+            let file = replacement.or_else(|| on_disk.get(name.as_str()).copied());
             let kept = held.get(name.as_str()).copied();
             let is_tree =
                 |entry: Option<TreeEntry>| entry.is_some_and(|entry| entry.kind.is_tree());
@@ -553,7 +559,8 @@ impl<P: Platform> Store<P> {
         }
         for (name, conflict) in held.conflicts() {
             let path = dir.join(name);
-            if !resolved.contains(&path) || access.is_some_and(|a| !a.reads(&path)) {
+            let choice = resolved.iter().find(|(at, _)| *at == path);
+            if choice.is_none() || access.is_some_and(|a| !a.reads(&path)) {
                 let mut conflict = conflict.clone();
                 conflict.edited |= held.get(name.as_str()) != merged.get(name.as_str());
                 merged.set_conflict(name.clone(), conflict);

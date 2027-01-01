@@ -357,8 +357,7 @@ fn binary_conflicts_resolve_only_when_accepted() {
     assert!(repo.ok(&["land"]).starts_with("Landed change"));
 }
 
-#[test]
-fn a_draft_deletion_stays_unresolved_until_accepted() {
+fn conflicted_file() -> Repo {
     let repo = Repo::new();
     repo.write("src/file", "base\n");
     repo.ok(&["land"]);
@@ -369,6 +368,33 @@ fn a_draft_deletion_stays_unresolved_until_accepted() {
     repo.ok(&["land"]);
     repo.ok(&["edit", &left]);
     repo.ok(&["pull"]);
+    repo
+}
+
+#[test]
+fn a_resolver_cannot_overwrite_a_newer_edit() {
+    let repo = conflicted_file();
+    let report: serde_json::Value =
+        serde_json::from_str(&repo.ok(&["conflicts", "--json"])).expect("conflicts");
+    let terms = &report["conflicts"][0]["terms"];
+    assert_eq!(terms[0]["text"], "left\n");
+    assert_eq!(terms[1]["text"], "base\n");
+    assert_eq!(terms[2]["text"], "right\n");
+    let snapshot = report["snapshot"].as_str().expect("snapshot id");
+    let revision = repo.revision();
+    repo.write("src/file", "edited\n");
+    assert!(
+        repo.fails(&["resolve", "--stdin", snapshot, "src/file"])
+            .contains("working copy changed")
+    );
+    assert_eq!(repo.revision(), revision);
+    assert_eq!(repo.read("src/file"), "edited\n");
+    assert_eq!(repo.ok(&["conflicts"]), "src/file\n");
+}
+
+#[test]
+fn a_draft_deletion_stays_unresolved_until_accepted() {
+    let repo = conflicted_file();
     fs::remove_file(repo.path("src/file")).expect("delete draft");
     repo.ok(&["describe", "delete"]);
     assert!(repo.fails(&["land"]).contains("unresolved conflicts"));
