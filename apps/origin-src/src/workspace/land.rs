@@ -406,6 +406,20 @@ impl Workspace {
     /// edits made since, or rebases it onto the tip once the change below it
     /// landed. Returns whether it moved.
     fn follow(&mut self, working_copy: &mut WorkingCopy) -> Result<bool, WorkspaceError> {
+        let original = working_copy.id;
+        if working_copy.behind.is_none()
+            && matches!(working_copy.revision.base, Base::Revision(_))
+            && let [head] = working_copy.index.heads(working_copy.revision.change)[..]
+            && head != working_copy.id
+        {
+            let successor = self.store.get(head)?;
+            if successor.base != working_copy.revision.base {
+                self.need(&[RecordId::Revision(head)])?;
+                let conflicts = self.conflicts(&mut working_copy.index, head, &successor)?;
+                self.move_to(working_copy, head, &successor, &[], &conflicts)?;
+                *working_copy = self.snapshot()?;
+            }
+        }
         match &working_copy.behind {
             Some(Behind::Landed { target, .. }) => {
                 let base = working_copy.revision.snapshot;
@@ -419,14 +433,14 @@ impl Workspace {
             None => {}
         }
         let Base::Revision(below) = working_copy.revision.base else {
-            return Ok(false);
+            return Ok(working_copy.id != original);
         };
         let below: Revision = self.store.get(below)?;
         let [head] = working_copy.index.heads(below.change)[..] else {
-            return Ok(false);
+            return Ok(working_copy.id != original);
         };
         let Some(landing) = self.store.landing(head, &self.store.get(head)?)? else {
-            return Ok(false);
+            return Ok(working_copy.id != original);
         };
         let target = self.target_name(landing.body().target)?;
         self.rebase_onto_tip(working_copy, &target, false)?;
