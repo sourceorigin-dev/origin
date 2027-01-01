@@ -434,7 +434,11 @@ impl<'a, P: Platform> Writer<'a, P> {
             let unsupplied =
                 store.unsupplied(revision.snapshot, &references, &self.batch.supplied)?;
             if let Some(path) = unsupplied {
-                return Err(Forbidden::Unsupplied { revision: id, path }.into());
+                return Err(Forbidden::Unsupplied {
+                    revision: id,
+                    path: self.rights.paths.shown(&path),
+                }
+                .into());
             }
         }
         Ok(())
@@ -487,10 +491,10 @@ impl<'a, P: Platform> Writer<'a, P> {
         };
         let (carried, listed) = (unwritable(kept), unwritable(listed));
         if let Some(path) = carried.difference(&listed).next() {
-            return Err(Forbidden::Resolve(path.clone()).into());
+            return Err(Forbidden::Resolve(self.rights.paths.shown(path)).into());
         }
         if let Some(path) = listed.difference(&carried).next() {
-            return Err(Forbidden::Conflict(path.clone()).into());
+            return Err(Forbidden::Conflict(self.rights.paths.shown(path)).into());
         }
         Ok(())
     }
@@ -552,7 +556,7 @@ impl<'a, P: Platform, V: RevisionView> Effects<'a, P, V> {
         if revision.predecessors.is_empty() {
             return Ok(ours
                 .first()
-                .map(|change| Forbidden::Write(change.path.clone())));
+                .map(|change| Forbidden::Write(self.paths.shown(&change.path))));
         }
         let below = match revision.base {
             Base::Revision(below) => Some(self.revisions.revision(below)?.change),
@@ -586,7 +590,7 @@ impl<'a, P: Platform, V: RevisionView> Effects<'a, P, V> {
                     path.map(|change| change.path.clone())
                 });
             if let Some(path) = differs {
-                return Ok(Some(Forbidden::Write(path)));
+                return Ok(Some(Forbidden::Write(self.paths.shown(&path))));
             }
         }
         Ok(None)

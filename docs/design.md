@@ -1012,6 +1012,8 @@ Reading:
 - Unreadable files keep their place in trees, but their content is never
   sent. A clone records the user's rights and leaves withheld paths out of the
   working copy.
+- A blocked landing names the outermost unreadable directory once for all
+  conflicts under it. Only full readers receive its raw list attachment.
 
 Writing:
 - Writes are attributed: a revision's author and a statement's issuer must be

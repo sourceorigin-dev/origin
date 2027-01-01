@@ -118,7 +118,7 @@ impl<P: Platform> Session<'_, '_, P> {
             if !conflicts.is_empty() {
                 return Err(LandError::Unresolved {
                     change,
-                    paths: conflicts.paths(),
+                    paths: self.queue.paths.shown_all(&conflicts.paths()),
                 });
             }
             if let Base::Revision(below) = revision.base {
@@ -215,7 +215,7 @@ impl<P: Platform> Session<'_, '_, P> {
         if !self.queue.paths.writes_all() {
             for change in store.diff(self.state, candidate.state)? {
                 if !self.queue.paths.writes(&change.path) {
-                    return Err(Forbidden::Write(change.path).into());
+                    return Err(Forbidden::Write(self.queue.paths.shown(&change.path)).into());
                 }
             }
         }
@@ -354,7 +354,7 @@ impl<P: Platform> Session<'_, '_, P> {
             subject,
             blocked: Blocked::Conflict {
                 statement,
-                paths: conflicts.paths(),
+                paths: self.queue.paths.shown_all(&conflicts.paths()),
             },
             expires: self.queue.submitter.expires(),
         };
