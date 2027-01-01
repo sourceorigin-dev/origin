@@ -4,6 +4,8 @@
 #![expect(clippy::expect_used, reason = "Test helpers fail by panicking.")]
 
 mod common;
+#[path = "common/operations.rs"]
+mod operations;
 
 use std::fs;
 use std::io::Write;
@@ -2592,4 +2594,26 @@ fn independent_repositories_replay_the_same_decisions_and_tree() {
     let result = apply(&one, &choices);
     choices.reverse();
     assert_eq!(result, apply(&two, &choices));
+}
+
+#[test]
+fn a_move_waiting_for_checks_still_conflicts_with_a_later_deletion() {
+    let repo = Repo::new();
+    repo.write("src", "one\ntwo\nthree\nfour\n");
+    repo.ok(&["land"]);
+    let mover = repo.change();
+    repo.move_second_line("src", "dst", 1);
+    repo.require_tests();
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("src", "one\nTWO\nthree\nfour\n");
+    repo.ok(&["annotate", "@", "ci.test", "--pass"]);
+    repo.ok(&["land"]);
+    repo.ok(&["edit", &mover]);
+    assert!(repo.ok(&["land"]).contains("waits for ci.test"));
+    assert_eq!(repo.read("dst"), "TWO\n");
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("src", "one\nthree\nfour\n");
+    repo.ok(&["annotate", "@", "ci.test", "--pass"]);
+    assert!(repo.ok(&["land"]).contains("on main #3"));
+    assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
 }

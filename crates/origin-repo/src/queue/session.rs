@@ -24,6 +24,7 @@ use crate::oplog::Effect;
 use crate::permissions::Forbidden;
 use crate::policy::{Policy, PolicyError};
 use crate::store::{Store, StoreError};
+use crate::tree::OnConflict;
 
 use super::pending::PendingFile;
 use super::{LandError, Queue};
@@ -139,13 +140,13 @@ impl<P: Platform> Session<'_, '_, P> {
         revision: Revision,
     ) -> Result<Landing, LandError> {
         let proposal = Proposal::Change(revision.change);
-        let base = match revision.base {
-            Base::Acceptance(id) => self.store().get(id)?.body().state,
-            Base::Revision(id) => self.store().get(id)?.snapshot,
-        };
-        let merge = self
-            .store()
-            .merge(Some(base), revision.snapshot, self.state)?;
+        let merge = self.store().rebase(
+            &revision,
+            self.tip.acceptance,
+            OnConflict::KeepOurs,
+            |_| Ok::<_, StoreError>(()),
+            |_| Ok(()),
+        )?;
         if !merge.conflicts.is_empty() {
             return self.block(stack.clone(), RecordId::Revision(id), &merge.conflicts);
         }
@@ -169,7 +170,7 @@ impl<P: Platform> Session<'_, '_, P> {
         let _publishing = self.publishing(revision.change, id)?;
         let rebased = Revision {
             timestamp: self.store().now(),
-            work: origin_shared::object::work::Work::Snapshot,
+            work: self.store().rebased_work(&revision, self.state, &merge)?,
             predecessors: vec![id],
             base: tip,
             snapshot: merge.tree,

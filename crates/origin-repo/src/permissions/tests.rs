@@ -1,6 +1,7 @@
 use origin_os::Native;
 use origin_shared::api::{FetchSnapshot, LandRequest};
 use origin_shared::landing::{Landing, Proposal};
+use origin_shared::object::work::{Paths, Recipe, Span, Step, Transfer, Work};
 use origin_shared::pack::Pack;
 use origin_shared::{
     AttachmentId, Base, ChangeId, EncodedObject, EntryKind, EntryName, NodeKey, ObjectKind, Record,
@@ -541,6 +542,61 @@ fn successors_have_their_predecessors_effect_where_their_writer_cannot_write() {
             .id,
         EncodedObject::blob(b"ada").id()
     );
+}
+
+#[test]
+fn revisions_move_nothing_from_or_to_what_their_writer_cannot_write() {
+    let fixture = Fixture::new();
+    let base = fixture.tip(&TargetName::MAIN);
+    let input = fixture.state(&TargetName::MAIN);
+    let edited = main_with(&[("src/lib.rs", "fn eve() {}")]);
+    let (draft, _) = Fixture::objects(&edited);
+    let put = |author: &str, input, [from, to]: [&str; 2], predecessors: Vec<RevisionId>| {
+        let (tree, mut objects) = Fixture::objects(&edited);
+        let (_, records) = Fixture::revision(32, author, base, predecessors, tree);
+        let [description, revision] = &records[..] else {
+            panic!("a description and a revision");
+        };
+        let moved = Transfer {
+            paths: Paths {
+                from: path(from),
+                to: path(to),
+            },
+            source: Span { start: 1, count: 1 },
+            output: Span { start: 1, count: 1 },
+        };
+        let recipe = Recipe {
+            input,
+            digest: Recipe::snapshot_digest(tree),
+            steps: vec![Step::Move(moved)],
+        };
+        let revision = Revision {
+            work: Work::Plan(Box::new(recipe)),
+            ..revision.decode_as().expect("the revision decodes")
+        };
+        let revision = revision.encode();
+        let id = RevisionId::from(revision.id());
+        objects.extend([description.clone(), revision]);
+        fixture.put(&caller(author), objects).map(|()| id)
+    };
+
+    for (ends, named) in [
+        (["secrets/key", "src/lib.rs"], "secrets/key"),
+        (["src/lib.rs", "protected/file"], "protected/file"),
+    ] {
+        for input in [input, draft] {
+            let refused = forbidden(put("user:eve", input, ends, Vec::new()));
+            assert_eq!(refused, Forbidden::Write(path(named)));
+        }
+    }
+    let ends = ["src/lib.rs", "protected/file"];
+    let adas = put("user:ada", input, ends, Vec::new()).expect("ada writes both");
+    put("user:eve", input, ends, vec![adas]).expect("ada moved it");
+    let redirected = ["src/new.rs", "protected/file"];
+    for (input, ends) in [(input, redirected), (draft, ends)] {
+        let refused = forbidden(put("user:eve", input, ends, vec![adas]));
+        assert_eq!(refused, Forbidden::Write(path("protected/file")));
+    }
 }
 
 /// Probes from the third review: a successor that keeps ada's files, but

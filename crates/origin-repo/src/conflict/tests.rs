@@ -2,6 +2,7 @@ use origin_os::Native;
 use origin_shared::{EntryKind, EntryName, Record, Tree, TreeEntry};
 
 use super::*;
+use crate::tree::{Moves, OnConflict};
 
 fn path(path: &str) -> RepoPath {
     RepoPath::new(path).expect("`RepoPath::new(path)` succeeds")
@@ -387,11 +388,17 @@ fn carrying_both_inputs_matches_relocating_the_stored_result() {
         build(store, &[("file", text)])
     };
     let empty = Conflicts::default();
+    let still = Moves::default();
     let base = snapshot("one\nmid\ntwo\n");
     let side = |values: [&str; 2]| {
         let [a, b] = values.map(snapshot);
         let merge = store
-            .merge_marked(Some(base), a, b, ["left", "right"], [&empty; 3])
+            .merge_moved(
+                Some(base),
+                [a, b],
+                [&still; 2],
+                OnConflict::Mark(["left", "right"], [&empty; 3]),
+            )
             .expect("mark one block");
         store.write_all(&merge.objects).expect("write side");
         merge
@@ -400,12 +407,11 @@ fn carrying_both_inputs_matches_relocating_the_stored_result() {
     let b = side(["one\nmid\nx\n", "one\nmid\ny\n"]);
     for (left, right) in [(&a, &b), (&b, &a)] {
         let merge = store
-            .merge_marked(
+            .merge_moved(
                 Some(base),
-                left.tree,
-                right.tree,
-                ["l", "r"],
-                [&empty, &left.conflicts, &right.conflicts],
+                [left.tree, right.tree],
+                [&still; 2],
+                OnConflict::Mark(["l", "r"], [&empty, &left.conflicts, &right.conflicts]),
             )
             .expect("merge sides");
         store.write_all(&merge.objects).expect("write output");
@@ -448,7 +454,12 @@ fn rust_additions_preserve_bytes_and_fall_back_on_uncertainty() {
             let store = &repo.store;
             let queued = store.merge(Some(base), one, two).expect("queue");
             let marked = store
-                .merge_marked(Some(base), one, two, ["a", "b"], [&empty; 3])
+                .merge_moved(
+                    Some(base),
+                    [one, two],
+                    [&Moves::default(); 2],
+                    OnConflict::Mark(["a", "b"], [&empty; 3]),
+                )
                 .expect("workspace");
             assert_eq!(queued.conflicts.is_empty(), clean, "{before}{a}{b}{after}");
             assert_eq!(marked.conflicts.is_empty(), clean);

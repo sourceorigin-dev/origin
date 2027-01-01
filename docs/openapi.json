@@ -5306,14 +5306,14 @@
           },
           {
             "type": "object",
-            "description": "Transfer lines from one file to another.",
+            "description": "Move lines between files, or within one.",
             "required": [
               "move"
             ],
             "properties": {
               "move": {
                 "$ref": "#/components/schemas/Transfer",
-                "description": "Transfer lines from one file to another."
+                "description": "Move lines between files, or within one."
               }
             }
           },
@@ -5340,19 +5340,6 @@
               "write_from": {
                 "$ref": "#/components/schemas/Paths",
                 "description": "Write a file renamed from another path in the same batch, possibly with edits."
-              }
-            }
-          },
-          {
-            "type": "object",
-            "description": "Delete lines without inserting or editing other text in this file.",
-            "required": [
-              "delete_lines"
-            ],
-            "properties": {
-              "delete_lines": {
-                "$ref": "#/components/schemas/Write",
-                "description": "Delete lines without inserting or editing other text in this file."
               }
             }
           }
@@ -5459,64 +5446,24 @@
       },
       "Transfer": {
         "type": "object",
-        "description": "A move of whole lines between files. Positions start at one.",
+        "description": "Lines moved between files, or within one, and possibly edited since.",
         "required": [
           "paths",
-          "start",
-          "count",
-          "before",
-          "replaced"
+          "source",
+          "output"
         ],
         "properties": {
-          "before": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Destination line before which the lines were inserted.",
-            "minimum": 0
-          },
-          "count": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Number of source lines.",
-            "minimum": 0
-          },
-          "original": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Paths",
-                "description": "Paths in the plan input if the batch or a rebase renamed either file."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "output": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Span",
-                "description": "The run in the output file, when the move still has a single known destination."
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/Span",
+            "description": "The same lines in the result."
           },
           "paths": {
             "$ref": "#/components/schemas/Paths",
-            "description": "Files affected."
+            "description": "The file in the plan's input, and the file in the result."
           },
-          "replaced": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Number of existing destination lines replaced immediately before\nthe gap, or zero for an insertion.",
-            "minimum": 0
-          },
-          "start": {
-            "type": "integer",
-            "format": "int64",
-            "description": "First source line.",
-            "minimum": 0
+          "source": {
+            "$ref": "#/components/schemas/Span",
+            "description": "The lines in the plan's input."
           }
         }
       },

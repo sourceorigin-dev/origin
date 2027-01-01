@@ -5,11 +5,11 @@ use std::ops::Range;
 
 use anyhow::{Context, Result, ensure};
 use origin_shared::landing::LineRange;
-use origin_shared::object::work::{Paths, Step, Transfer, Write};
+use origin_shared::object::work::{Paths, Span, Transfer};
 use origin_shared::{Digest, EncodedObject, EntryKind, RepoPath, TreeEntry, TreeId};
 use serde::{Deserialize, Serialize};
 
-use super::{Snapshots, WorkingCopy, Workspace};
+use super::{Moves, Snapshots, WorkingCopy, Workspace};
 
 /// A sequence of edits to a recorded snapshot.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,6 +58,13 @@ pub enum Operation {
 }
 
 impl Operation {
+    fn paths(&self) -> (&RepoPath, Option<&RepoPath>) {
+        match self {
+            Self::Replace { path, .. } => (path, None),
+            Self::Rename { from, to } | Self::Move { from, to, .. } => (from, Some(to)),
+        }
+    }
+
     fn span(bytes: &[u8], range: LineRange) -> Result<Range<usize>> {
         ensure!(!bytes.contains(&0), "binary input");
         let offsets = Workspace::offsets(bytes);
@@ -151,28 +158,25 @@ impl Workspace {
             !rebasing || rebase && self.accepts_base(&copy, plan.base)?,
             "stale plan base"
         );
-        let mut touched = BTreeSet::new();
-        let mut tree = copy.files;
-        let mut steps = Vec::with_capacity(plan.operations.len());
-        let mut repeated = BTreeSet::new();
-        for op in &plan.operations {
-            let (source, destination) = match op {
-                Operation::Replace { path, .. } => (path, None),
-                Operation::Rename { from, to } | Operation::Move { from, to, .. } => {
-                    (from, Some(to))
-                }
-            };
-            let (entry, bytes) = Self::editable(&self.store, tree, source)?;
-            for path in std::iter::once(source).chain(destination) {
-                if !touched.insert(path) {
-                    repeated.insert(path.clone());
+        if rebasing {
+            let mut touched = BTreeSet::new();
+            for op in &plan.operations {
+                let (source, destination) = op.paths();
+                for path in std::iter::once(source).chain(destination) {
+                    ensure!(
+                        touched.insert(path),
+                        "a rebased plan can touch each file once"
+                    );
                 }
             }
+        }
+        let mut tree = copy.files;
+        let mut moves = Moves::default();
+        for op in &plan.operations {
+            let (source, destination) = op.paths();
+            let before_edit = tree;
+            let (entry, bytes) = Self::editable(&self.store, tree, source)?;
             let previous = if rebasing {
-                ensure!(
-                    repeated.is_empty(),
-                    "a rebased plan can touch each file once"
-                );
                 let (old, original) = Self::editable(&self.store, plan.base, source)?;
                 ensure!(old.kind == entry.kind, "source kind changed");
                 Some(original)
@@ -200,28 +204,28 @@ impl Workspace {
                 from: source.clone(),
                 to: to.clone(),
             };
-            match op {
+            let step: Moves = match op {
                 Operation::Replace { range, text, .. } => {
                     ensure!(
                         previous.is_none_or(|original| original == bytes),
                         "changed replacement input"
                     );
-                    let (result, written) = self.splice(
-                        tree,
+                    let span = Operation::span(&bytes, *range)?;
+                    tree = self.splice(tree, source, entry, &bytes, span, text.as_bytes())?;
+                    let start = range.start - 1;
+                    moves = self.store.follow_edit(
+                        [copy.files, before_edit, tree],
+                        &moves,
                         source,
-                        entry,
-                        &bytes,
-                        Operation::span(&bytes, *range)?,
-                        text.as_bytes(),
+                        start..start + range.count,
                     )?;
-                    tree = result;
-                    steps.push(Step::change(source.clone(), Some(written)));
+                    continue;
                 }
                 Operation::Rename { to, .. } => {
-                    steps.push(Step::Rename(paths(to)));
                     ensure!(target.is_none(), "destination already exists");
                     tree = self.set_file(tree, source, None)?;
                     tree = self.set_file(tree, to, Some(entry))?;
+                    paths(to).into()
                 }
                 Operation::Move {
                     range, to, before, ..
@@ -232,19 +236,6 @@ impl Workspace {
                         &bytes,
                         *range,
                     )?;
-                    let count = u64::try_from(
-                        bytes[span.clone()].split_inclusive(|&b| b == b'\n').count(),
-                    )?;
-                    let gap = u64::try_from(*before)?;
-                    steps.push(Step::Move(Transfer {
-                        original: None,
-                        paths: paths(to),
-                        start: u64::try_from(range.start)?,
-                        count,
-                        before: gap,
-                        replaced: 0,
-                        output: Some(origin_shared::object::work::Span { start: gap, count }),
-                    }));
                     let (dest, content) = if target.is_some() {
                         Self::editable(&self.store, tree, to)?
                     } else {
@@ -263,10 +254,22 @@ impl Workspace {
                             count: 0,
                         },
                     )?;
-                    (tree, _) = self.splice(tree, to, dest, &content, gap, &bytes[span.clone()])?;
-                    (tree, _) = self.splice(tree, source, entry, &bytes, span, &[])?;
+                    let count = u64::try_from(Self::offsets(&bytes[span.clone()]).len() - 1)?;
+                    tree = self.splice(tree, to, dest, &content, gap, &bytes[span.clone()])?;
+                    tree = self.splice(tree, source, entry, &bytes, span, &[])?;
+                    let [source, output] = [range.start, *before]
+                        .map(|start| u64::try_from(start).map(|start| Span { start, count }));
+                    Transfer {
+                        paths: paths(to),
+                        source: source?,
+                        output: output?,
+                    }
+                    .into()
                 }
-            }
+            };
+            moves = self
+                .store
+                .follow_moves([copy.files, before_edit, tree], &moves, &step)?;
         }
         ensure!(tree != copy.files, "unchanged plan");
         let encoded = serde_json::to_vec(plan)?;
@@ -275,25 +278,7 @@ impl Workspace {
             self.store.root().join("operations").join(id.to_hex()),
             &encoded,
         )?;
-        if !repeated.is_empty() {
-            let mut transferred = BTreeSet::new();
-            steps.retain(|step| {
-                let paths = match step {
-                    Step::Rename(paths) => paths,
-                    Step::Move(t) => &t.paths,
-                    _ => return false,
-                };
-                if repeated.contains(&paths.from) || repeated.contains(&paths.to) {
-                    return false;
-                }
-                transferred.extend([paths.from.clone(), paths.to.clone()]);
-                true
-            });
-            let mut writes = self.writes(copy.files, tree)?;
-            writes.retain(|step| !matches!(step, Step::Write(Write { path, .. }) | Step::Delete(path) if transferred.contains(path)));
-            steps.extend(writes);
-        }
-        self.commit_edit(copy, tree, id, steps)?;
+        self.commit_edit(copy, tree, id, moves)?;
         Ok(id)
     }
 
@@ -305,7 +290,7 @@ impl Workspace {
         bytes: &[u8],
         span: Range<usize>,
         replacement: &[u8],
-    ) -> Result<(TreeId, TreeEntry)> {
+    ) -> Result<TreeId> {
         ensure!(
             !replacement.contains(&0)
                 && (replacement.is_empty()
@@ -317,6 +302,6 @@ impl Workspace {
             EncodedObject::blob(&[&bytes[..span.start], replacement, &bytes[span.end..]].concat());
         entry.id = blob.id();
         self.store.write_all(&[blob])?;
-        Ok((self.set_file(tree, path, Some(entry))?, entry))
+        self.set_file(tree, path, Some(entry))
     }
 }

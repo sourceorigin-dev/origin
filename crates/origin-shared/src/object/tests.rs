@@ -85,7 +85,7 @@ pub(crate) fn sample_acceptance() -> Acceptance {
     .sign(&sample_key())
 }
 
-fn samples() -> [Object; 11] {
+fn samples() -> [Object; 10] {
     use super::work::{Choice, Paths, Recipe, Step, Transfer, Work};
     let plan = |steps| {
         Object::Revision(Revision {
@@ -119,16 +119,12 @@ fn samples() -> [Object; 11] {
             Step::Delete(RepoPath::new("deleted").expect("path")),
             Step::Rename(paths("old", "new")),
             Step::Move(Transfer {
-                original: None,
                 paths: paths("a", "b"),
-                start: 5,
-                count: 2,
-                before: 257,
-                replaced: 3,
-                output: Some(work::Span {
+                source: work::Span { start: 5, count: 2 },
+                output: work::Span {
                     start: 254,
                     count: 4,
-                }),
+                },
             }),
         ]),
         plan(vec![Step::Resolve(Choice {
@@ -138,7 +134,6 @@ fn samples() -> [Object; 11] {
             offset: 513,
             length: 7,
         })]),
-        plan(vec![Step::DeleteLines(write())]),
     ]
 }
 

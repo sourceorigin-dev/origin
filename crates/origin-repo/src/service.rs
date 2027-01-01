@@ -835,7 +835,7 @@ impl OriginService {
                     if let Work::Plan(recipe) = &revision.work {
                         for step in &recipe.steps {
                             let (path, expected) = match step {
-                                Step::Write(w) | Step::DeleteLines(w) => (&w.path, Some(w.entry)),
+                                Step::Write(w) => (&w.path, Some(w.entry)),
                                 Step::Delete(path) => (path, None),
                                 _ => continue,
                             };

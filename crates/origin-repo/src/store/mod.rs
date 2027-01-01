@@ -696,6 +696,26 @@ impl<P: Platform> Store<P> {
             .decode_as()
             .map_err(|source| StoreError::Decode { id, source })
     }
+
+    /// Reads `id`, calling `fetch` once if it is missing. Returns `None` if it
+    /// is missing after that too.
+    pub(crate) fn try_fetch<I: TypedId, E: From<StoreError>>(
+        &self,
+        id: I,
+        fetch: &mut impl FnMut(&[ObjectId]) -> Result<(), E>,
+    ) -> Result<Option<I::Record>, E> {
+        let id = id.into();
+        if !self.contains(id)? {
+            fetch(&[id])?;
+        }
+        let Some(object) = self.try_read(id)? else {
+            return Ok(None);
+        };
+        let record = object
+            .decode_as()
+            .map_err(|source| StoreError::Decode { id, source })?;
+        Ok(Some(record))
+    }
 }
 
 /// A group of objects written durably together. None of them is durable

@@ -104,19 +104,12 @@ file records just its path in a separate delete step. On push, Origin
 checks these entries and deletions against the snapshot.
 
 Renames and writes that follow a rename record the source and destination
-paths. A move records both paths, the number of source lines and the
-number of destination lines it replaced just before the gap. The latter
-is zero for an insertion. Move step tag `8` also records an optional
-one-based start and line count in the resulting file. The result can
-be longer or shorter than the source. A split can produce several move steps,
-each with its own source and output range. A missing output range
-means the reader cannot assume a unique destination.
-Readers and writers must agree on the move format. Earlier pre-0.1.0
-moves with step tag `3` have no migration.
-
-When a rebase follows a rename, the move also
-keeps the original pair of paths. A resolution references a byte range
-in the result.
+paths. A move, with step tag `8`, records both paths, then the one-based
+start and the count of its lines in the input, then the same for the
+result. The result can be longer or shorter than the source. A split can
+produce several move steps, each with its own lines. Earlier pre-0.1.0
+moves have no migration. A resolution references a byte range in the
+result.
 
 Upgrade the CLI, SDK, server and CI plugin together. The pre-0.1.0 recipes
 that stored path digests under tag `1` have no migration.
@@ -280,12 +273,15 @@ can break constructors and affect layout even when the syntax is valid.
 When one side renames a regular file within a directory and the other
 edits it, Origin carries the edit to the new name. The original blob
 must occur once in the base directory and once, with the same mode,
-under a vacant name on the renaming side. Origin skips this inference
-in directories with withheld paths and when merging recorded conflicts.
+under a vacant name on the renaming side. An edit follows a file to
+another directory if the revision [recorded the rename](#merge-moved-lines).
+Origin skips this inference in directories with withheld paths and when
+merging recorded conflicts.
 A delete and an unrelated addition with identical contents can look
 like a rename. Review the destination before landing.
 
-The line merge does not track moves. When the diff shows a move as a
+The line merge itself does not track moves. Without a
+[recorded move](#merge-moved-lines), when the diff shows a move as a
 deletion and an insertion, deleting the same line on the other side
 leaves the insertion in place. Repeated lines can also admit several
 alignments. Review the merged text when the position of a line matters.
@@ -856,13 +852,81 @@ Origin validates the batch before checkout and records one revision for
 the edits. Both kinds of plans produce an `origin.plan` statement whose
 attachment contains the printed digest. Push leaves this statement local
 if the user cannot annotate that kind on the remote. It describes
-provenance and grants no authority to run the plan. The revision records
-the input tree and normalized operations. Ordered edits that touch a
-path repeatedly become writes of the resulting files. Moves and renames
-on other paths retain their line positions or paths.
-The submitted JSON stays local in
-`.origin/operations`. Pass the digest to `origin apply` to replay the
-plan on a matching input, or share the JSON directly.
+provenance and grants no authority to run the plan. The submitted JSON
+stays local in `.origin/operations`. Pass the digest to `origin apply` to
+replay the plan on a matching input, or share the JSON directly.
+
+The revision records each renamed file, each moved block with its lines
+before and after, and a write or deletion for every other changed file.
+They are relative to the revision's base. If the plan moved nothing the
+base has, they are relative to the draft it started from.
+
+### Merge moved lines
+
+A revision records which files it renamed and which lines it moved, both
+relative to its base. Moves come from edit plans. Renames also come from
+saved files whose exact contents turn up at another path.
+
+Suppose you move a function from `parser.rs` to `syntax.rs` while another
+agent fixes a line inside it. Whoever lands second gets the fix in
+`syntax.rs`. The landing queue merges this way:
+
+1. Origin applies each side's renames and moves to the other side and to
+   the base. All three snapshots then have the same layout.
+2. It runs the ordinary three-way merge. Each moved line is compared with
+   its own earlier version, so edits inside a block combine and overlaps
+   conflict as usual, at the destination.
+3. The merged revision records the moves that are still its own.
+
+The landing queue also reads the moves of the revisions that landed since
+the base. An edit follows a function that several landings moved in turn.
+
+Later edits don't end a move. Origin finds the block again by comparing the
+snapshots before and after each edit. If you extend the block, insert
+lines above it or move part of it again, each surviving line keeps its
+original position in the base.
+
+A move needs one place on the other side. The merge leaves it out if the
+other side deleted the lines, moved them elsewhere, replaced the first or
+last one with more lines, added text at the same spot or replaced the lines
+on both sides of it. The whole destination file is then marked as
+conflicted. Inspect both files and run `origin resolve <path>`.
+
+Limits:
+
+- Origin sometimes forgets a move and merges the text as it stands. A
+  concurrent edit to those lines then conflicts in the old file, and a
+  concurrent deletion leaves them in the new one. This happens when:
+  - A later edit makes a moved line indistinguishable from an identical one.
+    A `replace` in the same plan as the move names its exact lines, so it
+    avoids this.
+  - Lines are rewritten and a different number of them results. Then only some
+    of those move, or another line moves in between them. Or the end of a
+    moved block is rewritten together with the lines next to it.
+  - The line was added since the base. Two workspaces on one draft, or a
+    change stacked on that draft, then miss the move, unless its plan started
+    from the last draft they shared, and neither it nor a later save moved lines
+    or renamed a file the base has.
+  - The lines move to a path whose own file the same change renamed.
+  - Both sides moved the line to different places, and someone chose one.
+  - The move reached the target when another target landed on it, or was made
+    on a target that later caught up with the one it lands on.
+- If a block lands next to a line identical to its first or last one, such
+  as a blank line, an edit or deletion of either can apply to the other. So it
+  can if the same change deleted that line and then expanded the block's end
+  into lines that include it.
+- If lines are replaced by as many others, Origin pairs them in order. A line
+  that replaced a moved line's neighbour can then move in its place.
+- Moves need full read access and a common base. A revision saved by someone
+  who can't read every file drops the moves its change had recorded.
+- A file that had a conflict can hold its markers, so Origin records moves from
+  or to it but applies no edits to them. If the other side changed the moved
+  lines, the destination conflicts. If the file was renamed, or the lines moved
+  within it, any change to it by the other side conflicts.
+- A line added right after a moved block travels with it if the block's last
+  line also ends the addition, such as a second function closing with `}`.
+- The merge compares text only. The target's checks decide whether the
+  result still works.
 
 ## The landing queue
 
@@ -1276,20 +1340,23 @@ the queue):
   evolve from revisions of its own change that the caller sees. So no one
   makes a change diverge with a root of their own, or becomes one of the
   change's creators, who may abandon it.
-- **Effects.** A revision's *effect* is each file it changes at paths its
-  writer may not write, from its base's entry to its own. A root must have no
-  effect. A successor must have exactly each predecessor's effect, and if it
-  sits on another change, its predecessors must sit on that same change. It
-  must also list, in its `core.conflict`, exactly its predecessors' unresolved
-  conflicts at those paths, including their recorded hunks. A root lists
-  those of the revision it is on. Only
-  a `core.conflict` may supersede a `core.conflict`, and once a revision's
-  listing is stored, it may not change at those paths. So a successor never
-  reverts, replaces or resolves someone else's edits, or adds a conflict,
-  where its writer may not write, and never brings in a stack that would land
-  with it. Rebasing onto a newer tip keeps the effect and the conflicts, so it
-  is refused if the new base changed a conflicted entry. Someone who takes a
-  change over edits only what they may write, and hands it on.
+- **Effects.** A revision's *effect* is each file it changes at paths its writer
+  may not write, from its base's entry to its own. A root must have no effect. A
+  successor must have exactly each predecessor's effect, and if it sits on
+  another change, its predecessors must sit on that same change. The same goes
+  for the moves it records: those from or to a path its writer may not write
+  must be each predecessor's, though it may leave some out. Otherwise the
+  landing queue, which reads and writes everything, would follow them for that
+  writer. It must also list, in its `core.conflict`, exactly its predecessors'
+  unresolved conflicts at those paths, including their recorded hunks. A root
+  lists those of the revision it is on. Only a `core.conflict` may supersede a
+  `core.conflict`, and once a revision's listing is stored, it may not change at
+  those paths. So a successor never reverts, replaces or resolves someone else's
+  edits, or adds a conflict, where its writer may not write, and never brings in
+  a stack that would land with it. Rebasing onto a newer tip keeps the effect
+  and the conflicts, so it is refused if the new base changed a conflicted
+  entry. Someone who takes a change over edits only what they may write, and
+  hands it on.
 - **Content.** A revision may only hold content the caller supplies, or that
   a snapshot it refers to holds at the same path (`Store::unsupplied`), so no
   one reads a file by placing its id where they may read.
@@ -2157,12 +2224,13 @@ Run the repository's normal checks on the result before landing.
 ## Testing and benchmarks
 
 Run the merge benchmarks with
-`cargo bench --locked -p origin-src --bench land -- 'carry_merged|relocate_reversed|replay_|rename_and_edit|rust_'`.
+`cargo bench --locked -p origin-src --bench land -- 'carry_merged|relocate_reversed|replay_|rename_and_edit|rust_|recorded_|split_move'`.
 Use a local filesystem. On tmpfs the measurements exclude most disk
 latency. The replay cases time a fresh CLI process, including checkout,
 with undo outside the timed interval. The carry cases isolate the update
 after the merge has built its position index. The rename and Rust cases
 time the tree merge, excluding fixture construction and persistence.
+The recorded and split cases time a merge that follows moved lines.
 
 - **Unit and integration tests** cover each module.
 - **End-to-end tests** run the `origin` binary in temporary directories, over

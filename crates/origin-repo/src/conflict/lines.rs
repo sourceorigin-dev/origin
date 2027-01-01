@@ -9,13 +9,38 @@ use similar::{Algorithm, DiffTag, capture_diff_slices};
 use super::{Conflicts, identity::Origin};
 
 /// One side's replacement of a base range, possibly empty on either side.
-struct Edit {
+pub(crate) struct Edit {
     side: usize,
     base: Range<usize>,
     new: Range<usize>,
 }
 
 impl Edit {
+    /// Returns the index in `side` of each base line, or of the line that
+    /// replaced it. `None` if the line was deleted, its replacement has another
+    /// number of lines, or it could be the deleted one of several identical
+    /// lines.
+    pub(crate) fn positions(base: &[&[u8]], side: &[&[u8]]) -> Vec<Option<usize>> {
+        let matches = |base: &[&[u8]], side: &[&[u8]]| {
+            let mut positions = vec![None; base.len()];
+            for op in capture_diff_slices(Algorithm::Myers, base, side) {
+                if op.old_range().len() == op.new_range().len() {
+                    for (old, new) in op.old_range().zip(op.new_range()) {
+                        positions[old] = Some(new);
+                    }
+                }
+            }
+            positions
+        };
+        let [old, new] = [base, side].map(|lines| lines.iter().rev().copied().collect::<Vec<_>>());
+        let backward = matches(&old, &new);
+        matches(base, side)
+            .into_iter()
+            .zip(backward.into_iter().rev())
+            .map(|(first, last)| first.filter(|i| last == Some(side.len() - 1 - i)))
+            .collect()
+    }
+
     fn between<const N: usize>(base: &[&[u8]], sides: [&[&[u8]]; N]) -> Vec<Self> {
         let mut edits: Vec<Self> = Vec::new();
         for (side, lines) in sides.into_iter().enumerate() {

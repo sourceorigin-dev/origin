@@ -18,7 +18,7 @@
 mod identity;
 mod lines;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use origin_os::Platform;
 use origin_shared::landing::{Blocked, ConflictHunk, LineRange};
@@ -32,7 +32,7 @@ use crate::store::{Store, StoreError};
 use crate::tree::{Merge, Snapshots};
 
 pub(crate) use identity::{Locations, Origin};
-pub(crate) use lines::{LineEdits, Render, TextMerge};
+pub(crate) use lines::{Edit, LineEdits, Render, TextMerge};
 
 /// A path a merge left conflicted, and the entry it wrote there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,7 +181,7 @@ impl Conflicts {
         resolved
     }
 
-    fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    pub(crate) fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
         bytes.split_inclusive(|&byte| byte == b'\n')
     }
 
@@ -204,6 +204,16 @@ impl Conflicts {
         side(marked, theirs);
         marked
             .extend_from_slice(format!("{}{} [origin:{id}]\n", Self::THEIRS, labels[1]).as_bytes());
+    }
+
+    /// Drops the line ranges of the conflicts at `paths`, so each covers its
+    /// whole file.
+    pub(crate) fn forget_lines(&mut self, paths: &BTreeSet<RepoPath>) {
+        for entry in &mut self.0 {
+            if paths.contains(&entry.path) {
+                entry.hunks.clear();
+            }
+        }
     }
 
     fn payload(&self) -> EncodedObject {
