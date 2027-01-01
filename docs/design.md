@@ -826,8 +826,7 @@ damage through `tracing`. Both `origin` and `origin-ci` send warnings to stderr.
 
 ## Plugins
 
-Plugins only use the public `OriginService` API, over HTTP or in-process. A
-plugin can do nothing the API can't, which keeps the API complete.
+Plugins use the public CLI or the `OriginService` API over HTTP or in-process.
 
 - **Workers** are long-running processes with a scoped credential. They
   subscribe to events and issue statements. Examples: a CI runner, a review
@@ -840,7 +839,14 @@ plugin can do nothing the API can't, which keeps the API complete.
   `"$ORIGIN_BIN" record`, which records the draft and prints the revision and
   who authors records there.
 
-Official plugins live in `apps/origin-<name>`. The first is `origin-ci`:
+Official plugins live in `apps/origin-<name>`. The `origin merge-rust` tool
+reads `origin conflicts --json`, checks independent same-line insertions
+for distinct names in Rust syntax, and pipes each accepted file to
+`origin resolve --stdin`. Use `--dry-run` to print the paths it can
+resolve. Only the tool needs a Rust parser. Its revisions follow the
+ordinary review, permissions and CI rules.
+
+The `origin-ci` plugin has two modes:
 - **Tool mode:** `origin ci run [<rev>]` checks a revision as the user.
   `origin ci exec <name> [--rev <rev>] -- <command...>` runs a command as
   the check `ci.<name>` the same way, even if a result covers it.
