@@ -427,7 +427,7 @@ impl Workspace {
         with: Vec<EncodedObject>,
         revision: &EncodedObject,
     ) -> Result<(Conflicts, Vec<Vec<EncodedObject>>), WorkspaceError> {
-        self.write(&[merge.files.into_iter().chain(merge.trees).collect()])?;
+        self.write(&[merge.objects])?;
         let conflicts = working_copy.conflicts.clone();
         let conflicts = conflicts
             .remaining(&self.store, merge.tree)?

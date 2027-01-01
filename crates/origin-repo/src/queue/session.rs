@@ -161,7 +161,7 @@ impl<P: Platform> Session<'_, '_, P> {
                 source: Source::Revision(id),
                 subject: RecordId::Revision(id),
                 state: merge.tree,
-                trees: merge.trees,
+                trees: merge.objects,
                 revision: None,
             });
         }
@@ -183,7 +183,7 @@ impl<P: Platform> Session<'_, '_, P> {
             source: Source::Revision(rebased_id),
             subject: RecordId::Revision(rebased_id),
             state: merge.tree,
-            trees: merge.trees,
+            trees: merge.objects,
             revision: Some(rebased),
         })
     }
