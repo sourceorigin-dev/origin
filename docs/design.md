@@ -997,6 +997,32 @@ change through the normal queue. The original changes remain independent.
 
 This command requires full read access.
 
+### Measure merge quality
+
+Merge files of a real history again, and compare the results:
+
+```sh
+just replay-merges
+```
+
+It reads 600 merges of Cargo's history at a fixed commit, which it downloads
+once to the target directory. It never checks out or runs that code. From each
+merge of two commits with one merge base, it takes the text files that both
+sides edited, and merges each one alone. Files a side added, renamed or deleted
+are left out.
+
+For Origin and for `git merge-file`, it prints how many files came out as they
+were committed, otherwise, or left to decide. It fails if Origin:
+
+- merges a file differently the second time, or with the sides swapped;
+- merges a file cleanly into something else than both what was committed and
+  what git makes;
+- merges fewer files as they were committed than git does.
+
+CI and `just check-changed` run it when a change can affect merges. A match
+shows that the bytes are the same. Only a project's own checks can tell whether
+the merged program works.
+
 ## The landing queue
 
 The service behind every API call, `OriginService`, lives as long as its
