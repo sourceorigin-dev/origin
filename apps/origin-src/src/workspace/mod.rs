@@ -42,7 +42,7 @@ use std::sync::OnceLock;
 
 use origin_os::{LockMode, LockedFile, Native};
 use origin_shared::api::{LogQuery, RevisionEntry, Revisions};
-use origin_shared::object::work::Work;
+use origin_shared::object::work::{Recipe, Work};
 use origin_shared::{
     AcceptanceId, AttachmentId, Base, ChangeId, Digest, EncodedObject, Kind, ObjectKind, Principal,
     Record, RecordId, RepoPath, Revision, RevisionId, Source, Statement, StatementId, TargetId,
@@ -65,7 +65,7 @@ use crate::remote::{Remote, RemoteError, RemoteUrl};
 use crate::service::{Caller, Node, OriginService, ServiceError};
 use crate::store::{Store, StoreError};
 use crate::sync::SyncError;
-use crate::tree::{FileChange, Moves, OnConflict};
+use crate::tree::{FileChange, Merge, Moves, OnConflict};
 use crate::worktree::{CloneSource, SnapshotError, StatCache, Worktree};
 
 /// A working copy and its repository.
@@ -1261,19 +1261,20 @@ impl Workspace {
         Ok(())
     }
 
-    /// Merges two snapshots and their conflicts against `base`, writes the
-    /// resulting objects and returns the merged tree ID and unresolved conflicts.
-    /// An inherited block stays a unit even when one side accepted it after
-    /// editing it. Only an intact copy of that version inherits the resolution.
+    /// Merges two snapshots with their conflicts, calling `merge` with the
+    /// snapshots and how to mark overlaps. Writes the resulting objects and
+    /// returns the merge with every unresolved conflict. An inherited block
+    /// stays a unit even when one side accepted it after editing it. With
+    /// `share_resolutions`, an intact copy of that version inherits the resolution.
     /// Fails if a required object cannot be read, decoded or written.
     fn merge_work(
         &self,
-        base: Option<TreeId>,
         inherited: &Conflicts,
         share_resolutions: bool,
         sides: [(TreeId, Conflicts); 2],
         labels: [&str; 2],
-    ) -> Result<(TreeId, Conflicts), WorkspaceError> {
+        merge: impl FnOnce([TreeId; 2], OnConflict<'_>) -> Result<Merge, WorkspaceError>,
+    ) -> Result<Merge, WorkspaceError> {
         let [(ours, left), (theirs, right)] = sides;
         let prepare = |tree, conflicts: &Conflicts| -> Result<_, WorkspaceError> {
             let mut accepted = inherited.clone().after_edit(&self.store, tree)?;
@@ -1283,12 +1284,8 @@ impl Workspace {
         };
         let (a, accepted_left) = prepare(ours, &left)?;
         let (b, accepted_right) = prepare(theirs, &right)?;
-        let merge = self.store.merge_moved(
-            base,
-            [ours, theirs],
-            [&Moves::default(); 2],
-            OnConflict::Mark(labels, [inherited, &a, &b]),
-        )?;
+        let mode = OnConflict::Mark(labels, [inherited, &a, &b]);
+        let mut merge = merge([ours, theirs], mode)?;
         self.write(std::slice::from_ref(&merge.objects))?;
         let shared = if share_resolutions {
             inherited
@@ -1302,15 +1299,17 @@ impl Workspace {
                 conflicts.remove(&accepted.intact(&self.store, merge.tree)?);
             }
         }
-        Ok((merge.tree, conflicts.with(merge.conflicts)))
+        merge.conflicts = conflicts.with(merge.conflicts);
+        Ok(merge)
     }
 
-    /// `origin converge <change>`: ends a change's divergence with a revision that
-    /// evolves from all its heads. It merges their files one by one, from the latest
-    /// revision they all evolve from, and keeps the base and description of the
-    /// working copy if it is one of the heads, or else of the newest head. Where
-    /// the merge leaves unresolved paths, the revision gets a `core.conflict` (see
-    /// [`conflict`](crate::conflict)).
+    /// `origin converge <change>`: ends a change's divergence with a revision
+    /// that evolves from all its heads. It merges their files from the latest
+    /// revision they all evolve from. If one of them is based directly on a
+    /// target and the others on it or a stack on it, it first rebases them onto
+    /// the newest of their bases. It keeps the description, and otherwise the
+    /// base, of the working copy if it is one of the heads, or else of the
+    /// newest head. Unresolved paths get a [`conflict`](crate::conflict).
     ///
     /// # Errors
     ///
@@ -1328,38 +1327,97 @@ impl Workspace {
         } else {
             heads[heads.len() - 1]
         };
-        let kept_revision: Revision = self.store.get(kept)?;
         let records: Vec<_> = heads.iter().copied().map(RecordId::Revision).collect();
         self.need(&records)?;
-        let (base, inherited, ancestor_base) = self.merge_base(&heads, &mut working_copy.index)?;
-        let others = heads
+        let index = &mut working_copy.index;
+        let (mut base, inherited, fork) = self.merge_base(&heads, index)?;
+        let mut revisions = vec![(kept, self.store.get(kept)?)];
+        for &head in heads.iter().filter(|&&head| head != kept) {
+            revisions.push((head, self.store.get(head)?));
+        }
+        let bases = revisions
             .iter()
-            .copied()
-            .filter(|&head| head != kept)
-            .map(|head| self.store.get(head).map(|revision| (head, revision)))
-            .collect::<Result<Vec<_>, _>>()?;
-        let share_resolutions = ancestor_base == Some(kept_revision.base)
-            && others.iter().all(|(_, r)| r.base == kept_revision.base);
+            .map(|(_, r)| r)
+            .chain(&fork)
+            .map(|r| r.base);
+        let tip = self.newest(bases)?;
+        let level = |index: &mut Index, revision: Revision, conflicts| match tip {
+            Some(tip) if revision.base != Base::Acceptance(tip) => {
+                self.rebase_revision(index, revision, conflicts, tip)
+            }
+            _ => Ok((revision, conflicts, Moves::default())),
+        };
+        let shared = base;
+        let (fork, inherited, below) = match fork {
+            Some(fork) => {
+                let (fork, inherited, below) = level(index, fork, inherited)?;
+                base = Some(fork.snapshot);
+                (Some(fork), inherited, below)
+            }
+            None => (None, inherited, Moves::default()),
+        };
+        let mut sides = Vec::new();
+        for (head, revision) in revisions {
+            let conflicts = self.conflicts(index, head, &revision)?;
+            let (revision, conflicts, _) = level(index, revision, conflicts)?;
+            let mut moves = self.moves_since(base, fork.as_ref(), &revision)?;
+            if let (Some(shared), Some(base), true) = (shared, base, moves.is_empty()) {
+                let direct = self.store.moves_of(&revision, shared);
+                if !direct.is_empty() {
+                    let trees = [revision.snapshot, shared, base];
+                    moves = self
+                        .store
+                        .follow_first(trees, &direct.inverse(), &below)?
+                        .inverse();
+                }
+            }
+            sides.push((head, revision, conflicts, moves));
+        }
+        let (_, kept_revision, mut conflicts, mut moves) = sides.remove(0);
+        let share_resolutions = fork.as_ref().map(|fork| fork.base) == Some(kept_revision.base)
+            && sides.iter().all(|(_, r, ..)| r.base == kept_revision.base);
         let mut snapshot = kept_revision.snapshot;
-        let mut conflicts = self.conflicts(&mut working_copy.index, kept, &kept_revision)?;
-        for (merged_heads, (head, revision)) in others.into_iter().enumerate() {
+        for (merged_heads, (head, revision, theirs, incoming)) in sides.into_iter().enumerate() {
             let ours = if merged_heads == 0 {
                 kept.short()
             } else {
                 "merged heads".to_owned()
             };
-            let theirs = self.conflicts(&mut working_copy.index, head, &revision)?;
-            (snapshot, conflicts) = self.merge_work(
-                base,
+            let merge = self.merge_work(
                 &inherited,
                 share_resolutions,
                 [(snapshot, conflicts), (revision.snapshot, theirs)],
                 [&ours, &head.short()],
+                |sides, mode| {
+                    let moves = [&moves, &incoming];
+                    Ok(self.store.merge_moved(base, sides, moves, mode)?)
+                },
             )?;
+            moves = match base {
+                Some(base) => self.store.follow_moves(
+                    [base, snapshot, merge.tree],
+                    &moves,
+                    &merge.moves[1],
+                )?,
+                None => Moves::default(),
+            };
+            (snapshot, conflicts) = (merge.tree, merge.conflicts);
+        }
+        let input = self.base_tree(kept_revision.base)?;
+        if let Some(base) = base {
+            let before = fork.map(|fork| self.store.moves_of(&fork, input));
+            let trees = [input, base, snapshot];
+            moves = self
+                .store
+                .follow_moves(trees, &before.unwrap_or_default(), &moves)?;
         }
         let revision = Revision {
             timestamp: self.store.now(),
-            work: Work::Snapshot,
+            work: self.work(
+                [input, snapshot],
+                &moves.widened(&conflicts),
+                Recipe::snapshot_digest(snapshot),
+            )?,
             predecessors: heads.clone(),
             snapshot,
             author: self.config.user(),
@@ -1383,6 +1441,53 @@ impl Workspace {
             Self::print_conflicts(&conflicts);
         }
         Ok(())
+    }
+
+    /// Returns the newest of `bases`, or `None` if they are on different targets
+    /// or all are revisions. A revision counts as the acceptance its stack is on.
+    fn newest(
+        &self,
+        bases: impl Iterator<Item = Base>,
+    ) -> Result<Option<AcceptanceId>, WorkspaceError> {
+        let mut newest: Option<(u64, AcceptanceId, TargetId)> = None;
+        let mut direct = false;
+        for mut base in bases {
+            direct |= matches!(base, Base::Acceptance(_));
+            let id = loop {
+                match base {
+                    Base::Acceptance(id) => break id,
+                    Base::Revision(id) => base = self.store.get(id)?.base,
+                }
+            };
+            let acceptance = self.store.get(id)?;
+            let (seq, target) = (acceptance.body().seq, acceptance.body().target);
+            if newest.is_some_and(|(_, _, other)| other != target) {
+                return Ok(None);
+            }
+            newest = newest.max(Some((seq, id, target)));
+        }
+        Ok(newest.filter(|_| direct).map(|(_, id, _)| id))
+    }
+
+    /// Returns what moved from `start`, the snapshot of `fork` if there is one,
+    /// to `head`. Empty without `start` or if the bases of `fork` and `head`
+    /// differ.
+    fn moves_since(
+        &self,
+        start: Option<TreeId>,
+        fork: Option<&Revision>,
+        head: &Revision,
+    ) -> Result<Moves, WorkspaceError> {
+        let Some(start) = start.filter(|_| fork.is_none_or(|fork| fork.base == head.base)) else {
+            return Ok(Moves::default());
+        };
+        let base = self.base_tree(head.base)?;
+        let before = fork.map(|fork| self.store.moves_of(fork, base).inverse());
+        Ok(self.store.follow_moves(
+            [start, base, head.snapshot],
+            &before.unwrap_or_default(),
+            &self.store.moves_of(head, base),
+        )?)
     }
 
     /// Returns the plan, named by `digest`, of a revision that turned `input`
@@ -1428,8 +1533,8 @@ impl Workspace {
     /// Returns the snapshot to merge `heads`, revisions of one change, from: the
     /// snapshot of the newest revision they all evolve from. If several such
     /// revisions exist and none evolves from another, returns their
-    /// [merge](Ancestry::merge_base). Returns the recorded conflicts and base
-    /// of a single best common ancestor, and neither a tree nor conflicts
+    /// [merge](Ancestry::merge_base). Returns a single best common ancestor and
+    /// its recorded conflicts too, and neither a tree nor conflicts
     /// if the heads share no revision. Fetches missing snapshots as needed.
     /// Fails if a revision, snapshot or conflict record cannot be read or
     /// the merge fails.
@@ -1437,19 +1542,17 @@ impl Workspace {
         &self,
         heads: &[RevisionId],
         index: &mut Index,
-    ) -> Result<(Option<TreeId>, Conflicts, Option<Base>), WorkspaceError> {
+    ) -> Result<(Option<TreeId>, Conflicts, Option<Revision>), WorkspaceError> {
         let ancestry = Ancestry::walk(heads, |id| {
             let revision: Revision = self.store.get(id)?;
             Ok::<_, StoreError>((revision.predecessors, revision.snapshot))
         })?;
         let groups: Vec<_> = heads.iter().map(std::slice::from_ref).collect();
         if let [id] = ancestry.best_common(&groups)[..] {
-            let base = Base::Revision(id);
-            return Ok((
-                Some(self.base_tree(base)?),
-                self.base_conflicts(index, base)?,
-                Some(self.store.get(id)?.base),
-            ));
+            self.need(&[RecordId::Revision(id)])?;
+            let fork = self.store.get(id)?;
+            let conflicts = self.conflicts(index, id, &fork)?;
+            return Ok((Some(fork.snapshot), conflicts, Some(fork)));
         }
         let tree = ancestry.merge_base(&self.store, heads, |id| {
             self.need(&[RecordId::Revision(id)])

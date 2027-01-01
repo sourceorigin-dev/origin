@@ -402,6 +402,17 @@ impl Workspace {
         }
     }
 
+    /// Fetches the records `ids` if the repository has a remote.
+    pub(super) fn need_records(
+        &self,
+        ids: &[origin_shared::ObjectId],
+    ) -> Result<(), WorkspaceError> {
+        if let Some(remote) = self.remote()? {
+            self.sync(remote).need_records(ids)?;
+        }
+        Ok(())
+    }
+
     /// Fetches the snapshots of `records`, revisions and acceptances, that the
     /// repository lacks, if it has a remote, since a clone only holds the snapshots
     /// it read. Skips what the working copy's revision and its base already hold.

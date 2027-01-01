@@ -1545,14 +1545,15 @@ fn converge_keeps_edits_outside_new_and_inherited_conflict_blocks() {
     repo.workspace(&other, &["--change", &change]);
     repo.ok(&["land", &upstream]);
     repo.ok(&["pull"]);
-    let marked = repo.read("shared");
 
     fs::write(other.join("shared"), "local\nextra\n").expect("`fs::write()` succeeds");
     repo.ok_in(&other, &["describe", "Work"]);
     repo.ok_in(&other, &["converge", &change]);
-    assert_eq!(
-        fs::read_to_string(other.join("shared")).expect("`fs::read_to_string()` succeeds"),
-        format!("{marked}extra\n")
+    let marked = fs::read_to_string(other.join("shared")).expect("`fs::read_to_string()` succeeds");
+    assert_eq!(marked.matches("<<<<<<<").count(), 1, "{marked}");
+    assert!(
+        marked.contains("local\nextra\n=======\nupstream\n"),
+        "{marked}"
     );
     assert!(
         repo.fails_in(&other, &["land"])
@@ -1561,8 +1562,7 @@ fn converge_keeps_edits_outside_new_and_inherited_conflict_blocks() {
 
     let third = dir.path().join("third");
     repo.workspace(&third, &["--change", &change]);
-    fs::write(other.join("shared"), format!("before\n{marked}extra\n"))
-        .expect("`fs::write()` succeeds");
+    fs::write(other.join("shared"), format!("before\n{marked}")).expect("`fs::write()` succeeds");
     repo.ok_in(&other, &["describe", "Insert before the block"]);
     fs::write(third.join("shared"), format!("{marked}after\n")).expect("`fs::write()` succeeds");
     repo.ok_in(&third, &["describe", "Edit after the block"]);
@@ -2634,4 +2634,78 @@ fn a_move_waiting_for_checks_still_conflicts_with_a_later_deletion() {
     repo.ok(&["annotate", "@", "ci.test", "--pass"]);
     assert!(repo.ok(&["land"]).contains("on main #3"));
     assert!(repo.ok(&["land", &mover]).contains("conflicts in dst"));
+}
+
+#[test]
+fn edits_follow_each_fragment_of_a_move_across_saves_and_landings() {
+    for move_first in [false, true] {
+        let repo = Repo::new();
+        repo.write("src", "head\na1\na2\na3\nb1\nb2\nb3\nc1\nc2\nc3\ntail\n");
+        repo.write("dest", "first\nlast\n");
+        repo.ok(&["land"]);
+        let mover = repo.change();
+        repo.ok(&["new", "--on", "main"]);
+        let peer = repo.change();
+        repo.write("src", "head\na1\nA\na3\nb1\nB\nmore\nb3\nc1\nC\nc3\ntail\n");
+        repo.ok(&["record"]);
+        repo.ok(&["edit", &mover]);
+        repo.apply_operations(serde_json::json!([
+            {"op":"move","from":"src","range":{"start":2,"count":9},"to":"dest","before":2}
+        ]));
+        if move_first {
+            repo.ok(&["land"]);
+        }
+        repo.apply_operations(serde_json::json!([
+            {"op":"move","from":"dest","range":{"start":5,"count":3},"to":"other","before":1}
+        ]));
+        if move_first {
+            repo.ok(&["land"]);
+            repo.ok(&["edit", &peer]);
+        } else {
+            repo.ok(&["land", &peer]);
+        }
+        let result = repo.ok(&["pull"]);
+        assert!(!result.contains("Conflicts:"), "{result}");
+        assert_eq!(repo.read("src"), "head\ntail\n");
+        assert_eq!(repo.read("dest"), "first\na1\nA\na3\nc1\nC\nc3\nlast\n");
+        assert_eq!(repo.read("other"), "b1\nB\nmore\nb3\n");
+    }
+}
+
+#[test]
+fn recorded_transfers_carry_edits_through_pull_and_direct_landing() {
+    for (pull, block) in [(true, "start\nfixed\nend\n"), (false, "start\nend\n")] {
+        let repo = Repo::new();
+        repo.write("parser", "header\nstart\noriginal\nend\nfooter\n");
+        repo.write("name", "initial\n");
+        repo.ok(&["land"]);
+        let first = repo.change();
+        repo.write("parser", &format!("header\n{block}footer\n"));
+        repo.write("name", "changed\n");
+        repo.ok(&["new", "--on", "main"]);
+        repo.apply_operations(serde_json::json!([
+            {"op":"move","from":"parser","range":{"start":2,"count":3},"to":"lib/syntax","before":1},
+            {"op":"rename","from":"name","to":"lib/name"}
+        ]));
+        repo.ok(&["describe", "move parser"]);
+        if !pull {
+            let mover = repo.change();
+            repo.ok(&["new", "--on", "main"]);
+            repo.write("other", "unrelated\n");
+            let other = repo.change();
+            repo.ok(&["new", "--on", "main"]);
+            repo.ok(&["combine", &mover, &other]);
+        }
+        repo.ok(&["land", &first]);
+        if pull {
+            repo.ok(&["pull"]);
+        }
+        repo.ok(&["land"]);
+        assert_eq!(repo.read("parser"), "header\nfooter\n");
+        assert_eq!(repo.read("lib/syntax"), block);
+        assert_eq!(repo.read("lib/name"), "changed\n");
+        if !pull {
+            assert_eq!(repo.read("other"), "unrelated\n");
+        }
+    }
 }
