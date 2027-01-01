@@ -176,8 +176,13 @@ points that mattered, not every command run while editing.
 
 ### Conflicts
 
-When a merge (`converge` or `pull`) leaves both sides' changes to the same file,
-the file gets conflict markers. The new revision gets a `core.conflict`
+Landing, pulling and converging combine independent edits to the same
+regular text file by line. Two edits merge independently if an
+unchanged line between them appears in neither side’s edits. Otherwise,
+the sides must agree on the combined region. Line endings count.
+For overlapping edits, pull and converge keep independent edits and mark
+the disputed lines. Binary files, incompatible types and missing inputs
+conflict at the file level. The new revision gets a `core.conflict`
 statement listing each conflicted path and the exact content written there.
 
 - A path is resolved once a later revision has different content there, or

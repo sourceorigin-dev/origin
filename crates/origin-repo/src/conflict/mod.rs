@@ -18,6 +18,8 @@
 //! that entry there. Binary files, carrying paths forward and the landing queue's
 //! own statement are in `docs/design.md`, under "Conflicts".
 
+mod lines;
+
 use origin_os::Platform;
 use origin_shared::{
     EncodedObject, Kind, ObjectId, Principal, RecordId, RepoPath, Revision, Statement, StatementId,
@@ -115,6 +117,16 @@ impl Conflicts {
             return None;
         }
         let mut marked = Vec::with_capacity(ours.len() + theirs.len() + 64);
+        Self::write_markers(&mut marked, ours, theirs, labels);
+        Some(marked)
+    }
+
+    pub(crate) fn write_markers(
+        marked: &mut Vec<u8>,
+        ours: &[u8],
+        theirs: &[u8],
+        labels: [&str; 2],
+    ) {
         let side = |marked: &mut Vec<u8>, content: &[u8]| {
             marked.extend_from_slice(content);
             if !content.is_empty() && !content.ends_with(b"\n") {
@@ -122,11 +134,10 @@ impl Conflicts {
             }
         };
         marked.extend_from_slice(format!("{}{}\n", Self::OURS, labels[0]).as_bytes());
-        side(&mut marked, ours);
+        side(marked, ours);
         marked.extend_from_slice(format!("{}\n", Self::BETWEEN).as_bytes());
-        side(&mut marked, theirs);
+        side(marked, theirs);
         marked.extend_from_slice(format!("{}{}\n", Self::THEIRS, labels[1]).as_bytes());
-        Some(marked)
     }
 
     /// Builds the `core.conflict` statement about `subject` from `issuer`, and

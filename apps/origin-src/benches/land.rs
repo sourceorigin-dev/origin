@@ -81,6 +81,10 @@ impl Repo {
     /// Writes a change made on `base`, a tip of `main`, that adds the file
     /// `file-<n>`.
     fn change(&self, n: usize, base: AcceptanceId) -> ChangeId {
+        self.edit(n, base, format!("file-{n}"), &format!("fn f{n}() {{}}\n"))
+    }
+
+    fn edit(&self, n: usize, base: AcceptanceId, name: String, text: &str) -> ChangeId {
         let mut tree: Tree = self
             .store
             .get(
@@ -91,9 +95,9 @@ impl Repo {
                     .state,
             )
             .expect("`get()` succeeds");
-        let content = EncodedObject::blob(format!("fn f{n}() {{}}\n").as_bytes());
+        let content = EncodedObject::blob(text.as_bytes());
         tree.insert(
-            EntryName::new(format!("file-{n}")).expect("the file name is valid"),
+            EntryName::new(name).expect("the file name is valid"),
             TreeEntry {
                 kind: EntryKind::File,
                 id: content.id(),
@@ -166,6 +170,33 @@ fn land_rebased(bencher: Bencher<'_, '_>) {
         .with_inputs(|| {
             n += 1;
             repo.change(n, first)
+        })
+        .bench_local_values(|change| repo.land(change));
+}
+
+/// Lands one edit in a 1,000-line file or every tenth line in a 64,000-line
+/// file after another line changed on the tip.
+#[divan::bench(args = [1_000, 64_000], sample_count = 50, sample_size = 1)]
+fn land_same_file(bencher: Bencher<'_, '_>, size: usize) {
+    let repo = Repo::new("[]");
+    let mut lines: Vec<_> = (0..size).map(|i| format!("line {i}\n")).collect();
+    let edit = |n, base, text: String| repo.edit(n, base, "shared".into(), &text);
+    repo.land(edit(0, repo.tip(), lines.concat()));
+    let mut n = 0;
+    bencher
+        .with_inputs(|| {
+            let base = repo.tip();
+            n += 1;
+            let mut concurrent = lines.clone();
+            concurrent[105] = format!("first {n}\n");
+            repo.land(edit(2 * n, base, concurrent.concat()));
+            let stride = if size == 1_000 { size } else { 10 };
+            for i in (0..size).step_by(stride) {
+                lines[i] = format!("second {n} line {i}\n");
+            }
+            let change = edit(2 * n + 1, base, lines.concat());
+            lines[105].clone_from(&concurrent[105]);
+            change
         })
         .bench_local_values(|change| repo.land(change));
 }

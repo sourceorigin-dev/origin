@@ -181,3 +181,35 @@ fn marks_both_sides() {
     );
     assert_eq!(Conflicts::mark(b"\0binary", b"text", ["a", "b"]), None);
 }
+
+#[test]
+fn text_merges_keep_the_line_endings_and_uncontested_edits() {
+    let labels = ["left", "right"];
+    let merged = Conflicts::merge_text([b"a\r\nb\nc", b"A\r\nb\nc", b"a\r\nb\nC"], labels);
+    assert_eq!(merged, (b"A\r\nb\nC".to_vec(), false));
+    let merged = Conflicts::merge_text([b"a\nb\nc\n", b"A\nb\nleft\n", b"a\nb\nright\n"], labels);
+    assert_eq!(
+        merged,
+        (
+            b"A\nb\n<<<<<<< left\nleft\n=======\nright\n>>>>>>> right\n".to_vec(),
+            true
+        )
+    );
+}
+
+#[test]
+fn ambiguous_braces_cannot_disappear_or_double_in_a_clean_merge() {
+    let labels = ["left", "right"];
+    let (_, conflict) = Conflicts::merge_text(
+        [
+            b"}\n}\ne\ne\nb\n",
+            b"}\n}\n}\ne\ne\nb\n",
+            b"}\n}\n}\ne\nb\n",
+        ],
+        labels,
+    );
+    assert!(conflict);
+    let kept = b"a\n}\na\nf\n";
+    let (merged, conflict) = Conflicts::merge_text([b"}\na\n}\nf\n", kept, b"a\n}\nf\n"], labels);
+    assert!(conflict || merged == kept);
+}

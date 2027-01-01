@@ -17,6 +17,7 @@ origin-os.workspace = true
 origin-shared.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
+similar.workspace = true
 tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 toml.workspace = true

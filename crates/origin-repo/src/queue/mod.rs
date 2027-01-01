@@ -243,7 +243,7 @@ impl<'a, P: Platform> Queue<'a, P> {
             }
         }
         let merged = merged.encode();
-        let mut trees = merge.trees;
+        let mut trees = merge.objects;
         trees.push(description);
         session.submit(Candidate {
             kept_as: proposal.clone(),

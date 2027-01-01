@@ -131,7 +131,7 @@ impl<I: Copy + Eq + Hash + Ord> Ancestry<I> {
                 return Ok(MergeBase::Incomplete);
             };
             let merge = store.merge_bases(base, tree, self.snapshot(other, need)?)?;
-            store.write_all(&merge.trees)?;
+            store.write_all(&merge.objects)?;
             tree = merge.tree;
             merged.push(other);
         }

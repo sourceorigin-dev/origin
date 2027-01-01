@@ -1284,7 +1284,7 @@ impl Workspace {
                 self.store.get(head)?.snapshot,
                 [&ours, &head.short()],
             )?;
-            self.write(&[merge.files.into_iter().chain(merge.trees).collect()])?;
+            self.write(&[merge.objects])?;
             snapshot = merge.tree;
             merged = merged.with(merge.conflicts);
         }

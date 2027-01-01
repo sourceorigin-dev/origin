@@ -433,7 +433,7 @@ fn converging_cannot_smuggle_others_changes() {
         .expect("the trees merge");
     let (id, records) =
         Fixture::revision(5, "user:eve", base, vec![ada_head, eve_head], merged.tree);
-    let mut objects = merged.trees.clone();
+    let mut objects = merged.objects.clone();
     objects.extend(records.clone());
     assert_eq!(
         forbidden(fixture.put(&eve, objects)),
@@ -441,7 +441,7 @@ fn converging_cannot_smuggle_others_changes() {
     );
 
     repo.store
-        .write_all(&merged.trees)
+        .write_all(&merged.objects)
         .expect("the objects are stored");
     repo.store
         .write_all(&records)
