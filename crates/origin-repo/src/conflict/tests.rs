@@ -178,3 +178,45 @@ fn ambiguous_braces_cannot_disappear_or_double_in_a_clean_merge() {
     let (merged, conflict) = Conflicts::merge_text([b"}\na\n}\nf\n", kept, b"a\n}\nf\n"], labels);
     assert!(conflict || merged == kept);
 }
+
+#[test]
+fn moving_the_same_command_to_different_places_needs_review() {
+    let base = "setup\nkeep\npublish\nbuild\ntest\nlint\npackage\nsign\n";
+    let moved = "setup\nkeep\nbuild\ntest\npublish\nlint\npackage\nsign\n";
+    let end = "setup\nkeep\nbuild\ntest\nlint\npackage\nsign\npublish\n";
+    for (left, right) in [
+        (moved.to_owned(), end.to_owned()),
+        (
+            moved.replace("setup", "configure"),
+            end.replace("setup", "configure"),
+        ),
+        (
+            format!("{moved}publish\n"),
+            end.replace("setup", "configure"),
+        ),
+        (
+            format!("publish\n{moved}"),
+            end.replace("package", "publish\npackage"),
+        ),
+    ] {
+        let inputs = [base.as_bytes(), left.as_bytes(), right.as_bytes()];
+        assert!(Conflicts::merge_text(inputs, ["ours", "theirs"]).1);
+    }
+}
+
+#[test]
+fn moving_closing_lines_conflicts_with_removing_their_block() {
+    let check = |base: &[u8], moved: &[u8], unwrapped: &[u8]| {
+        assert!(Conflicts::merge_text([base, moved, unwrapped], ["ours", "theirs"]).1);
+    };
+    check(
+        b"setup\nprepare\nif ready; then\nif also; then\nbuild\nfi\nfi\ntest\nlint\ncheck\npackage\n",
+        b"configure\nprepare\nif ready; then\nif also; then\nbuild\ntest\nlint\ncheck\nfi\nfi\npackage\n",
+        b"setup\nprepare\nbuild\ntest\nlint\ncheck\npackage\n",
+    );
+    check(
+        b"if ready; then\nbuild\nfi\ntest\nlint\npackage\nif more; then\nfinish\nfi\n",
+        b"if ready; then\nbuild\n# run tests\ntest\nlint\nverify\nfi\npackage\nif more; then\nfinish\nfi\n",
+        b"build\n# run tests\ntest\nlint\npackage\nif more; then\nfinish\nfi\n",
+    );
+}
