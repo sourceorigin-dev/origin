@@ -9,7 +9,7 @@ mod compose;
 mod moves;
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::PathBuf;
@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use origin_os::Platform;
 use origin_shared::access::{Level, PathAccess};
 use origin_shared::landing::{ConflictHunk, Projection};
+use origin_shared::object::DecodeError;
 use origin_shared::{
     Base, Digest, EncodedObject, EntryKind, EntryName, InputSource, Inputs, ObjectId, Record,
     RecordId, RepoPath, Tree, TreeEntry, TreeId,
@@ -268,20 +269,49 @@ impl<P: Platform> Store<P> {
         id: ObjectId::from_bytes([0; ObjectId::LEN]),
     };
 
-    /// Merges like [`Store::merge`], placing an unknown entry at unresolved
-    /// paths. A later merge using this base conflicts there unless both
-    /// sides agree.
+    /// Merges like [`Store::merge_moved`], placing an unknown entry at unresolved
+    /// paths, in place of any directory there or file above. A later merge using
+    /// this base conflicts there unless both sides agree. Writes the objects it
+    /// makes.
     ///
     /// # Errors
     ///
-    /// Fails if a required tree is missing or a tree or blob cannot be read or decoded.
+    /// Fails if a required tree is missing, a tree or blob cannot be read,
+    /// decoded or written, or a conflict is at a path no tree can hold.
     pub fn merge_bases(
         &self,
         base: Option<TreeId>,
-        ours: TreeId,
-        theirs: TreeId,
+        sides: [TreeId; 2],
+        moves: [&Moves; 2],
     ) -> Result<Merge, StoreError> {
-        self.merge_with(base, ours, theirs, OnConflict::Unknown, HashMap::new())
+        let mut merge = self.merge_moved(base, sides, moves, OnConflict::Unknown)?;
+        self.write_all(&merge.objects)?;
+        merge.tree = self.forget(merge.tree, &merge.conflicts.paths())?;
+        Ok(merge)
+    }
+
+    /// Returns `tree` with an unknown entry at each of `paths`, which are sorted,
+    /// in place of any directory there or file above. Writes the trees it makes.
+    fn forget(&self, tree: TreeId, paths: &[RepoPath]) -> Result<TreeId, StoreError> {
+        let mut snapshots = Snapshots::new(self);
+        let mut unknown = BTreeMap::new();
+        for path in paths {
+            let mut outermost = path.clone();
+            for above in path.ancestors() {
+                let entry = snapshots.entry_at(tree, &above)?;
+                if paths.binary_search(&above).is_ok() || entry.is_some_and(|e| !e.kind.is_tree()) {
+                    outermost = above;
+                }
+            }
+            unknown.insert(outermost, Some(Self::UNKNOWN));
+        }
+        let id = tree.into();
+        let source = DecodeError::NonCanonical("conflicting path");
+        let marked = Merge::clean(tree)
+            .finish(self, unknown)?
+            .ok_or(StoreError::Decode { id, source })?;
+        self.write_all(&marked.objects)?;
+        Ok(marked.tree)
     }
 
     fn merge_with(
@@ -730,6 +760,17 @@ impl<'a, P: Platform> Snapshots<'a, P> {
             }
         }
         Ok(Some(entry))
+    }
+
+    /// Whether `snapshot`, a merge of merge bases, has an unknown entry at or above
+    /// `path`. See [`Store::merge_bases`].
+    fn unknown(&mut self, snapshot: TreeId, path: &RepoPath) -> Result<bool, StoreError> {
+        for path in path.ancestors() {
+            if self.entry_at(snapshot, &path)? == Some(Store::<P>::UNKNOWN) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Returns whether two snapshots hold the same at each of `paths`.

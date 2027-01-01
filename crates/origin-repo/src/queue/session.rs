@@ -11,10 +11,11 @@ use std::slice;
 
 use origin_os::{LockedFile, Platform};
 use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
+use origin_shared::object::work::{Recipe, Work};
 use origin_shared::policy::Requirement;
 use origin_shared::{
-    AcceptanceBody, AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, Record, RecordId,
-    Revision, RevisionId, Source, Statement, StatementId, TargetId, TargetName, TreeId,
+    AcceptanceBody, AcceptanceId, Base, ChangeId, Digest, EncodedObject, Head, Kind, Record,
+    RecordId, Revision, RevisionId, Source, Statement, StatementId, TargetId, TargetName, TreeId,
 };
 
 use crate::ancestry::Ancestry;
@@ -24,7 +25,7 @@ use crate::oplog::Effect;
 use crate::permissions::Forbidden;
 use crate::policy::{Policy, PolicyError};
 use crate::store::{Store, StoreError};
-use crate::tree::OnConflict;
+use crate::tree::{Merge, Moves, OnConflict};
 
 use super::pending::PendingFile;
 use super::{LandError, Queue};
@@ -48,6 +49,8 @@ pub(super) struct Session<'q, 'a, P> {
     /// The target's latest acceptance, and its snapshot.
     pub(super) tip: Head,
     pub(super) state: TreeId,
+    /// The earliest time the next acceptance can have: no acceptance is older than
+    /// one it follows or lands.
     pub(super) timestamp: origin_shared::Timestamp,
     /// The statements, through an index brought up to date when the lock was
     /// taken.
@@ -63,15 +66,18 @@ pub(super) struct Candidate {
     /// stack it is in.
     pub(super) kept_as: Proposal,
     pub(super) source: Source,
+    /// The revisions the acceptance lists after `source`: those that record what a
+    /// target landing moved. Empty if nothing moved or a revision lands.
+    pub(super) moved: Vec<RevisionId>,
     /// What the evidence must be about.
     pub(super) subject: RecordId,
     /// The target's snapshot once it lands.
     pub(super) state: TreeId,
     /// The objects the merge made, to write first.
     pub(super) objects: Vec<EncodedObject>,
-    /// The revision checked, if it is new, to write after the snapshot: a rebased
-    /// revision, or the merge of a target landing.
-    pub(super) revision: Option<EncodedObject>,
+    /// The revisions to write after `objects`, `subject` first: a rebased revision,
+    /// or the merge of a target landing. Empty if a revision lands as it is.
+    pub(super) revisions: Vec<EncodedObject>,
 }
 
 impl<P: Platform> Session<'_, '_, P> {
@@ -160,10 +166,11 @@ impl<P: Platform> Session<'_, '_, P> {
                 proposal,
                 kept_as: stack.clone(),
                 source: Source::Revision(id),
+                moved: Vec::new(),
                 subject: RecordId::Revision(id),
                 state: merge.tree,
                 objects: merge.objects,
-                revision: None,
+                revisions: Vec::new(),
             });
         }
         // INVARIANT: held until the rebased revision is published, so no push diverges the change.
@@ -183,11 +190,59 @@ impl<P: Platform> Session<'_, '_, P> {
             proposal,
             kept_as: stack.clone(),
             source: Source::Revision(rebased_id),
+            moved: Vec::new(),
             subject: RecordId::Revision(rebased_id),
             state: merge.tree,
             objects: merge.objects,
-            revision: Some(rebased),
+            revisions: vec![rebased],
         })
+    }
+
+    /// Returns the revision on `onto` that holds `merge`, the merge of the
+    /// acceptances `onto` and `other`, with `description`. `moves` is what moved
+    /// from the snapshot of `onto` to the merged one. If this node already holds
+    /// that revision with another timestamp, returns the held one.
+    pub(super) fn merged(
+        &self,
+        [onto, other]: [AcceptanceId; 2],
+        merge: &Merge,
+        moves: &Moves,
+        description: &EncodedObject,
+    ) -> Result<Revision, LandError> {
+        let store = self.store();
+        let digest = Digest::of(&[*onto.as_bytes(), *other.as_bytes()].concat());
+        let mut change = [0; ChangeId::LEN];
+        change.copy_from_slice(&digest.as_bytes()[..ChangeId::LEN]);
+        let merged = Revision {
+            timestamp: store.now(),
+            work: if moves.is_empty() {
+                Work::Snapshot
+            } else {
+                let digest = Recipe::snapshot_digest(merge.tree);
+                let input = store.get(onto)?.body().state;
+                Work::Plan(Box::new(moves.recipe(input, digest)))
+            },
+            change: ChangeId::from_bytes(change),
+            predecessors: Vec::new(),
+            base: Base::Acceptance(onto),
+            deps: Vec::new(),
+            snapshot: merge.tree,
+            description: description.id().into(),
+            author: self.queue.principal(),
+        };
+        for &id in self.annotations.index().revisions(merged.change) {
+            let existing = store.get(id)?;
+            let timestamp = existing.timestamp;
+            if existing
+                == (Revision {
+                    timestamp,
+                    ..merged.clone()
+                })
+            {
+                return Ok(existing);
+            }
+        }
+        Ok(merged)
     }
 
     /// Takes the lock every publication of revisions takes (see
@@ -234,13 +289,11 @@ impl<P: Platform> Session<'_, '_, P> {
         } else {
             None
         };
-        let mut records: Vec<EncodedObject> = candidate.revision.into_iter().collect();
         let requirements = self.policy.requirements(&self.onto).to_vec();
         let mut evidence = Vec::new();
         let mut missing = Vec::new();
         if !requirements.is_empty() {
-            store.write_all(&records)?;
-            records.clear();
+            store.write_all(candidate.revisions.get(..1).unwrap_or_default())?;
             let claims = self.annotations.claims(candidate.subject)?;
             for requirement in requirements {
                 match self.evidence(&claims, &requirement) {
@@ -262,13 +315,15 @@ impl<P: Platform> Session<'_, '_, P> {
             return Ok(Landing::Pending(pending));
         }
 
+        let mut landed = vec![candidate.source];
+        landed.extend(candidate.moved.into_iter().map(Source::Revision));
         let acceptance = AcceptanceBody {
             timestamp: store.now().max(self.timestamp),
             target: self.onto.id(),
             seq: self.tip.seq + 1,
             prev: Some(self.tip.acceptance),
             state: candidate.state,
-            landed: vec![candidate.source],
+            landed,
             evidence,
             policy: Some(self.policy_head),
         }
@@ -278,7 +333,11 @@ impl<P: Platform> Session<'_, '_, P> {
             return Err(PolicyError::NotPredecessor(acceptance.body().seq).into());
         }
         let id = encoded.id().into();
-        store.append_all(&self.onto, slice::from_ref(&acceptance), &records)?;
+        store.append_all(
+            &self.onto,
+            slice::from_ref(&acceptance),
+            &candidate.revisions,
+        )?;
         self.tip = Head {
             seq: acceptance.body().seq,
             acceptance: id,

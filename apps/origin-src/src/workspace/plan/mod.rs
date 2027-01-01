@@ -321,7 +321,7 @@ impl Workspace {
         let renamed = self.renamed(copy, copy.revision.snapshot)?;
         let (base, moves) = self.moves_after(&copy.revision, copy.files, &renamed)?;
         let digest = Recipe::snapshot_digest(copy.files);
-        self.work([base, copy.files], &moves, digest)
+        Ok(self.store.work([base, copy.files], &[], &moves, digest)?)
     }
 
     /// Returns the files renamed between `from` and the working copy's files,

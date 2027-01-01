@@ -3792,7 +3792,7 @@
             "items": {
               "$ref": "#/components/schemas/Source"
             },
-            "description": "What landed."
+            "description": "What landed: a revision, or another target's acceptance. Revisions of the\nmerge follow the acceptance if they moved lines or renamed files: the one\nbased on `prev`, then the one based on the landed acceptance."
           },
           "policy": {
             "oneOf": [

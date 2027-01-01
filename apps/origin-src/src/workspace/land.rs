@@ -331,7 +331,12 @@ impl Workspace {
         let description = EncodedObject::attachment(description.as_bytes());
         let revision = Revision {
             timestamp: self.store.now(),
-            work: self.work([state, snapshot], &moves, Recipe::snapshot_digest(snapshot))?,
+            work: self.store.work(
+                [state, snapshot],
+                &[],
+                &moves,
+                Recipe::snapshot_digest(snapshot),
+            )?,
             change: ChangeId::random().map_err(WorkspaceError::Random)?,
             predecessors: Vec::new(),
             base: Base::Acceptance(tip.acceptance),
@@ -484,7 +489,7 @@ impl Workspace {
         let digest = Recipe::snapshot_digest(snapshot);
         let revision = Revision {
             timestamp: self.store.now(),
-            work: self.work([base, snapshot], &moves.widened(&conflicts), digest)?,
+            work: (self.store).work([base, snapshot], &[], &moves.widened(&conflicts), digest)?,
             predecessors: vec![rebased],
             snapshot,
             author: self.config.user(),

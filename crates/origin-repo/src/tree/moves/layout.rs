@@ -80,7 +80,8 @@ impl Layout {
         Ok(layout)
     }
 
-    /// Adds the renames of `sides[i]` to make in the base and the other side.
+    /// Adds the renames of `sides[i]` to make in the base and the other side,
+    /// leaving out those of a file the base doesn't know.
     /// Disputes those whose file the other side deleted or renamed elsewhere,
     /// or whose new path it uses. Those of files with conflicts are disputed if
     /// the other side changed either path.
@@ -94,7 +95,8 @@ impl Layout {
         let mut names = BTreeMap::new();
         for (from, to) in &own.moves.renames.to {
             let mut entry = |tree, path| files.snapshots.entry_at(tree, path);
-            let old = entry(own.base, from)?.filter(|e| !e.kind.is_tree());
+            let old =
+                entry(own.base, from)?.filter(|e| !e.kind.is_tree() && *e != Store::<P>::UNKNOWN);
             let new = entry(own.tree, to)?.filter(|e| !e.kind.is_tree());
             if old.is_none() || new.is_none() {
                 continue;

@@ -18,8 +18,8 @@ use origin_shared::access::{Level, PathAccess, Token};
 use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
 use origin_shared::{
     AcceptanceBody, AcceptanceId, Base, ChangeId, Digest, EncodedObject, Head, NodeKey, Principal,
-    PrincipalName, Record, RecordId, RepoPath, Revision, RevisionId, Source, TargetId, TargetName,
-    Tree, TreeId,
+    PrincipalName, Record, RecordId, RepoPath, RevisionId, Source, TargetId, TargetName, Tree,
+    TreeId,
 };
 
 use crate::ancestry::MergeBase;
@@ -190,87 +190,70 @@ impl<'a, P: Platform> Queue<'a, P> {
             .store
             .head(source)?
             .ok_or_else(|| LandError::UnknownTarget(source.clone()))?;
-        let state = self.store.get(tip.acceptance)?.body().state;
+        let landing = self.store.get(tip.acceptance)?;
+        let state = landing.body().state;
+        session.timestamp = session.timestamp.max(landing.body().timestamp);
         let tips = [session.tip.acceptance, tip.acceptance];
+        let [ours, theirs] = tips;
         let history = session.history(&tips)?;
-        let MergeBase::Exact(base) =
-            history
-                .ancestry
-                .merge_base_checked(self.store, &tips, &history.truncated)?
+        let MergeBase::Exact(base, since) = history.ancestry.merge_base_checked(
+            self.store,
+            &tips,
+            &history.truncated,
+            |shared, tip| {
+                self.store
+                    .landed_moves(Base::Acceptance(shared), tip, &mut |_| Ok(()), &mut |_| {
+                        Ok(())
+                    })
+            },
+        )?
         else {
             return Err(LandError::IncompleteHistory {
                 from: source.clone(),
                 onto: onto.clone(),
             });
         };
-        let common = history.ancestry.best_common(&[&tips[..1], &tips[1..]]);
-        let merge = if let [common] = common[..] {
-            let landed = |tip| {
-                self.store.landed_moves(
-                    Base::Acceptance(common),
-                    tip,
-                    &mut |_| Ok::<_, StoreError>(()),
-                    &mut |_| Ok(()),
-                )
-            };
-            let [onto, source] = [landed(tips[0])?, landed(tips[1])?];
-            let sides = [state, session.state];
-            self.store
-                .merge_moved(base, sides, [&source, &onto], OnConflict::KeepOurs)?
-        } else {
-            self.store.merge(base, state, session.state)?
-        };
+        let merge = self.store.merge_moved(
+            base,
+            [state, session.state],
+            [&since[1], &since[0]],
+            OnConflict::KeepOurs,
+        )?;
         let proposal = Proposal::Target(source.clone());
         if !merge.conflicts.is_empty() {
             let subject = RecordId::Acceptance(tip.acceptance);
             return session.block(proposal, subject, &merge.conflicts);
         }
-        let [ours, theirs] = tips;
         let either =
             history.ancestry.descends(ours, theirs) || history.ancestry.descends(theirs, ours);
         if merge.tree == session.state && either {
             session.forget(&proposal)?;
             return Ok(Landing::Unchanged(proposal));
         }
-        let onto_tip = session.tip.acceptance;
-        let digest = Digest::of(&[*onto_tip.as_bytes(), *tip.acceptance.as_bytes()].concat());
-        let mut change = [0; ChangeId::LEN];
-        change.copy_from_slice(&digest.as_bytes()[..ChangeId::LEN]);
         let description = EncodedObject::attachment(b"");
-        let mut merged = Revision {
-            timestamp: self.store.now(),
-            work: origin_shared::object::work::Work::Snapshot,
-            change: ChangeId::from_bytes(change),
-            predecessors: Vec::new(),
-            base: Base::Acceptance(onto_tip),
-            deps: Vec::new(),
-            snapshot: merge.tree,
-            description: description.id().into(),
-            author: self.principal(),
+        let revision = |tips, moves| {
+            let merged = session.merged(tips, &merge, moves, &description)?;
+            Ok::<_, LandError>(merged.encode())
         };
-        for &id in session.annotations.index().revisions(merged.change) {
-            let existing = self.store.get(id)?;
-            if existing
-                == (Revision {
-                    timestamp: existing.timestamp,
-                    ..merged.clone()
-                })
-            {
-                merged = existing;
-                break;
-            }
+        let [incoming, existing] = &merge.moves;
+        let mut revisions = vec![revision([ours, theirs], incoming)?];
+        let subject = RecordId::Revision(revisions[0].id().into());
+        if !existing.is_empty() {
+            revisions.push(revision([theirs, ours], existing)?);
         }
-        let merged = merged.encode();
+        let recorded = revisions.iter().skip(incoming.is_empty().into());
+        let moved = recorded.map(|merged| merged.id().into()).collect();
         let mut objects = merge.objects;
         objects.push(description);
         session.submit(Candidate {
             kept_as: proposal.clone(),
             proposal,
-            source: Source::Target(tip.acceptance),
-            subject: RecordId::Revision(merged.id().into()),
+            source: Source::Target(theirs),
+            moved,
+            subject,
             state: merge.tree,
             objects,
-            revision: Some(merged),
+            revisions,
         })
     }
 
@@ -292,12 +275,13 @@ impl<'a, P: Platform> Queue<'a, P> {
             .store
             .head(from)?
             .ok_or_else(|| LandError::UnknownTarget(from.clone()))?;
+        let forked = self.store.get(from.acceptance)?;
         let acceptance = AcceptanceBody {
-            timestamp: self.store.now(),
+            timestamp: self.store.now().max(forked.body().timestamp),
             target: name.id(),
             seq: 0,
             prev: None,
-            state: self.store.get(from.acceptance)?.body().state,
+            state: forked.body().state,
             landed: vec![Source::Target(from.acceptance)],
             evidence: Vec::new(),
             policy: Some(policy_head),

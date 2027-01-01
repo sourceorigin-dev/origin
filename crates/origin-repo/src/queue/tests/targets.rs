@@ -68,7 +68,7 @@ fn targets_land_on_each_other() {
 
 #[test]
 fn sibling_targets_merge_from_where_they_forked() {
-    let repo = Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
+    let mut repo = Repo::new("[targets.main]\nauthority = \"node:queue\"\n");
     repo.change_on_main(1, &[("keep", "k"), ("delete", "d")]);
     repo.land(1);
     let (a, b) = (
@@ -103,6 +103,15 @@ fn sibling_targets_merge_from_where_they_forked() {
         Landing::Landed { .. }
     ));
     assert_eq!(repo.state(&b), repo.files(&[("keep", "k"), ("other", "o")]));
+    repo.store.clock = || origin_shared::Timestamp(1);
+    repo.queue()
+        .land_target(&mut repo.annotations(), &b, &a)
+        .expect("`a` takes what `b` has");
+    let time = |target| {
+        let tip = repo.store.get(repo.tip(target).acceptance);
+        tip.expect("the tip is stored").body().timestamp
+    };
+    assert_eq!(time(&a), time(&b), "never older than what it lands");
 }
 
 #[test]

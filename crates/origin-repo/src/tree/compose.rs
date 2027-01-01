@@ -46,7 +46,8 @@ impl Patch {
             .transpose()?
             .unwrap_or_default();
         for (name, entry) in self.files {
-            if tree.get(name.as_str()).is_some_and(|e| e.kind.is_tree()) {
+            let unknown = entry == Some(Store::<P>::UNKNOWN);
+            if !unknown && tree.get(name.as_str()).is_some_and(|e| e.kind.is_tree()) {
                 return Ok(None);
             }
             if let Some(entry) = entry {

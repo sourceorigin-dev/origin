@@ -44,9 +44,9 @@ use origin_os::{LockMode, LockedFile, Native};
 use origin_shared::api::{LogQuery, RevisionEntry, Revisions};
 use origin_shared::object::work::{Recipe, Work};
 use origin_shared::{
-    AcceptanceId, AttachmentId, Base, ChangeId, Digest, EncodedObject, Kind, ObjectKind, Principal,
-    Record, RecordId, RepoPath, Revision, RevisionId, Source, Statement, StatementId, TargetId,
-    TargetName, Tree, TreeId,
+    AcceptanceId, AttachmentId, Base, ChangeId, EncodedObject, Kind, ObjectKind, Principal, Record,
+    RecordId, RepoPath, Revision, RevisionId, Source, Statement, StatementId, TargetId, TargetName,
+    Tree, TreeId,
 };
 use origin_workspace::access::SavedAccess;
 use origin_workspace::layout::Layout;
@@ -1432,8 +1432,9 @@ impl Workspace {
         }
         let revision = Revision {
             timestamp: self.store.now(),
-            work: self.work(
+            work: self.store.work(
                 [input, snapshot],
+                &[],
                 &moves.widened(&conflicts),
                 Recipe::snapshot_digest(snapshot),
             )?,
@@ -1507,21 +1508,6 @@ impl Workspace {
             &before.unwrap_or_default(),
             &self.store.moves_of(head, base),
         )?)
-    }
-
-    /// Returns the plan, named by `digest`, of a revision that turned `input`
-    /// into `output` with `moves`, or [`Work::Snapshot`] if nothing moved.
-    fn work(
-        &self,
-        [input, output]: [TreeId; 2],
-        moves: &Moves,
-        digest: Digest,
-    ) -> Result<Work, WorkspaceError> {
-        if moves.is_empty() {
-            return Ok(Work::Snapshot);
-        }
-        let recipe = self.store.recipe([input, output], &[], moves, digest)?;
-        Ok(Work::Plan(Box::new(recipe)))
     }
 
     /// Prints a revision's unresolved conflicts and how to resolve them.
@@ -1643,8 +1629,10 @@ impl Workspace {
         for entry in log.iter().rev() {
             let body = entry.acceptance.body();
             println!("◆ {target} #{} {}", body.seq, entry.id.short());
+            let merge = matches!(body.landed[..], [Source::Target(_), ..]);
             for source in &body.landed {
                 match *source {
+                    Source::Revision(_) if merge => {}
                     Source::Revision(id) => {
                         let revision = self.store.get(id)?;
                         println!(

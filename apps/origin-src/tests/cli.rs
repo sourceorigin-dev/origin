@@ -2840,6 +2840,111 @@ fn merging_targets_keeps_a_move_hidden_by_a_later_plan_and_landing() {
 }
 
 #[test]
+fn edits_follow_moves_that_arrive_with_another_target() {
+    for edited in ["CALL\n", ""] {
+        let repo = Repo::new();
+        repo.write("src", "head\ncall\ntail\n");
+        repo.write("dst", "last\n");
+        repo.ok(&["land"]);
+        repo.ok(&["target", "new", "early", "--from", "main"]);
+        repo.ok(&["target", "new", "feature", "--from", "early"]);
+        repo.write("src", &format!("head\n{edited}tail\n"));
+        repo.ok(&["record"]);
+        let pending = repo.change();
+        repo.ok(&["new", "--on", "feature"]);
+        repo.move_second_line("src", "dst", 1);
+        repo.ok(&["land", "--onto", "feature"]);
+        repo.ok(&["new", "--on", "main"]);
+        repo.write("note", "note");
+        repo.ok(&["land"]);
+        repo.ok(&["land", "--from", "main", "--onto", "feature"]);
+        repo.ok(&["land", &pending, "--onto", "main"]);
+        let landed = repo.ok(&["land", "--from", "feature", "--onto", "main"]);
+        if edited.is_empty() {
+            assert!(landed.contains("conflicts in dst"), "{landed}");
+            continue;
+        }
+        repo.ok(&["new", "--on", "main"]);
+        assert_eq!(repo.read("src"), "head\ntail\n");
+        assert_eq!(repo.read("dst"), "CALL\nlast\n");
+    }
+}
+
+#[test]
+fn edits_follow_moves_between_targets_that_both_caught_up_with_main() {
+    let repo = Repo::new();
+    repo.write("src", "head\ncall\ntail\n");
+    repo.write("dst", "last\n");
+    repo.ok(&["land"]);
+    repo.ok(&["target", "new", "early", "--from", "main"]);
+    repo.ok(&["target", "new", "feature", "--from", "early"]);
+    repo.ok(&["new", "--on", "feature"]);
+    repo.move_second_line("src", "dst", 1);
+    repo.ok(&["land", "--onto", "feature"]);
+    repo.ok(&["new", "--on", "early"]);
+    repo.write("src", "head\nCALL\ntail\n");
+    repo.ok(&["land", "--onto", "early"]);
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("note", "note");
+    repo.ok(&["land"]);
+    repo.ok(&["land", "--from", "main", "--onto", "early"]);
+    repo.ok(&["land", "--from", "main", "--onto", "feature"]);
+    repo.ok(&["land", "--from", "feature", "--onto", "early"]);
+    repo.ok(&["new", "--on", "early"]);
+    assert_eq!(repo.read("src"), "head\ntail\n");
+    assert_eq!(repo.read("dst"), "CALL\nlast\n");
+}
+
+#[test]
+fn a_move_both_targets_already_have_is_not_made_again() {
+    let repo = Repo::new();
+    repo.write("src", "head\ncall\ntail\n");
+    repo.write("dst", "last\n");
+    repo.ok(&["land"]);
+    repo.ok(&["target", "new", "early", "--from", "main"]);
+    repo.ok(&["new", "--on", "early"]);
+    repo.move_second_line("src", "dst", 1);
+    repo.ok(&["land", "--onto", "early"]);
+    repo.write("src", "head\nnew\ntail\n");
+    repo.ok(&["land", "--onto", "early"]);
+    repo.ok(&["target", "new", "feature", "--from", "early"]);
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("note", "note");
+    repo.ok(&["land"]);
+    repo.ok(&["land", "--from", "main", "--onto", "early"]);
+    repo.ok(&["land", "--from", "main", "--onto", "feature"]);
+    repo.ok(&["new", "--on", "feature"]);
+    repo.write("src", "head\ntail\n");
+    repo.ok(&["land", "--onto", "feature"]);
+    repo.ok(&["new", "--on", "early"]);
+    repo.write("other", "other");
+    repo.ok(&["land", "--onto", "early"]);
+    repo.ok(&["land", "--from", "feature", "--onto", "early"]);
+    repo.ok(&["new", "--on", "early"]);
+    assert_eq!(repo.read("src"), "head\ntail\n");
+    assert_eq!(repo.read("dst"), "call\nlast\n");
+}
+
+#[test]
+fn a_pending_edit_follows_a_move_that_landed_with_another_target() {
+    let repo = Repo::new();
+    repo.write("src", "head\ncall\ntail\n");
+    repo.write("dst", "last\n");
+    repo.ok(&["land"]);
+    repo.ok(&["target", "new", "feature", "--from", "main"]);
+    repo.ok(&["new", "--on", "feature"]);
+    repo.move_second_line("src", "dst", 1);
+    repo.ok(&["land", "--onto", "feature"]);
+    repo.ok(&["new", "--on", "main"]);
+    repo.write("src", "head\nCALL\ntail\n");
+    repo.ok(&["record"]);
+    repo.ok(&["land", "--from", "feature", "--onto", "main"]);
+    repo.ok(&["pull"]);
+    assert_eq!(repo.read("src"), "head\ntail\n");
+    assert_eq!(repo.read("dst"), "CALL\nlast\n");
+}
+
+#[test]
 fn a_move_survives_resolving_a_conflict() {
     for (file, by_plan) in [("both", false), ("dst", true)] {
         let repo = Repo::new();
