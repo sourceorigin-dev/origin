@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use origin_shared::landing::{ConflictHunk, LineRange};
+use origin_shared::landing::{ConflictHunk, LineRange, Projection};
 use similar::{Algorithm, DiffTag, capture_diff_slices};
 
 use super::{Conflicts, identity::Origin};
@@ -299,6 +299,7 @@ impl<'a> Lines<'a> {
 pub(crate) enum Render<'a> {
     None,
     Markers([&'a str; 2]),
+    Project(Projection),
 }
 
 /// The merged bytes, when available, and any unresolved overlaps.
@@ -366,8 +367,23 @@ impl TextMerge {
                 let [base, ours, theirs] = [0, 1, 2].map(|i| texts[i].range(&parts[i]));
                 let id = origin.id(hunks.len());
                 let start = || line + Conflicts::lines(&content[offset..]).count();
+                let mut projection = None;
                 let marked = match render {
                     Render::None => None,
+                    Render::Project(pending) => {
+                        let start = start();
+                        projection = Some(Projection {
+                            span: Some(LineRange {
+                                start,
+                                count: ours.count,
+                            }),
+                            ..pending
+                        });
+                        Self::append(content, &sides[0][parts[1].clone()]);
+                        line = start + ours.count;
+                        offset = content.len();
+                        None
+                    }
                     Render::Markers(labels) => {
                         let start = start();
                         let count = ours.count + theirs.count + 3;
@@ -385,6 +401,7 @@ impl TextMerge {
                 };
                 hunks.push(ConflictHunk {
                     id,
+                    projection,
                     base,
                     ours,
                     theirs,
