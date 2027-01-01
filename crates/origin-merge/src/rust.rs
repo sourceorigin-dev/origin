@@ -70,6 +70,72 @@ impl Rust {
     fn key(ident: &syn::Ident) -> String {
         ident.unraw().to_string().nfc().collect()
     }
+
+    fn name(item: syn::Item) -> Option<String> {
+        let ident = match item {
+            syn::Item::Fn(f) if f.attrs.is_empty() => f.sig.ident,
+            syn::Item::Struct(s) if s.attrs.is_empty() => s.ident,
+            syn::Item::Enum(e) if e.attrs.is_empty() => e.ident,
+            syn::Item::Type(t) if t.attrs.is_empty() => t.ident,
+            syn::Item::Use(u) if u.attrs.is_empty() => {
+                let mut tree = u.tree;
+                while let syn::UseTree::Path(p) = tree {
+                    tree = *p.tree;
+                }
+                match tree {
+                    syn::UseTree::Name(n) if n.ident != "self" => n.ident,
+                    syn::UseTree::Rename(r) if r.rename != "_" => r.rename,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        Some(Self::key(&ident))
+    }
+
+    fn items(base: &str, gap: usize, additions: [&str; 2]) -> Option<()> {
+        let (before, after) = base.split_at(gap);
+        let mut names = BTreeSet::new();
+        for part in [before, after].into_iter().chain(additions) {
+            let file = syn::parse2::<syn::File>(Self::bounded(part.parse().ok()?)?).ok()?;
+            if !file.attrs.is_empty() {
+                return None;
+            }
+            for item in file.items {
+                if !names.insert(Self::name(item)?) {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn methods([old, new]: [TokenStream; 2], additions: [&str; 2]) -> Option<()> {
+        let names = |tokens| {
+            let item = syn::parse2::<syn::ItemImpl>(Self::bounded(tokens)?).ok()?;
+            if item.trait_.is_some() || !item.attrs.is_empty() {
+                return None;
+            }
+            let mut names = BTreeSet::new();
+            for member in item.items {
+                let syn::ImplItem::Fn(method) = member else {
+                    return None;
+                };
+                if !method.attrs.is_empty() || !names.insert(Self::key(&method.sig.ident)) {
+                    return None;
+                }
+            }
+            Some(names)
+        };
+        let mut expected = names(old)?;
+        for part in additions {
+            let method = syn::parse2::<syn::ImplItemFn>(Self::bounded(part.parse().ok()?)?).ok()?;
+            if !expected.insert(Self::key(&method.sig.ident)) {
+                return None;
+            }
+        }
+        (names(new)? == expected).then_some(())
+    }
 }
 
 impl Driver for Rust {
@@ -80,7 +146,7 @@ impl Driver for Rust {
     fn validate(&self, insertion: &Insertion<'_>) -> Option<()> {
         let Insertion {
             base,
-            gap: _,
+            gap,
             merged,
             additions,
         } = *insertion;
@@ -89,6 +155,10 @@ impl Driver for Rust {
             .any(|s| !s.ends_with('\n') || s.contains(['/', '#', '!']) || s.trim().is_empty())
         {
             return None;
+        }
+        if additions.iter().any(|s| !s.trim_end().ends_with(',')) {
+            return Self::items(base, gap, additions)
+                .or_else(|| Self::methods(Self::changed_group(base, merged)?, additions));
         }
         let [before, after] = Self::changed_group(base, merged)?;
         let [before, after] = [Self::fields(before)?, Self::fields(after)?];
