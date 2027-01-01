@@ -14,12 +14,13 @@ mod layout;
 mod text;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::mem;
 use std::ops::Range;
 
 use origin_os::Platform;
 use origin_shared::access::PathAccess;
-use origin_shared::object::work::{Paths, Recipe, Step, Transfer, Work};
-use origin_shared::{EncodedObject, ObjectId, RepoPath, Revision, TreeId};
+use origin_shared::object::work::{Paths, Recipe, Span, Step, Transfer, Work};
+use origin_shared::{Digest, EncodedObject, ObjectId, RepoPath, Revision, TreeId};
 
 use super::{FileChange, Snapshots};
 use crate::conflict::Conflicts;
@@ -134,13 +135,92 @@ impl Moves {
         moves
     }
 
-    /// Adds what `other` moved between the same snapshots.
-    fn with(mut self, other: Self) -> Self {
+    /// Adds what `other` moved between the same snapshots. Joins blocks that share
+    /// lines and go to the same place, and keeps both if they go to different
+    /// places. Replaces renames from or to the same paths. [`Moves::disputed`]
+    /// returns the files where the two disagree.
+    #[must_use]
+    pub fn with(mut self, other: Self) -> Self {
         for (from, to) in other.renames.to {
             self.renames.insert(from, to);
         }
-        self.blocks.extend(other.blocks);
+        for mut block in other.blocks {
+            let mut known = None;
+            while known != Some(self.blocks.len()) {
+                known = Some(self.blocks.len());
+                self.blocks.retain(|own| {
+                    let lines = Self::joined(own, &block);
+                    if let Some([source, output]) = lines {
+                        (block.source, block.output) = (source, output);
+                    }
+                    lines.is_none()
+                });
+            }
+            self.blocks.push(block);
+        }
         self
+    }
+
+    /// Returns the files that these moves and `other`, between the same snapshots,
+    /// take to different places, whole or in part, and those that they rename to one
+    /// path from different ones. A block inside one of the
+    /// other side isn't disputed if that side also takes its lines to the same
+    /// place.
+    pub fn disputed<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a RepoPath> {
+        let renames = other.renames.to.iter().flat_map(|(from, to)| {
+            let elsewhere = self.renames.to.get(from).filter(|own| *own != to);
+            let replaced = self.renames.from.get(to).filter(|own| *own != from);
+            let own = elsewhere.or(replaced).map(|_| from);
+            own.into_iter().chain(replaced)
+        });
+        let holds = |moves: &Self, inner: &Transfer| {
+            let mut joined = moves
+                .blocks
+                .iter()
+                .map(|own| (own, Self::joined(own, inner)));
+            joined.any(|(own, lines)| lines.is_some_and(|[source, _]| source == own.source))
+        };
+        let blocks = self.blocks.iter().filter(move |own| {
+            other.blocks.iter().any(|block| {
+                let shared = Self::union(own.source, block.source);
+                let shared = shared.filter(|_| own.paths.from == block.paths.from);
+                shared.is_some_and(|lines| {
+                    Self::joined(own, block).is_none()
+                        && !(lines == own.source && holds(self, block))
+                        && !(lines == block.source && holds(other, own))
+                })
+            })
+        });
+        renames.chain(blocks.map(|block| &block.paths.from))
+    }
+
+    /// Returns the source and output of both blocks together if they share lines
+    /// and go to the same place.
+    fn joined(a: &Transfer, b: &Transfer) -> Option<[Span; 2]> {
+        let source = Self::union(a.source, b.source).filter(|_| a.paths == b.paths)?;
+        Some([source, Self::union(a.output, b.output)?])
+    }
+
+    /// Returns the lines of both spans if they share any.
+    fn union(a: Span, b: Span) -> Option<Span> {
+        let (a, b) = (a.lines()?, b.lines()?);
+        let lines = a.start.min(b.start)..a.end.max(b.end);
+        (a.start < b.end && b.start < a.end).then(|| lines.into())
+    }
+
+    /// Returns the recipe of these moves alone, from `input`, named by `digest`.
+    #[must_use]
+    pub fn recipe(&self, input: TreeId, digest: Digest) -> Recipe {
+        let renames = self.renames.to.iter().map(|(from, to)| {
+            let (from, to) = (from.clone(), to.clone());
+            Step::WriteFrom(Paths { from, to })
+        });
+        let blocks = self.blocks.iter().cloned().map(Step::Move);
+        Recipe {
+            input,
+            digest,
+            steps: renames.chain(blocks).collect(),
+        }
     }
 
     /// Extends each block to the marked `conflicts` it overlaps.
@@ -219,6 +299,19 @@ impl Moves {
         self.renames.to.get(path).or_else(stayed)
     }
 
+    /// Returns these moves without the renames that `before`, their first step, has
+    /// too, and without those to a path that `known` renames a file to.
+    #[must_use]
+    pub fn unexplained(mut self, before: &Self, known: &Self) -> Self {
+        for (from, to) in mem::take(&mut self.renames).to {
+            let first = before.renames.to.get(&from) == Some(&to);
+            if !first && !known.renames.from.contains_key(&to) {
+                self.renames.insert(from, to);
+            }
+        }
+        self
+    }
+
     /// Where the file now at `path` was, or `None` if the one that was there
     /// went elsewhere and no other took its place.
     fn origin<'p>(&'p self, path: &'p RepoPath) -> Option<&'p RepoPath> {
@@ -230,6 +323,64 @@ impl Moves {
 impl<P: Platform> Store<P> {
     fn reads_moves(&self) -> bool {
         self.read_access().is_none_or(PathAccess::reads_all)
+    }
+
+    /// Returns `moves` from `base`, a merge of merge bases, without the renames of
+    /// files `base` doesn't know.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a tree cannot be read.
+    pub fn known_moves(&self, base: TreeId, mut moves: Moves) -> Result<Moves, StoreError> {
+        let mut snapshots = Snapshots::new(self);
+        for (from, to) in mem::take(&mut moves.renames).to {
+            if !snapshots.unknown(base, &from)? {
+                moves.renames.insert(from, to);
+            }
+        }
+        Ok(moves)
+    }
+
+    /// Returns `base`, a merge of merge bases, with an unknown entry at each of
+    /// `disputed` and at each path that `undone`, from `base` to the bases it merges,
+    /// and `steps`, from those on, moved unknown content to. Content is unknown if
+    /// its file is unknown in `base` or marked by this call. Leaves out files that
+    /// `undone` renames to a path `base` has. Writes the trees it makes.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a tree cannot be read or written.
+    pub fn forget_moved(
+        &self,
+        base: TreeId,
+        mut disputed: BTreeSet<RepoPath>,
+        [undone, steps]: [&[Moves]; 2],
+    ) -> Result<TreeId, StoreError> {
+        let mut snapshots = Snapshots::new(self);
+        let mut ends = Vec::new();
+        for (from, to) in undone.iter().flat_map(|moves| &moves.renames.to) {
+            if snapshots.entry_at(base, to)?.is_none() {
+                ends.push((from, to));
+            }
+        }
+        ends.extend(steps.iter().flat_map(|moves| &moves.renames.to));
+        let blocks = undone.iter().chain(steps).flat_map(|moves| &moves.blocks);
+        ends.extend(blocks.map(|block| (&block.paths.from, &block.paths.to)));
+        let mut known = None;
+        while known != Some(disputed.len()) {
+            known = Some(disputed.len());
+            for (from, to) in &ends {
+                if from.ancestors().any(|path| disputed.contains(&path))
+                    || snapshots.unknown(base, from)?
+                {
+                    disputed.insert((*to).clone());
+                }
+            }
+        }
+        if disputed.is_empty() {
+            return Ok(base);
+        }
+        self.forget(base, &disputed.into_iter().collect::<Vec<_>>())
     }
 
     /// Returns what `revision` moved since `base`, its base's snapshot. Empty
@@ -257,39 +408,46 @@ impl<P: Platform> Store<P> {
         [input, output]: [TreeId; 2],
         made: &[EncodedObject],
         moves: &Moves,
-        digest: origin_shared::Digest,
+        digest: Digest,
     ) -> Result<Recipe, StoreError> {
         let mut snapshots = Snapshots::new(self);
         snapshots.include(made)?;
-        let mut steps = Vec::new();
-        let mut covered = BTreeSet::new();
-        for (from, to) in &moves.renames.to {
-            let paths = Paths {
-                from: from.clone(),
-                to: to.clone(),
-            };
-            let same = snapshots.entry_at(input, from)? == snapshots.entry_at(output, to)?;
-            steps.push(if same {
-                Step::Rename(paths)
-            } else {
-                Step::WriteFrom(paths)
-            });
-            covered.extend([from, to]);
-        }
-        for block in &moves.blocks {
-            covered.extend([&block.paths.from, &block.paths.to]);
-            steps.push(Step::Move(block.clone()));
-        }
-        for change in snapshots.diff_at(&RepoPath::root(), Some(input), Some(output))? {
-            if !covered.contains(&change.path) {
-                steps.push(Step::change(change.path, change.new));
+        let mut recipe = moves.recipe(input, digest);
+        for step in &mut recipe.steps {
+            if let Step::WriteFrom(paths) = step
+                && snapshots.entry_at(input, &paths.from)?
+                    == snapshots.entry_at(output, &paths.to)?
+            {
+                *step = Step::Rename(paths.clone());
             }
         }
-        Ok(Recipe {
-            input,
-            digest,
-            steps,
-        })
+        let covered: BTreeSet<_> = moves.ends().flatten().map(|(path, _)| path).collect();
+        for change in snapshots.diff_at(&RepoPath::root(), Some(input), Some(output))? {
+            if !covered.contains(&change.path) {
+                recipe.steps.push(Step::change(change.path, change.new));
+            }
+        }
+        Ok(recipe)
+    }
+
+    /// Returns a revision's work: the recipe [`Store::recipe`] returns for the
+    /// same arguments, or [`Work::Snapshot`] if `moves` is empty.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a tree that differs cannot be read.
+    pub fn work(
+        &self,
+        trees: [TreeId; 2],
+        made: &[EncodedObject],
+        moves: &Moves,
+        digest: Digest,
+    ) -> Result<Work, StoreError> {
+        if moves.is_empty() {
+            return Ok(Work::Snapshot);
+        }
+        let recipe = self.recipe(trees, made, moves, digest)?;
+        Ok(Work::Plan(Box::new(recipe)))
     }
 }
 

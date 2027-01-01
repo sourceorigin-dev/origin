@@ -77,7 +77,8 @@ reports its author's clock. Push and fetch accept old offline work and refuse
 times more than five minutes ahead of the receiver. A promotion records
 the time of promotion, which can differ from its original. Retention
 still uses the time the node stored the statement. An authority signs
-the later of its clock and the previous acceptance's time on that target.
+the latest of its clock, the previous acceptance's time on that target and the
+time of the acceptance it lands or forks from.
 Blob, tree and attachment encodings have no clock.
 
 The [canonical vectors](../crates/origin-shared/src/object/vectors.txt)
@@ -152,7 +153,7 @@ struct AcceptanceBody {
     seq: u64,                       // 0 for a target's first acceptance
     prev: Option<AcceptanceId>,     // None exactly when seq is 0
     state: TreeId,                  // the target's snapshot after this landing
-    landed: Vec<Source>,            // a revision, or another target's acceptance
+    landed: Vec<Source>,            // a revision, or another target's acceptance, then its merges if anything moved
     evidence: Vec<StatementId>,     // the statements the policy relied on
     policy: Option<AcceptanceId>,   // the policy in force; None only for policy's first
     timestamp: Timestamp,
@@ -373,8 +374,11 @@ the conflict open without a reliable range. Repair the pair or use
   treating a deletion as empty. For binary files (a NUL in any input),
   symbolic links, incompatible types, missing objects and withheld paths,
   the merge keeps the local side and reports the path. A conflict between
-  recursive bases stays unknown until both tips agree. When the tips
-  disagree and both are text, the working copy marks both versions.
+  recursive bases stays unknown until both tips agree. So does a file whose
+  content ends up in different places depending on which base its moves are
+  followed from, and every path that an unknown file or its lines later moved
+  to. When the tips disagree and both are text, the working copy marks both
+  versions.
 
   People and workers issue `core.conflict` on their own revisions. The
   queue issues `core.blocked` for a blocked landing, leaving the revision
@@ -966,6 +970,8 @@ all merge this way:
 
 The landing queue also reads the moves of the revisions that landed since
 the base. An edit follows a function that several landings moved in turn.
+When one target lands on another, the queue records what each of them had
+moved, so edits follow those moves later too, on either target.
 
 Later edits don't end a move. Origin finds the block again by comparing the
 snapshots before and after each edit. If you extend the block, insert
@@ -995,8 +1001,6 @@ Limits:
     or renamed a file the base has.
   - The lines move to a path whose own file the same change renamed.
   - Both sides moved the line to different places, and someone chose one.
-  - The move reached the target when another target landed on it, or was made
-    on a target that later caught up with the one it lands on.
 - If a block lands next to a line identical to its first or last one, such
   as a blank line, an edit or deletion of either can apply to the other. So it
   can if the same change deleted that line and then expanded the block's end
@@ -1096,7 +1100,8 @@ and stops at the first one that waits.
    moved meanwhile.
    - When one target lands on another, the merge base is found from both
      histories: the best common ancestors, merged recursively when there are
-     several, as git's recursive strategy does. The merge is checked as a
+     several, as git's recursive strategy does, following recorded moves. The
+     merge is checked as a
      revision on the tip, authored by the queue's node, so results about the
      same merge on another target never count.
    - A landing that changes nothing is skipped: the target already has it.
@@ -1149,6 +1154,10 @@ Details of a landing:
   both targets' histories share. The requirements apply to the merge, a
   revision this node makes on the target's tip, as for a rebase, so results
   about the same merge on another target, whose checks may differ, never count.
+  If the source brought moved lines or renamed files, the acceptance also lists
+  that revision, which records them. If the target had some that the source
+  lacked, it lists one of the same merge on the source's tip, which records
+  those.
 - The queue of each target lives in `queue/<target id>/`: a `lock`, taken while
   landing so landings on one target never race, and a file for each waiting
   landing, `change-<id>` or `target-<target id>`, so waiting landings can be
@@ -1431,8 +1440,9 @@ Reading:
 - Unreadable files keep their place in trees, but their content is never
   sent. A clone records the user's rights and leaves withheld paths out of the
   working copy. A visible revision includes its whole recipe, so readers
-  can see paths and blob IDs for withheld files. The operations report
-  filters paths by read access.
+  can see paths and blob IDs for withheld files. So does the merge recorded
+  when a target lands on another, for all that the target moved. The
+  operations report filters paths by read access.
 - A statement and its attachment are visible with its subject. For a
   revision that also changes a readable path, this includes conflict paths,
   object ids and line ranges on withheld paths. The landing API omits

@@ -469,7 +469,7 @@ fn rust_additions_preserve_bytes_and_fall_back_on_uncertainty() {
                 assert_eq!(queued.tree, expected);
                 assert_eq!(marked.tree, expected);
                 let ancestor = store
-                    .merge_bases(Some(base), one, two)
+                    .merge_bases(Some(base), [one, two], [&Moves::default(); 2])
                     .expect("merge bases");
                 assert!(!ancestor.conflicts.is_empty());
             } else {

@@ -1,5 +1,6 @@
 //! What moved on a target since a base, and rebasing past it.
 
+use std::collections::HashSet;
 use std::mem;
 
 use origin_os::Platform;
@@ -10,13 +11,25 @@ use super::Moves;
 use crate::store::{Store, StoreError};
 use crate::tree::{Merge, OnConflict};
 
+/// A revision that an acceptance lists as landed.
+struct Landed {
+    /// The acceptance that leads to `at`: the one before it on its target, or the
+    /// one of another target that it landed.
+    before: AcceptanceId,
+    /// The acceptance that lists it.
+    at: AcceptanceId,
+    revision: RevisionId,
+}
+
 impl<P: Platform> Store<P> {
-    /// Returns what moved between `base` and `tip`: what the changes landed on
-    /// the target since moved, and what the revisions below `base` moved, undone.
-    /// Leaves out landings of another target and changes whose recipe doesn't
-    /// start from the target's previous snapshot. Calls `fetch` for records the
-    /// store lacks, and `need` with those whose snapshots it is about to read.
-    /// Empty if this repository withholds paths.
+    /// Returns what moved between `base` and `tip`. That is what the landings
+    /// between them moved, on the target of `tip` and on any target landed on it
+    /// that leads to `base`. If `base` is a revision, what it and the revisions
+    /// below it moved is undone first. Leaves out changes whose recipe doesn't
+    /// start from the snapshot of the acceptance before them. Calls `fetch` for
+    /// records the store lacks, and `need` with those whose snapshots it is about
+    /// to read. Empty if `base` is not in the history of `tip`, a record is still
+    /// missing after `fetch`, or this repository withholds paths.
     ///
     /// # Errors
     ///
@@ -55,12 +68,16 @@ impl<P: Platform> Store<P> {
         let (mut top, mut end, mut landings) = (0, tip, Vec::new());
         let mut drafted = Moves::default();
         let mut first = None;
-        for (i, &(at, id)) in history.iter().enumerate() {
-            let rest = || history[i..].iter().map(|&(_, id)| id.into());
+        for (i, landed) in history.iter().enumerate() {
+            let (before, at) = (landed.before, landed.at);
+            let rest = || history[i..].iter().map(|landed| landed.revision.into());
             let fetch = &mut |_: &[_]| fetch(&rest().collect::<Vec<_>>());
-            let Some(revision) = self.try_fetch(id, fetch)? else {
+            let Some(revision) = self.try_fetch(landed.revision, fetch)? else {
                 return Ok(Moves::default());
             };
+            if revision.base != Base::Acceptance(before) {
+                continue;
+            }
             let mut stack = below.iter().enumerate().skip(top);
             if let Some((i, (_, own))) = stack.find(|(_, (_, r))| r.change == revision.change) {
                 let moves = self.moves_of(&revision, own.snapshot);
@@ -78,12 +95,10 @@ impl<P: Platform> Store<P> {
                     continue;
                 }
             }
-            if let Work::Plan(recipe) = &revision.work
-                && let Some(prev) = self.get(at)?.body().prev
-            {
+            if let Work::Plan(recipe) = &revision.work {
                 let own = Moves::from(&**recipe);
                 if !own.is_empty() {
-                    landings.push((prev, at, recipe.input, own));
+                    landings.push((before, at, recipe.input, own));
                 }
             }
         }
@@ -137,45 +152,60 @@ impl<P: Platform> Store<P> {
         Ok(moves)
     }
 
-    /// Returns each revision landed after `base`, up to `tip`, newest first, with
-    /// the acceptance that landed it. `None` if `base` is not in the history of
-    /// `tip`, which is walked no further than the time of `base`, or a record is
-    /// still missing after `fetch`.
+    /// Returns each revision listed by the acceptances after `base`, up to `tip`,
+    /// newest first. Follows the target of `tip` down to `base` if `base` is on
+    /// it, else goes through the targets landed on it. A target landing lists its
+    /// merge once per tip, and only the one based on [`Landed::before`] belongs to
+    /// this path. `None` if no path reaches `base` without an acceptance older
+    /// than `base` or one still missing after `fetch`.
     fn landings<E: From<StoreError>>(
         &self,
         base: AcceptanceId,
         tip: AcceptanceId,
         fetch: &mut impl FnMut(&[ObjectId]) -> Result<(), E>,
-    ) -> Result<Option<Vec<(AcceptanceId, RevisionId)>>, E> {
+    ) -> Result<Option<Vec<Landed>>, E> {
         let Some(oldest) = self.try_fetch(base, fetch)? else {
             return Ok(None);
         };
-        let mut history = Vec::new();
-        let mut next = tip;
-        while next != base {
-            let Some(acceptance) = self.try_fetch(next, fetch)? else {
+        let mut way = Vec::new();
+        let mut steps = Vec::new();
+        let mut seen = HashSet::new();
+        let mut at = tip;
+        while at != base {
+            if seen.insert(at)
+                && let Some(acceptance) = self.try_fetch(at, fetch)?
+            {
+                let body = acceptance.body();
+                let mut step = |to| steps.push((way.len(), [to, at], body.landed.clone()));
+                if body.landed.contains(&Source::Target(base)) {
+                    step(base);
+                } else if body.timestamp >= oldest.body().timestamp {
+                    for source in &body.landed {
+                        if let Source::Target(landed) = *source {
+                            step(landed);
+                        }
+                    }
+                    body.prev.into_iter().for_each(step);
+                }
+            }
+            let Some((len, step, landed)) = steps.pop() else {
                 return Ok(None);
             };
-            let body = acceptance.body();
-            if body.landed.contains(&Source::Target(base)) {
-                break;
-            }
-            if body.timestamp < oldest.body().timestamp {
-                return Ok(None);
-            }
-            let id = next;
-            next = match (body.prev, &body.landed[..]) {
-                (Some(prev), _) => prev,
-                (None, [Source::Target(id)]) => *id,
-                (None, _) => return Ok(None),
-            };
-            let landed = body.landed.iter().filter_map(|source| match *source {
-                Source::Revision(revision) => Some((id, revision)),
-                Source::Target(_) => None,
-            });
-            history.extend(landed);
+            way.truncate(len);
+            way.push((step, landed));
+            [at, _] = step;
         }
-        Ok(Some(history))
+        let landed = way.into_iter().flat_map(|([before, at], landed)| {
+            landed.into_iter().filter_map(move |source| match source {
+                Source::Revision(revision) => Some(Landed {
+                    before,
+                    at,
+                    revision,
+                }),
+                Source::Target(_) => None,
+            })
+        });
+        Ok(Some(landed.collect()))
     }
 
     /// Returns what `landings`, newest first, moved between two acceptances. Each
@@ -289,7 +319,6 @@ impl<P: Platform> Store<P> {
             }
             _ => Recipe::snapshot_digest(merge.tree),
         };
-        let recipe = self.recipe([input, merge.tree], &merge.objects, &moves, digest)?;
-        Ok(Work::Plan(Box::new(recipe)))
+        self.work([input, merge.tree], &merge.objects, &moves, digest)
     }
 }

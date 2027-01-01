@@ -296,6 +296,50 @@ fn store() -> (tempfile::TempDir, Store<Native>) {
 }
 
 #[test]
+fn blocks_that_share_lines_are_joined() {
+    let path = |path| RepoPath::new(path).expect("a path");
+    let block = |lines: Range<usize>, to, at| {
+        Moves::from(Transfer {
+            paths: Paths {
+                from: path("src"),
+                to: path(to),
+            },
+            output: (at..at + lines.len()).into(),
+            source: lines.into(),
+        })
+    };
+    let (short, long) = (block(1..2, "dst", 0), block(1..3, "dst", 0));
+    assert_eq!(short.clone().with(long.clone()), long);
+    assert_eq!(long.clone().with(short), long);
+
+    let disputed = |a: &Moves, b: &Moves| a.disputed(b).count();
+    assert_eq!(disputed(&long, &block(2..4, "other", 0)), 1);
+    assert_eq!(disputed(&long, &block(1..2, "other", 0)), 1);
+
+    let apart = block(0..2, "dst", 0).with(block(4..6, "dst", 4));
+    assert_eq!(apart.with(block(1..5, "dst", 1)), block(0..6, "dst", 0));
+
+    let renamed = |from, to| {
+        let [from, to] = [from, to].map(path);
+        Moves::from(Paths { from, to })
+    };
+    assert_eq!(disputed(&renamed("a", "c"), &renamed("b", "c")), 2);
+
+    let (elsewhere, below) = (block(1..2, "end", 0), block(1..2, "dst", 3));
+    for (inside, part) in [
+        (&elsewhere, block(2..3, "dst", 1).with(elsewhere.clone())),
+        (&below, block(0..1, "dst", 0)),
+    ] {
+        let nested = block(0..3, "dst", 0).with(inside.clone());
+        for (a, b) in [(&nested, &part), (&part, &nested)] {
+            let Moves { blocks, .. } = a.clone().with(b.clone());
+            assert_eq!((blocks.len(), disputed(a, b)), (2, 0));
+            assert!(blocks.iter().any(|b| b.source == (0..3).into()));
+        }
+    }
+}
+
+#[test]
 fn a_clean_merge_of_moved_lines_loses_and_repeats_nothing() {
     let (_dir, store) = store();
     let mut clean = [0; 2];
@@ -468,4 +512,46 @@ fn a_merge_does_not_guess_what_the_other_side_moved() {
         let paths: Vec<_> = conflicts.paths().iter().map(ToString::to_string).collect();
         assert_eq!(paths.join(" "), conflicted);
     }
+}
+
+#[test]
+fn a_merged_base_marks_conflicts_whose_paths_overlap() {
+    let repo = crate::test_repo::Repo::new("");
+    let base = repo.files(&[("a", "1\n2\n3\n")]);
+    let sides = [
+        repo.files(&[("a", "1\n"), ("b", "2\n"), ("d/b", "3\n")]),
+        repo.files(&[("a", "1\n"), ("d", "file")]),
+    ];
+    let to = |to: &str, source: Range<usize>| {
+        let [from, to] = ["a", to].map(|name| name.parse().expect("a path"));
+        Moves::from(Transfer {
+            paths: Paths { from, to },
+            source: Span::from(source),
+            output: Span::from(0..1),
+        })
+    };
+    let conflicts = |base, moves: &Moves| {
+        let merge = repo
+            .store
+            .merge_bases(Some(base), sides, [moves, &Moves::default()])
+            .expect("merge the sides");
+        let paths = merge.conflicts.paths();
+        let paths: Vec<_> = paths.iter().map(ToString::to_string).collect();
+        (merge.tree, paths)
+    };
+    let (merged, paths) = conflicts(base, &to("b", 1..2).with(to("d/b", 2..3)));
+    assert_eq!(paths, ["b", "d", "d/b"]);
+    let (_, later) = conflicts(merged, &Moves::default());
+    assert_eq!(later, ["b", "d"], "`b` is still unresolved");
+
+    let [from, to] = ["d/b", "c"].map(|name| name.parse().expect("a path"));
+    let renamed = Moves::from(Paths { from, to });
+    let base = repo
+        .store
+        .forget_moved(merged, BTreeSet::new(), [&[], &[renamed]])
+        .expect("mark `c`");
+    let sides = [repo.files(&[("c", "edited\n")]), repo.files(&[])];
+    let merge = repo.store.merge(Some(base), sides[0], sides[1]);
+    let paths = merge.expect("merge the sides").conflicts.paths();
+    assert_eq!(paths, ["c".parse().expect("a path")]);
 }

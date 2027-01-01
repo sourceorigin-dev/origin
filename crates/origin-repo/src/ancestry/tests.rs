@@ -62,10 +62,12 @@ fn truncated_history_reports_incomplete_when_hidden_parents_could_matter() {
     let empty: TreeId = empty_obj.id().into();
     store.write_all(&[empty_obj]).expect("the tree is stored");
 
+    let still = |_, _| Ok(Moves::default());
+
     let unheld_intermediary = ancestry(&[(2, &[1]), (3, &[1]), (4, &[3])]);
     assert_eq!(
         unheld_intermediary
-            .merge_base_checked(&store, &[2, 4], &HashSet::from([3]))
+            .merge_base_checked(&store, &[2, 4], &HashSet::from([3]), still)
             .expect("the merge base is computed"),
         MergeBase::Incomplete,
         "truncated node above an older shared base may hide a newer base"
@@ -74,7 +76,7 @@ fn truncated_history_reports_incomplete_when_hidden_parents_could_matter() {
     let crisscross = ancestry(&[(4, &[2, 3]), (5, &[3, 2])]);
     assert_eq!(
         crisscross
-            .merge_base_checked(&store, &[4, 5], &HashSet::from([2, 3]))
+            .merge_base_checked(&store, &[4, 5], &HashSet::from([2, 3]), still)
             .expect("the merge base is computed"),
         MergeBase::Incomplete,
         "criss-cross bases truncated before their own shared ancestor"
@@ -83,18 +85,18 @@ fn truncated_history_reports_incomplete_when_hidden_parents_could_matter() {
     let post_clone = ancestry(&[(2, &[1]), (3, &[1])]);
     assert_eq!(
         post_clone
-            .merge_base_checked(&store, &[2, 3], &HashSet::from([1]))
+            .merge_base_checked(&store, &[2, 3], &HashSet::from([1]), still)
             .expect("the merge base is computed"),
-        MergeBase::Exact(Some(empty)),
+        MergeBase::Exact(Some(empty), vec![Moves::default(); 2]),
         "truncation at or below the shared base cannot hide a newer base"
     );
 
     let fast_forward = ancestry(&[(2, &[1]), (3, &[2])]);
     assert_eq!(
         fast_forward
-            .merge_base_checked(&store, &[1, 3], &HashSet::from([1, 3]))
+            .merge_base_checked(&store, &[1, 3], &HashSet::from([1, 3]), still)
             .expect("the merge base is computed"),
-        MergeBase::Exact(Some(empty)),
+        MergeBase::Exact(Some(empty), vec![Moves::default(); 2]),
         "one side descending from the other is exact despite truncation"
     );
 }

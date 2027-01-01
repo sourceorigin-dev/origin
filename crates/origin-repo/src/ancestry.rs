@@ -3,22 +3,31 @@
 //! parents are the acceptance before and the acceptances it landed, or the
 //! revisions of a change, whose parents are their predecessors.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
 use origin_os::Platform;
 use origin_shared::TreeId;
 
 use crate::store::{Store, StoreError};
+use crate::tree::Moves;
 
 /// The merge base of a set of tips in a possibly truncated history.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeBase {
-    /// The merge base snapshot, or `None` if the tips share no ancestor.
-    Exact(Option<TreeId>),
+    /// The merge base snapshot, or `None` if the tips share no ancestor, and what
+    /// moved from it to each tip.
+    Exact(Option<TreeId>, Vec<Moves>),
     /// A truncated node outside the found base may hide a newer common
     /// ancestor.
     Incomplete,
+}
+
+/// A record, or the merge of several.
+struct Merged<I> {
+    tree: TreeId,
+    /// The records it merges, each with what moved from `tree` to it.
+    records: Vec<(I, Moves)>,
 }
 
 /// A history, as far as it was walked: the parents and the snapshot of
@@ -70,40 +79,58 @@ impl<I: Copy + Eq + Hash + Ord> Ancestry<I> {
         tips: &[I],
         mut need: impl FnMut(I) -> Result<(), E>,
     ) -> Result<Option<TreeId>, E> {
-        let groups: Vec<_> = tips.iter().map(std::slice::from_ref).collect();
-        match self.merge_base_of(store, &groups, &HashSet::new(), &mut need)? {
-            MergeBase::Exact(tree) => Ok(tree),
+        let moved = &mut |_, _| Ok(Moves::default());
+        let tips = self.tips(tips);
+        match self.merge_base_of(store, &tips, &HashSet::new(), &mut need, moved)? {
+            MergeBase::Exact(tree, _) => Ok(tree),
             MergeBase::Incomplete => Ok(None),
         }
     }
 
     /// Like [`Ancestry::merge_base`], but returns [`MergeBase::Incomplete`]
     /// when a record in `truncated` (whose walk skipped a parent) sits outside
-    /// the found base and neither side already dominates the other.
+    /// the found base and neither side already dominates the other. Follows what
+    /// `moved` returns: what moved between a record and one that descends from it.
     ///
     /// # Errors
     ///
-    /// Fails if a tree cannot be read or written.
+    /// Fails if `moved` fails or a tree cannot be read or written.
     pub fn merge_base_checked<P: Platform>(
         &self,
         store: &Store<P>,
         tips: &[I],
         truncated: &HashSet<I>,
+        mut moved: impl FnMut(I, I) -> Result<Moves, StoreError>,
     ) -> Result<MergeBase, StoreError> {
-        let groups: Vec<_> = tips.iter().map(std::slice::from_ref).collect();
-        self.merge_base_of(store, &groups, truncated, &mut |_| Ok::<_, StoreError>(()))
+        let need = &mut |_| Ok(());
+        self.merge_base_of(store, &self.tips(tips), truncated, need, &mut moved)
     }
 
-    /// Like [`Self::merge_base`], but for groups of records: each group stands
-    /// for a merge of all its records.
+    fn tips(&self, tips: &[I]) -> Vec<Merged<I>> {
+        tips.iter().map(|&id| self.record(id)).collect()
+    }
+
+    fn record(&self, id: I) -> Merged<I> {
+        Merged {
+            tree: self.records[&id].1,
+            records: vec![(id, Moves::default())],
+        }
+    }
+
+    /// Like [`Self::merge_base_checked`], but also for merges of several records.
     fn merge_base_of<P: Platform, E: From<StoreError>>(
         &self,
         store: &Store<P>,
-        groups: &[&[I]],
+        tips: &[Merged<I>],
         truncated: &HashSet<I>,
         need: &mut impl FnMut(I) -> Result<(), E>,
+        moved: &mut impl FnMut(I, I) -> Result<Moves, E>,
     ) -> Result<MergeBase, E> {
-        let bases = self.best_common(groups);
+        let groups: Vec<Vec<I>> = tips
+            .iter()
+            .map(|tip| tip.records.iter().map(|&(id, _)| id).collect())
+            .collect();
+        let bases = self.best_common(&groups.iter().map(Vec::as_slice).collect::<Vec<_>>());
         if !truncated.is_empty() {
             let covered = self.reachable(bases.iter().copied());
             let exact = groups
@@ -120,22 +147,65 @@ impl<I: Copy + Eq + Hash + Ord> Ancestry<I> {
             }
         }
         let Some((&first, others)) = bases.split_first() else {
-            return Ok(MergeBase::Exact(None));
+            return Ok(MergeBase::Exact(None, vec![Moves::default(); tips.len()]));
         };
-        let mut merged = vec![first];
-        let mut tree = self.snapshot(first, need)?;
+        need(first)?;
+        let mut base = self.record(first);
         for &other in others {
-            let MergeBase::Exact(base) =
-                self.merge_base_of(store, &[&merged, &[other]], truncated, need)?
+            need(other)?;
+            let sides = [base, self.record(other)];
+            let MergeBase::Exact(below, since) =
+                self.merge_base_of(store, &sides, truncated, need, moved)?
             else {
                 return Ok(MergeBase::Incomplete);
             };
-            let merge = store.merge_bases(base, tree, self.snapshot(other, need)?)?;
-            store.write_all(&merge.objects)?;
-            tree = merge.tree;
-            merged.push(other);
+            let trees = [sides[0].tree, sides[1].tree];
+            let merge = store.merge_bases(below, trees, [&since[0], &since[1]])?;
+            base = Merged {
+                tree: merge.tree,
+                records: Vec::new(),
+            };
+            let [ours, theirs] = merge.moves;
+            for (side, passed) in sides.into_iter().zip([theirs, ours]) {
+                let undone = passed.inverse();
+                for (id, own) in side.records {
+                    let trees = [merge.tree, side.tree, self.records[&id].1];
+                    let own = store.follow_moves(trees, &undone, &own)?;
+                    base.records.push((id, own));
+                }
+            }
         }
-        Ok(MergeBase::Exact(Some(tree)))
+        let mut since = Vec::new();
+        let mut disputed = BTreeSet::new();
+        let mut steps = Vec::new();
+        for tip in tips {
+            let mut all = Moves::default();
+            let mut followed = Vec::new();
+            for (id, own) in &tip.records {
+                let tree = self.records[id].1;
+                for (shared, before) in &base.records {
+                    if self.descends(*id, *shared) {
+                        let trees = [base.tree, self.records[shared].1, tree];
+                        let (then, undone) = (moved(*shared, *id)?, own.clone().inverse());
+                        let passed = store.follow_moves(trees, before, &then)?;
+                        let trees = [base.tree, tree, tip.tree];
+                        let passed = store.follow_moves(trees, &passed, &undone)?;
+                        let known = store.known_moves(base.tree, passed.clone())?;
+                        disputed.extend(all.disputed(&known).cloned());
+                        all = all.with(known);
+                        steps.extend([then, undone]);
+                        followed.push((passed, before));
+                    }
+                }
+            }
+            for (passed, before) in followed {
+                steps.push(passed.unexplained(before, &all));
+            }
+            since.push(all);
+        }
+        let undone: Vec<_> = base.records.into_iter().map(|(_, before)| before).collect();
+        let base = store.forget_moved(base.tree, disputed, [&undone, &steps])?;
+        Ok(MergeBase::Exact(Some(base), since))
     }
 
     /// Returns the best common ancestors of `groups`, sorted: the records
@@ -179,12 +249,6 @@ impl<I: Copy + Eq + Hash + Ord> Ancestry<I> {
 
     fn parents(&self, id: I) -> &[I] {
         self.records.get(&id).map_or(&[], |(parents, _)| parents)
-    }
-
-    /// Calls `need` with `id`, then returns its snapshot.
-    fn snapshot<E>(&self, id: I, need: &mut impl FnMut(I) -> Result<(), E>) -> Result<TreeId, E> {
-        need(id)?;
-        Ok(self.records[&id].1)
     }
 }
 

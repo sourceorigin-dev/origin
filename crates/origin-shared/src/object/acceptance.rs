@@ -70,7 +70,9 @@ pub struct AcceptanceBody {
     pub prev: Option<AcceptanceId>,
     /// The target's snapshot after this landing.
     pub state: TreeId,
-    /// What landed.
+    /// What landed: a revision, or another target's acceptance. Revisions of the
+    /// merge follow the acceptance if they moved lines or renamed files: the one
+    /// based on `prev`, then the one based on the landed acceptance.
     pub landed: Vec<Source>,
     /// The statements the policy relied on to accept the landing.
     pub evidence: Vec<StatementId>,
