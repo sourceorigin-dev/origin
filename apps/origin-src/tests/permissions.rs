@@ -4,6 +4,8 @@
 #![expect(clippy::expect_used, reason = "Test helpers fail by panicking.")]
 
 mod common;
+#[path = "common/operations.rs"]
+mod operations;
 
 use std::fs;
 
@@ -264,6 +266,41 @@ fn agents_act_with_scoped_tokens() {
     );
     assert_eq!(other.read("README.md"), "hello\n");
     assert!(other.ok(&["whoami"]).starts_with("user:agent-1\n"));
+}
+
+#[test]
+fn a_rebased_move_leaves_out_moves_the_user_may_not_make() {
+    let (server, alice) = server();
+    server.add_policy(
+        r#"
+[[paths]]
+path = "secrets"
+grants = { "user:bob" = "read" }
+"#,
+    );
+    alice.write("README.md", "hello\nguide\nend\n");
+    alice.write("src/a", "head\ntail\n");
+    alice.write("src/b", "last\n");
+    alice.ok(&["push"]);
+    alice.ok(&["land"]);
+    let bob = Repo::clone(&User::new("bob"), &server.url(), &[]);
+    bob.write("src/a", "head\ncall\ntail\n");
+    bob.ok(&["record"]);
+    bob.move_second_line("src/a", "src/b", 1);
+
+    alice.ok(&["new", "--on", "main", "Move the guide"]);
+    alice.apply_operations(serde_json::json!([
+        {"op":"move","from":"README.md","range":{"start":2,"count":1},"to":"guide","before":1},
+        {"op":"move","from":"src/a","range":{"start":1,"count":2},"to":"guide","before":2},
+        {"op":"rename","from":"secrets/key","to":"secrets/old"}
+    ]));
+    alice.ok(&["push"]);
+    alice.ok(&["land"]);
+
+    bob.ok(&["pull"]);
+    bob.ok(&["push"]);
+    bob.ok(&["land"]);
+    assert_eq!(bob.read("src/b"), "call\nlast\n");
 }
 
 #[test]

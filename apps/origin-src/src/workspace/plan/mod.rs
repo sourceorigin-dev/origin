@@ -272,7 +272,7 @@ impl Workspace {
     /// Returns a snapshot and what moved between it and `tree`, given what
     /// moved between `revision` and `tree`. The snapshot is the base of
     /// `revision` or, if nothing it has moved, the draft the moves started from.
-    fn moves_after(
+    pub(super) fn moves_after(
         &self,
         revision: &Revision,
         tree: TreeId,

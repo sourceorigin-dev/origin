@@ -197,8 +197,19 @@ points that mattered, not every command run while editing.
   heads. This is a normal state, not an error. The node that notices it
   (locally after a save, the server on a push, a client on a fetch) issues a
   `core.divergent` statement, which fires an event. `origin converge <change>`
-  merges every head into one revision. The landing queue never lands a
-  divergent change.
+  merges every head into one revision.
+
+  When the heads track one target, Origin first rebases the revision they
+  all come from, and each head, onto the newest tip any head has. That includes
+  a head still stacked on a change that landed. It then merges them there. So one workspace can pull through main #2 and another
+  from #1 straight to #3, and their edits still meet on #3. A file deleted
+  after a pull stays deleted unless another head edited it, which conflicts.
+
+  A head that resolved a conflict keeps its answer. Two different answers
+  conflict again. If the disputed edit was made after the heads split, taking
+  the target's version counts as no change, so the other answer wins.
+
+  The landing queue never lands a divergent change.
 - **Pushing.** When a node is online, a push first compares the change's
   heads with the remote's and refuses a stale change before uploading
   anything. The upload itself carries the heads it expects, and the server
@@ -869,7 +880,8 @@ saved files whose exact contents turn up at another path.
 
 Suppose you move a function from `parser.rs` to `syntax.rs` while another
 agent fixes a line inside it. Whoever lands second gets the fix in
-`syntax.rs`. The landing queue and `combine` merge this way:
+`syntax.rs`. `origin pull`, the landing queue, `converge` and `combine`
+all merge this way:
 
 1. Origin applies each side's renames and moves to the other side and to
    the base. All three snapshots then have the same layout.
