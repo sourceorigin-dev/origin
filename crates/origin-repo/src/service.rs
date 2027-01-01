@@ -361,7 +361,7 @@ impl OriginService {
 
     /// Returns the records `ids` name, in that order, as a pack: the revisions,
     /// statements and acceptances that the caller sees, each followed by the
-    /// attachment it carries. Snapshots are fetched with [`OriginService::snapshot`].
+    /// attachment it carries. Blocked landing lists require full read access. Snapshots are fetched with [`OriginService::snapshot`].
     /// It stops short at [`Pack::LIMIT`], before a record that doesn't fit with its
     /// attachment: ask again for the ids after the last record it holds.
     ///
@@ -385,7 +385,13 @@ impl OriginService {
                 Object::Revision(revision) => {
                     (RecordId::Revision(id.into()), Some(revision.description))
                 }
-                Object::Statement(statement) => (RecordId::Statement(id.into()), statement.payload),
+                Object::Statement(statement) => {
+                    let sensitive = statement.kind == Kind::BLOCKED;
+                    let payload = statement
+                        .payload
+                        .filter(|_| !sensitive || rights.paths.reads_all());
+                    (RecordId::Statement(id.into()), payload)
+                }
                 Object::Acceptance(_) => (RecordId::Acceptance(id.into()), None),
             };
             if !reader.sees(record)? {
@@ -529,6 +535,11 @@ impl OriginService {
         };
         let snapshot = self.snapshot_of(&mut Reader::new(&self.store, &rights.paths), record)?;
         let withheld = self.filter(&rights, record)?.cloned();
+        if let Some(access) = &withheld
+            && !access.reads_under(&query.path)
+        {
+            return Err(Forbidden::Read(access.shown(&query.path)).into());
+        }
         let entry = Snapshots::new(&self.store)
             .entry_at(snapshot, &query.path)?
             .ok_or_else(|| ServiceError::NoSuchPath(query.path.clone()))?;
@@ -1314,8 +1325,11 @@ impl OriginService {
         let rights = self.rights(caller)?;
         let mut reader = Reader::new(&self.store, &rights.paths);
         let mut seen = Vec::new();
-        for pending in Queue::pending(&self.store)? {
+        for mut pending in Queue::pending(&self.store)? {
             if reader.sees(pending.subject)? {
+                if let Blocked::Conflict { paths, .. } = &mut pending.blocked {
+                    *paths = rights.paths.shown_all(paths);
+                }
                 seen.push(pending);
             }
         }

@@ -1290,3 +1290,35 @@ fn tokens_issued_from_a_token_expire_with_it() {
         .expect("the token is issued");
     assert!(issued.expires > expires, "a static token's last a week");
 }
+
+#[test]
+fn blocked_landings_only_name_the_visible_directory() {
+    let fixture = Fixture::new();
+    let repo = &fixture.repo;
+    let eve = caller("user:eve");
+    repo.change_on_main(
+        2,
+        &main_with(&[("src/lib.rs", "edited"), ("secrets/key", "left")]),
+    );
+    repo.change_on_main(3, &main_with(&[("secrets/key", "right")]));
+    repo.land(3);
+    let landed = fixture
+        .land(&eve, Proposal::Change(ChangeId::from_bytes([2; 16])))
+        .expect("landing waits");
+    let [Landing::Pending(pending)] = &landed[..] else {
+        panic!("{landed:?}")
+    };
+    let origin_shared::landing::Blocked::Conflict { statement, paths } = &pending.blocked else {
+        panic!("{pending:?}")
+    };
+    assert_eq!(paths, &[path("secrets")]);
+    assert_eq!(
+        fixture.service.landings(&eve).expect("list pending"),
+        std::slice::from_ref(pending)
+    );
+    let records = fixture
+        .service
+        .records(&eve, &[(*statement).into()])
+        .expect("read statement");
+    assert_eq!(records.pack.objects.len(), 1);
+}

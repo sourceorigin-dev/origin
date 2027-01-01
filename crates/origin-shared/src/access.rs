@@ -5,7 +5,7 @@
 //! `land *` or `admin`. The design's "Permissions and credentials" section says
 //! what each allows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
@@ -148,6 +148,22 @@ impl PathAccess {
         } else {
             self.reads(path)
         }
+    }
+
+    /// Returns what the caller may be told `path` is: the outermost directory
+    /// holding it that they read nothing of, or `path` itself if there is none.
+    #[must_use]
+    pub fn shown(&self, path: &RepoPath) -> RepoPath {
+        let hidden = path.ancestors().filter(|at| !self.reads_under(at));
+        hidden.last().unwrap_or_else(|| path.clone())
+    }
+
+    /// Returns [what the caller may be told](Self::shown) each of `paths` is, sorted,
+    /// each once.
+    #[must_use]
+    pub fn shown_all(&self, paths: &[RepoPath]) -> Vec<RepoPath> {
+        let shown: BTreeSet<_> = paths.iter().map(|path| self.shown(path)).collect();
+        shown.into_iter().collect()
     }
 
     /// Returns whether the caller may read everything.
@@ -634,6 +650,14 @@ mod tests {
         assert_eq!(access.level(&path("srcx")), Level::Read, "whole components");
         assert!(access.reads_under(&path("secrets")));
         assert!(!access.reads_under(&path("secrets/other")));
+        assert_eq!(
+            access.shown(&path("secrets/other/key")),
+            path("secrets/other")
+        );
+        assert_eq!(
+            access.shown(&path("secrets/public/a")),
+            path("secrets/public/a")
+        );
         assert_eq!(access.settled(&path("src")), Some(Level::Write));
         assert_eq!(access.settled(&path("secrets")), None);
         assert!(!access.reads_all() && !access.writes_all());
