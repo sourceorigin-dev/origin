@@ -881,6 +881,26 @@ successor only if its revision (apart from the timestamp) and remaining
 conflicts match the requested result exactly. A different edit or a
 divergent head stops the retry.
 
+### Review operations
+
+Run `origin show --operations [revision]` or add `--json`. A change ID
+selects its unique head. Without an ID the report includes workspace edits.
+The report separates recorded steps from inferred transfers. The recorded
+section lists renames, then moved lines, then other files. In a move,
+`start` and `count` give the lines in the recorded input, usually the
+revision's base, and `at` the line where they start in the result. A
+`write` leaves a file at the path. A `delete` removes the file. Unsaved edits suppress the
+recorded section. The file list always describes the visible net changes
+from the revision base, including file kinds and the enclosing old and new ranges
+of text edits.
+
+For review, Origin pairs unique deletions and additions of identical files
+with the same mode, including across directories. It also pairs a single
+contiguous deletion with a single insertion of identical nonblank text.
+Repeated lines that admit several positions and competing matches stay
+ordinary file changes. These hints never affect replay, checks or landing.
+Inspect the diff to verify the result, especially for untrusted plans.
+
 ### Submit edit operations
 
 Run `origin operations > /tmp/edits.json` in a workspace. This saves the
@@ -1411,7 +1431,8 @@ Reading:
 - Unreadable files keep their place in trees, but their content is never
   sent. A clone records the user's rights and leaves withheld paths out of the
   working copy. A visible revision includes its whole recipe, so readers
-  can see paths and blob IDs for withheld files.
+  can see paths and blob IDs for withheld files. The operations report
+  filters paths by read access.
 - A statement and its attachment are visible with its subject. For a
   revision that also changes a readable path, this includes conflict paths,
   object ids and line ranges on withheld paths. The landing API omits
