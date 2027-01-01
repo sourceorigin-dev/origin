@@ -276,7 +276,7 @@ impl Workspace {
                 self.conflicts(&mut copy.index, id, &revision)?.is_empty(),
                 "unresolved conflicts in {id}"
             );
-            let moves = self.store.moves_of(&revision, base);
+            let moves = self.store.moves_of(&revision, base)?;
             sources.push((id, revision.snapshot, moves));
         }
         sources.sort_by_key(|(_, tree, moves)| (!moves.is_empty(), *tree));
@@ -348,12 +348,12 @@ impl Workspace {
     ) -> Result<(TreeId, Moves), WorkspaceError> {
         let base = self.base_tree(revision.base)?;
         let mut inputs = vec![base];
-        if let Work::Plan(recipe) = &revision.work {
+        if let Some(recipe) = self.store.recipe_of(revision)? {
             inputs.extend(self.store.held_whole([recipe.input])?);
         }
         inputs.push(revision.snapshot);
         for input in inputs {
-            let earlier = self.store.moves_of(revision, input);
+            let earlier = self.store.moves_of(revision, input)?;
             let trees = [input, revision.snapshot, tree];
             let moves = self.store.follow_moves(trees, &earlier, moves)?;
             if !moves.is_empty() {
@@ -367,8 +367,8 @@ impl Workspace {
         let copy = self.snapshot()?;
         let id = copy.find_revision(source)?;
         let revision = self.store.get(id)?;
-        let Work::Plan(recipe) = revision.work else {
-            anyhow::bail!("revision has no recorded decisions");
+        let Some(recipe) = self.store.recipe_of(&revision)? else {
+            anyhow::bail!("this clone has no recorded decisions for the revision");
         };
         let mut choices = BTreeMap::new();
         for step in recipe.steps {
@@ -742,9 +742,10 @@ impl Workspace {
         }
         let mut recipe = self.store.recipe([base, edit.tree], &[], &moves, plan)?;
         recipe.steps.extend(edit.steps);
+        let recipe = recipe.encode();
         let mut revision = Revision {
             timestamp: self.store.now(),
-            work: Work::Plan(Box::new(recipe)),
+            work: Work::Plan(recipe.id().into()),
             predecessors: vec![old],
             snapshot: edit.tree,
             author: self.config.user(),
@@ -781,7 +782,7 @@ impl Workspace {
             supersedes: None,
             promoted_from: None,
         };
-        let mut batch = self.revision_layers(vec![payload], &encoded, &edit.conflicts);
+        let mut batch = self.revision_layers(vec![payload, recipe], &encoded, &edit.conflicts);
         batch[1].push(statement.encode());
         layers.extend(batch);
         Ok((encoded.id().into(), revision))

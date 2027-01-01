@@ -21,11 +21,12 @@ use origin_shared::api::{
 };
 use origin_shared::event::EventKind;
 use origin_shared::object::DecodeError;
+use origin_shared::object::work::Work;
 use origin_shared::pack::{Pack, Packer, Part};
 use origin_shared::{
     Acceptance, AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, Object, ObjectId,
-    ObjectKind, Principal, PrincipalName, Record, RecordId, RepoPath, Revision, RevisionId, Source,
-    Statement, StatementId, TargetName, TreeId,
+    ObjectKind, Principal, PrincipalName, RecipeId, Record, RecordId, RepoPath, Revision,
+    RevisionId, Source, Statement, StatementId, TargetName, TreeId,
 };
 
 use crate::annotations::Annotations;
@@ -271,8 +272,8 @@ impl Groups {
 }
 
 impl Transfer {
-    /// Adds `revisions`, each in one request with the reserved statements of
-    /// `statements` about it (such as its conflicts or its abandonment) and the
+    /// Adds `revisions`, each in one request with its recipe, if `recipes` has it and
+    /// no earlier one brings it, and with the reserved statements of `statements` about it (such as its conflicts or its abandonment) and the
     /// statements those need, so the remote never has a revision without them.
     /// Those statements go after the last revision they need, in one request
     /// with every revision from the first one they are about. Returns the other
@@ -280,6 +281,7 @@ impl Transfer {
     fn add_revisions(
         &mut self,
         revisions: &[(RevisionId, Revision)],
+        mut recipes: HashSet<RecipeId>,
         statements: Vec<(StatementId, Statement)>,
     ) -> Vec<(StatementId, Statement)> {
         let sent: HashMap<RecordId, usize> = revisions
@@ -331,6 +333,12 @@ impl Transfer {
                 self.joined.insert((*id).into());
             }
             self.ids.push((*id).into());
+            if let Work::Plan(recipe) = revision.work
+                && recipes.remove(&recipe)
+            {
+                self.joined.insert(recipe.into());
+                self.ids.push(recipe.into());
+            }
             self.revisions.insert(
                 (*id).into(),
                 (revision.change, revision.predecessors.clone()),
@@ -1221,9 +1229,9 @@ impl<'a> Sync<'a> {
     /// subject and the statements it supersedes or promotes, but not their
     /// snapshots. An acceptance queued by [`Wanted::land`] brings what it
     /// landed; a revision's base comes alone. Each record comes with the
-    /// attachment it carries. Records this node already has are made durable
-    /// by the batch `wanted` holds, which must commit before anything refers
-    /// to them.
+    /// attachment it carries, and a revision with its recipe unless the remote
+    /// withholds it. Records this node already has are made durable by the batch
+    /// `wanted` holds, which must commit before anything refers to them.
     fn closure(&self, mut wanted: Wanted<'_, '_>) -> Result<Vec<EncodedObject>, SyncError> {
         let mut objects = Vec::new();
         while !wanted.ids.is_empty() {
@@ -1702,7 +1710,15 @@ impl<'a> Sync<'a> {
                 content.push(payload.into());
             }
         }
-        let objects = content.len() + revisions.len() + statements.len();
+        let mut recipes = HashSet::new();
+        for (_, revision) in &revisions {
+            if let Work::Plan(recipe) = revision.work
+                && self.store.contains(recipe.into())?
+            {
+                recipes.insert(recipe);
+            }
+        }
+        let objects = content.len() + revisions.len() + recipes.len() + statements.len();
         let pushed_statements = statements.len();
         let mut transfer = Transfer {
             ids: content,
@@ -1712,7 +1728,7 @@ impl<'a> Sync<'a> {
                 .collect(),
             ..Transfer::default()
         };
-        let statements = transfer.add_revisions(&revisions, statements);
+        let statements = transfer.add_revisions(&revisions, recipes, statements);
         transfer.add_statements(&statements);
         if let Err(error) = self.send(transfer) {
             if let SyncError::Remote(remote) = &error

@@ -106,10 +106,10 @@ fn decode_statement(bencher: Bencher<'_, '_>) {
     });
 }
 
-fn revision(work: Work) -> Revision {
+fn revision() -> Revision {
     Revision {
         timestamp: origin_shared::Timestamp(0),
-        work,
+        work: Work::Snapshot,
         change: ChangeId::from_bytes([7; 16]),
         predecessors: vec![id("old")],
         base: Base::Acceptance(id("main")),
@@ -123,7 +123,7 @@ fn revision(work: Work) -> Revision {
 /// Benchmarks encoding and hashing a revision.
 #[divan::bench]
 fn encode_revision(bencher: Bencher<'_, '_>) {
-    let revision = revision(Work::Snapshot);
+    let revision = revision();
     bencher.bench(|| black_box(&revision).encode());
 }
 
@@ -166,7 +166,7 @@ fn verify_acceptance(bencher: Bencher<'_, '_>) {
     });
 }
 
-fn written_revision(count: usize) -> Revision {
+fn written(count: usize) -> Recipe {
     let entry = TreeEntry {
         kind: EntryKind::File,
         id: id("result"),
@@ -177,27 +177,27 @@ fn written_revision(count: usize) -> Revision {
             Step::Write(Write { path, entry })
         })
         .collect();
-    revision(Work::Plan(Box::new(Recipe {
+    Recipe {
         input: id("input"),
         digest: Digest::of(b"plan"),
         steps,
-    })))
+    }
 }
 
-/// Encodes and hashes a revision containing `count` file writes.
+/// Encodes and hashes a recipe containing `count` file writes.
 #[divan::bench(args = [1, 100, 10_000], sample_count = 100)]
 fn encode_writes(bencher: Bencher<'_, '_>, count: usize) {
-    let revision = written_revision(count);
-    bencher.bench(|| black_box(&revision).encode());
+    let recipe = written(count);
+    bencher.bench(|| black_box(&recipe).encode());
 }
 
-/// Decodes a revision containing `count` file writes.
+/// Decodes a recipe containing `count` file writes.
 #[divan::bench(args = [1, 100, 10_000], sample_count = 100)]
 fn decode_writes(bencher: Bencher<'_, '_>, count: usize) {
-    let encoded = written_revision(count).encode();
+    let encoded = written(count).encode();
     bencher.bench(|| {
         black_box(&encoded)
-            .decode_as::<Revision>()
-            .expect("valid revision")
+            .decode_as::<Recipe>()
+            .expect("valid recipe")
     });
 }

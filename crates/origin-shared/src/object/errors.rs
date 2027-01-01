@@ -29,9 +29,9 @@ pub enum DecodeError {
     /// The revision carries a newer version of the operation recipe.
     #[error("unsupported revision recipe version {0}, please update your Origin client")]
     UnsupportedRecipeVersion(u8),
-    /// The revision uses the retired pre-0.1 path digest format.
-    #[error("revision recipe version 1 used path digests and is no longer supported")]
-    RetiredRecipe,
+    /// The revision uses a retired pre-0.1 recipe format.
+    #[error("revision recipe version {0} is no longer supported")]
+    RetiredRecipe(u8),
     /// A recorded write or deletion targets the root or disagrees with the snapshot.
     #[error("invalid file change for the revision's snapshot")]
     RecipeMismatch,

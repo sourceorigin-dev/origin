@@ -569,33 +569,107 @@ fn revisions_move_nothing_from_or_to_what_their_writer_cannot_write() {
             input,
             digest: Recipe::snapshot_digest(tree),
             steps: vec![Step::Move(moved)],
-        };
+        }
+        .encode();
         let revision = Revision {
-            work: Work::Plan(Box::new(recipe)),
+            work: Work::Plan(recipe.id().into()),
             ..revision.decode_as().expect("the revision decodes")
         };
         let revision = revision.encode();
         let id = RevisionId::from(revision.id());
-        objects.extend([description.clone(), revision]);
+        objects.extend([description.clone(), recipe, revision]);
         fixture.put(&caller(author), objects).map(|()| id)
     };
 
-    for (ends, named) in [
-        (["secrets/key", "src/lib.rs"], "secrets/key"),
-        (["src/lib.rs", "protected/file"], "protected/file"),
-    ] {
-        for input in [input, draft] {
-            let refused = forbidden(put("user:eve", input, ends, Vec::new()));
-            assert_eq!(refused, Forbidden::Write(path(named)));
-        }
-    }
     let ends = ["src/lib.rs", "protected/file"];
+    for input in [input, draft] {
+        let refused = forbidden(put("user:eve", input, ends, Vec::new()));
+        assert_eq!(refused, Forbidden::Write(path("protected/file")));
+        let hidden = ["secrets/key", "src/lib.rs"];
+        let refused = forbidden(put("user:eve", input, hidden, Vec::new()));
+        assert!(matches!(refused, Forbidden::Recipe(_)), "{refused:?}");
+    }
     let adas = put("user:ada", input, ends, Vec::new()).expect("ada writes both");
     put("user:eve", input, ends, vec![adas]).expect("ada moved it");
     let redirected = ["src/new.rs", "protected/file"];
     for (input, ends) in [(input, redirected), (draft, ends)] {
         let refused = forbidden(put("user:eve", input, ends, vec![adas]));
         assert_eq!(refused, Forbidden::Write(path("protected/file")));
+    }
+}
+
+#[test]
+fn recorded_operations_stay_hidden_with_the_paths_they_name() {
+    let fixture = Fixture::new();
+    let base = fixture.tip(&TargetName::MAIN);
+    let input = fixture.state(&TargetName::MAIN);
+    let files = [
+        ("README.md", "hello you"),
+        ("src/lib.rs", "fn a() {}"),
+        ("secrets/vault", "hunter2"),
+        ("protected/file", "keep"),
+    ];
+    let (tree, mut objects) = Fixture::objects(&files);
+    let recipe = Recipe {
+        input,
+        digest: Recipe::snapshot_digest(tree),
+        steps: vec![Step::Rename(Paths {
+            from: path("secrets/key"),
+            to: path("secrets/vault"),
+        })],
+    }
+    .encode();
+    let with_recipe = |change, author, snapshot| {
+        let (_, records) = Fixture::revision(change, author, base, Vec::new(), snapshot);
+        let [description, revision] = &records[..] else {
+            panic!("a description and a revision");
+        };
+        let revision = Revision {
+            work: Work::Plan(recipe.id().into()),
+            ..revision.decode_as().expect("the revision decodes")
+        };
+        [revision.encode(), description.clone()]
+    };
+    let without = [&objects[..], &with_recipe(34, "user:ada", tree)].concat();
+    let narrowed = scoped("user:ada", &["read /", "write src"], in_a_week());
+    assert_eq!(
+        forbidden(fixture.put(&narrowed, without.clone())),
+        Forbidden::Recipe(recipe.id().into())
+    );
+    fixture
+        .put(&caller("user:ada"), without)
+        .expect("a clone may lack the recipe");
+    assert!(matches!(
+        fixture.put(&caller("user:ada"), vec![recipe.clone()]),
+        Err(ServiceError::UnnamedRecipe(_))
+    ));
+    let adas = with_recipe(33, "user:ada", tree);
+    objects.extend(adas.iter().cloned().chain([recipe.clone()]));
+    fixture
+        .put(&caller("user:ada"), objects)
+        .expect("ada writes both");
+
+    let fetch = |who: &str, id| {
+        let fetched = fixture.service.records(&caller(who), &[id]);
+        fetched.map(|part| part.pack.objects)
+    };
+    let [revision, description] = adas;
+    let seen = fetch("user:eve", revision.id()).expect("eve sees the README change");
+    assert_eq!(seen, [revision.clone(), description.clone()]);
+    let whole = fetch("user:ada", revision.id()).expect("ada sees everything");
+    assert_eq!(whole, [revision, description, recipe.clone()]);
+    assert!(matches!(
+        fetch("user:eve", recipe.id()),
+        Err(ServiceError::NotARecord(_))
+    ));
+    for supplied in [None, Some(recipe.clone())] {
+        let claimed = with_recipe(33, "user:eve", input)
+            .into_iter()
+            .chain(supplied);
+        assert_eq!(
+            forbidden(fixture.put(&caller("user:eve"), claimed.collect())),
+            Forbidden::Recipe(recipe.id().into())
+        );
     }
 }
 

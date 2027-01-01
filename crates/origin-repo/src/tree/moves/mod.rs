@@ -20,7 +20,9 @@ use std::ops::Range;
 use origin_os::Platform;
 use origin_shared::access::PathAccess;
 use origin_shared::object::work::{Paths, Recipe, Span, Step, Transfer, Work};
-use origin_shared::{Digest, EncodedObject, ObjectId, RepoPath, Revision, TreeId};
+use origin_shared::{
+    Digest, EncodedObject, ObjectId, ObjectKind, RecipeId, Record, RepoPath, Revision, TreeId,
+};
 
 use super::{FileChange, Snapshots};
 use crate::conflict::Conflicts;
@@ -383,17 +385,63 @@ impl<P: Platform> Store<P> {
         self.forget(base, &disputed.into_iter().collect::<Vec<_>>())
     }
 
-    /// Returns what `revision` moved since `base`, its base's snapshot. Empty
-    /// if it recorded no moves, its recipe starts from another snapshot or this
-    /// repository withholds paths.
-    #[must_use]
-    pub fn moves_of(&self, revision: &Revision, base: TreeId) -> Moves {
-        match &revision.work {
-            Work::Plan(recipe) if recipe.input == base && self.reads_moves() => {
-                Moves::from(&**recipe)
-            }
-            _ => Moves::default(),
+    /// Returns the operations recorded with `revision`, if any. `None` too if the
+    /// store lacks them, as a remote withholds those that name a path the user
+    /// can't read.
+    ///
+    /// # Errors
+    ///
+    /// Fails if they cannot be read.
+    pub fn recipe_of(&self, revision: &Revision) -> Result<Option<Recipe>, StoreError> {
+        match revision.work {
+            Work::Plan(id) => Ok(self.try_recipe(id)?.map(|(_, recipe)| recipe)),
+            Work::Snapshot => Ok(None),
         }
+    }
+
+    /// Returns the recipe `id`, encoded and decoded, or `None` if the store has no
+    /// recipe by that ID.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be read.
+    pub fn try_recipe(&self, id: RecipeId) -> Result<Option<(EncodedObject, Recipe)>, StoreError> {
+        let object = self.try_read(id.into())?;
+        let Some(object) = object.filter(|object| object.kind() == Ok(ObjectKind::Recipe)) else {
+            return Ok(None);
+        };
+        let recipe = object.decode_as().map_err(|source| StoreError::Decode {
+            id: id.into(),
+            source,
+        })?;
+        Ok(Some((object, recipe)))
+    }
+
+    /// Returns the work of `revision` for a later revision with the same files and
+    /// base: [`Work::Snapshot`] if the store lacks its recipe.
+    ///
+    /// # Errors
+    ///
+    /// Fails if its recipe cannot be read.
+    pub fn work_of(&self, revision: &Revision) -> Result<Work, StoreError> {
+        let recipe = self.recipe_of(revision)?;
+        Ok(recipe.map_or(Work::Snapshot, |_| revision.work))
+    }
+
+    /// Returns what `revision` moved since `base`, its base's snapshot. Empty
+    /// if it recorded no moves, the store lacks its recipe, its recipe starts
+    /// from another snapshot or this repository withholds paths.
+    ///
+    /// # Errors
+    ///
+    /// Fails if its recipe cannot be read.
+    pub fn moves_of(&self, revision: &Revision, base: TreeId) -> Result<Moves, StoreError> {
+        if !self.reads_moves() {
+            return Ok(Moves::default());
+        }
+        let recipe = self.recipe_of(revision)?;
+        let recipe = recipe.filter(|recipe| recipe.input == base);
+        Ok(recipe.as_ref().map_or_default(Moves::from))
     }
 
     /// Returns the recipe from `input` to `output`, named by `digest`: `moves`,
@@ -431,11 +479,11 @@ impl<P: Platform> Store<P> {
     }
 
     /// Returns a revision's work: the recipe [`Store::recipe`] returns for the
-    /// same arguments, or [`Work::Snapshot`] if `moves` is empty.
+    /// same arguments, which it writes, or [`Work::Snapshot`] if `moves` is empty.
     ///
     /// # Errors
     ///
-    /// Fails if a tree that differs cannot be read.
+    /// Fails if a tree that differs cannot be read, or the recipe written.
     pub fn work(
         &self,
         trees: [TreeId; 2],
@@ -446,8 +494,10 @@ impl<P: Platform> Store<P> {
         if moves.is_empty() {
             return Ok(Work::Snapshot);
         }
-        let recipe = self.recipe(trees, made, moves, digest)?;
-        Ok(Work::Plan(Box::new(recipe)))
+        let recipe = self.recipe(trees, made, moves, digest)?.encode();
+        let id = recipe.id().into();
+        self.write_all(&[recipe])?;
+        Ok(Work::Plan(id))
     }
 }
 

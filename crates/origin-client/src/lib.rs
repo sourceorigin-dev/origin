@@ -96,7 +96,8 @@ endpoints! {
         fn identity() -> AcceptanceId = GET "identity" => json;
         /// Fetches the records the caller may see by id, in the order requested.
         /// Each record is followed by its attachment if the server has it: a
-        /// revision's description or a statement's payload. A part that stops short
+        /// revision's description or a statement's payload. A revision's recipe comes
+        /// too if the caller may read every path it names. A part that stops short
         /// holds the records up to the last one it includes.
         fn fetch_records(request: &FetchRecords) -> Part =
             POST "records/fetch", json(request) => part;

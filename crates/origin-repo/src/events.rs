@@ -286,7 +286,8 @@ impl<'a, P: Platform> Events<'a, P> {
                 Object::Acceptance(_)
                 | Object::Blob(_)
                 | Object::Tree(_)
-                | Object::Attachment(_) => None,
+                | Object::Attachment(_)
+                | Object::Recipe(_) => None,
             });
         }
         Ok(events)

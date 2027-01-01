@@ -58,6 +58,7 @@ lists, and no trailing bytes.
 | Statement | A claim about another record. |
 | Acceptance | One landing on a target. |
 | Attachment | A description or a payload. |
+| Recipe | The operations a revision recorded. |
 
 Encodings in detail:
 
@@ -65,7 +66,10 @@ Encodings in detail:
   separate kind so that no record can carry a file's content as its
   attachment: someone who may read a record may not read every file.
 - A tree is its entries.
-- A revision, statement and acceptance are their fields in declaration order.
+- A recipe is a kind of its own, so that a server can send a revision without
+  it: a recipe can name paths that a reader of the revision may not read.
+- A revision, statement, acceptance and recipe are their fields in declaration
+  order.
   Integers are little endian, ids are their raw bytes, names and paths are a
   `u32` length then UTF-8, lists are a `u32` count then the items, and options
   and enums are a tag byte then the value.
@@ -79,7 +83,7 @@ the time of promotion, which can differ from its original. Retention
 still uses the time the node stored the statement. An authority signs
 the latest of its clock, the previous acceptance's time on that target and the
 time of the acceptance it lands or forks from.
-Blob, tree and attachment encodings have no clock.
+Blob, tree, attachment and recipe encodings have no clock.
 
 The [canonical vectors](../crates/origin-shared/src/object/vectors.txt)
 give the full BLAKE3 ID and hexadecimal bytes of each
@@ -92,9 +96,9 @@ the format unchanged. Storage migrations must preserve the original
 record bytes, IDs and signed history.
 
 Every revision carries a work tag after the author's timestamp.
-Tag `0` records a snapshot alone. Tag `2` introduces a version 2 recipe
-with the input tree ID, the plan digest and a list of steps. Positions
-and lengths are little-endian u64 values. Each path is a repository-relative
+Tag `0` records a snapshot alone. Tag `3` is followed by the ID of a
+recipe, which holds the input tree ID, the plan digest and a list of steps.
+Positions and lengths are little-endian u64 values. Each path is a repository-relative
 UTF-8 string prefixed by its byte length as a little-endian u32.
 
 A write records the path, file kind and blob ID in the resulting snapshot.
@@ -113,7 +117,7 @@ moves have no migration. A resolution references a byte range in the
 result.
 
 Upgrade the CLI, SDK, server and CI plugin together. The pre-0.1.0 recipes
-that stored path digests under tag `1` have no migration.
+held in revisions under tags `1` and `2` have no migration.
 
 Upgrade readers before sharing a new recipe version. A client reading
 a newer recipe asks for a client update. A server rejecting one on push
@@ -1439,10 +1443,12 @@ Reading:
 - A revision is visible when it changes a path the caller reads.
 - Unreadable files keep their place in trees, but their content is never
   sent. A clone records the user's rights and leaves withheld paths out of the
-  working copy. A visible revision includes its whole recipe, so readers
-  can see paths and blob IDs for withheld files. So does the merge recorded
-  when a target lands on another, for all that the target moved. The
-  operations report filters paths by read access.
+  working copy.
+- A revision's recipe is sent only to callers who read every path it names.
+  Others get the revision with just the recipe's ID, and their client treats
+  it as if it recorded a snapshot alone. So the recipe doesn't show them
+  hidden paths or what moved between them. A clone whose user gains access
+  later doesn't get the recipes it was refused.
 - A statement and its attachment are visible with its subject. For a
   revision that also changes a readable path, this includes conflict paths,
   object ids and line ranges on withheld paths. The landing API omits
@@ -1483,6 +1489,13 @@ Records put:
   description or a payload, must bring that attachment in its batch, so no
   one reads an attachment by naming its id. A promotion is exempt, since it
   carries its original's payload.
+- A revision's recipe may name only paths the caller reads, and must be in the
+  batch or the repository unless the caller writes every path. The refusal
+  doesn't say which path, or whether anything is there. A recipe only comes in
+  the batch of a new revision that names it, so none escapes these checks by
+  coming later.
+- A refusal at a path the caller can't read names the outermost directory they
+  read nothing of, never what is in it or whether the path exists.
 - The records of a batch are read before the store's, so a batch may hold
   a stack of revisions and statements about them. The caller sees the records their
   batch adds, but a record the store already had only if they saw it before.
@@ -1618,9 +1631,9 @@ still need a divergence notice.
     description (an attachment), base and dependencies, and a statement's
     subject and the statements it supersedes or promotes. So the repository
     never holds a record it cannot use.
-  - A statement's payload may be missing, but if the repository has it, it
-    must be an attachment; the payload of a `core.conflict` or `core.blocked`,
-    its list of conflicts, must be present.
+  - A revision's recipe and a statement's payload may be missing, but if the
+    repository has one, it must be a recipe or an attachment; the payload of a
+    `core.conflict` or `core.blocked`, its list of conflicts, must be present.
   - Acceptances are refused: only a target's authority writes them, by landing.
   - Blobs and trees are made durable before the records that refer to them, and
     statements before the revisions they are about. Promotions come last: each
@@ -1738,7 +1751,7 @@ that this node lacks) or that has a revision changing a path the user may not
 write. The remote checks the heads again as it publishes the
 revisions, so a push racing another is refused too. Revisions only go to a
 remote that has the acceptance they are based on. Each object is sent after
-the objects it needs: snapshots and attachments, then revisions, each with
+the objects it needs: snapshots, attachments and recipes, then revisions, each with
 its reserved statements, then the other statements. A statement that needs a
 record the remote neither has nor receives stays here, and the push reports
 it. So do the statements it supersedes, which the remote would otherwise take
@@ -1752,17 +1765,17 @@ statements, such as its conflicts and its abandonment, and the other
 statements about one record also share a request. So the remote never lands a
 revision whose abandonment, or a result whose replacement, is still to come.
 
-`put_records` writes the objects of a pack: snapshots, attachments, revisions
-and statements.
+`put_records` writes the objects of a pack: snapshots, attachments, recipes,
+revisions and statements.
 - Each object must be well formed, and everything it needs must be in the
   repository or the pack, of the right kind: a tree's entries (trees or
   blobs, as each entry says), a revision's snapshot (a tree), description
   (an attachment), base and dependencies, and a statement's subject and the
-  statements it supersedes or promotes. So the repository never holds a
-  record it cannot use.
-- A statement's payload may be missing, but if the repository has it, it must
-  be an attachment; the payload of a `core.conflict` or `core.blocked`, its
-  list of conflicts, must be present.
+  statements it supersedes or promotes. So the repository never holds a record
+  it cannot use.
+- A revision's recipe and a statement's payload may be missing, but if the
+  repository has one, it must be a recipe or an attachment; the payload of a
+  `core.conflict` or `core.blocked`, its list of conflicts, must be present.
 - Records are looked up in the pack before the repository, so a pack may hold
   a whole stack.
 - Acceptances are refused: only a target's authority writes them, by landing.
@@ -1786,17 +1799,18 @@ and statements.
 
 ### Putting records
 
-`put_records` writes the objects of a pack: snapshots, attachments, revisions
-and statements.
+`put_records` writes the objects of a pack: snapshots, attachments, recipes,
+revisions and statements.
 
 - Each object must be well formed, and everything it needs must be in the
   repository or the pack, of the right kind: a tree's entries (trees or blobs,
   as each entry says), a revision's snapshot (a tree), description (an
   attachment), base and dependencies, and a statement's subject and the
   statements it supersedes or promotes. So the repository never holds a record
-  it cannot use. A statement's payload may be missing, but if the repository has
-  it, it must be an attachment; the payload of a `core.conflict` or
-  `core.blocked`, its list of conflicts, must be present. Records are looked up
+  it cannot use. A revision's recipe and a statement's payload may be missing,
+  but if the repository has one, it must be a recipe or an attachment; the
+  payload of a `core.conflict` or `core.blocked`, its list of conflicts, must be
+  present. Records are looked up
   in the pack before the repository, so a pack may hold a whole stack.
 - Acceptances are refused: only a target's authority writes them, by landing.
   A statement of a reserved kind must come from whom the policy names

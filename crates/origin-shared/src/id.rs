@@ -1,6 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::object::work::Recipe;
 use crate::object::{Acceptance, DecodeError, Field, Reader, Record, Revision, Statement, Tree};
 
 /// Defines fixed-size ids that display as lowercase hex.
@@ -133,6 +134,8 @@ object_ids! {
     TreeId => Tree;
     /// Identifies a revision.
     RevisionId => Revision;
+    /// Identifies the operations recorded with a revision.
+    RecipeId => Recipe;
     /// Identifies a statement.
     StatementId => Statement;
     /// Identifies an acceptance.

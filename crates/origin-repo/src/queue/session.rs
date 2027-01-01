@@ -201,7 +201,8 @@ impl<P: Platform> Session<'_, '_, P> {
     /// Returns the revision on `onto` that holds `merge`, the merge of the
     /// acceptances `onto` and `other`, with `description`. `moves` is what moved
     /// from the snapshot of `onto` to the merged one. If this node already holds
-    /// that revision with another timestamp, returns the held one.
+    /// that revision with another timestamp, returns the held one. Writes the
+    /// recipe of `moves`.
     pub(super) fn merged(
         &self,
         [onto, other]: [AcceptanceId; 2],
@@ -220,7 +221,9 @@ impl<P: Platform> Session<'_, '_, P> {
             } else {
                 let digest = Recipe::snapshot_digest(merge.tree);
                 let input = store.get(onto)?.body().state;
-                Work::Plan(Box::new(moves.recipe(input, digest)))
+                let recipe = moves.recipe(input, digest).encode();
+                store.write_all(slice::from_ref(&recipe))?;
+                Work::Plan(recipe.id().into())
             },
             change: ChangeId::from_bytes(change),
             predecessors: Vec::new(),
@@ -272,7 +275,7 @@ impl<P: Platform> Session<'_, '_, P> {
                 Some(candidate.state),
             )? {
                 if !self.queue.paths.writes(&change.path) {
-                    return Err(Forbidden::Write(change.path).into());
+                    return Err(Forbidden::Write(self.queue.paths.shown(&change.path)).into());
                 }
             }
         }

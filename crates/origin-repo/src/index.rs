@@ -565,7 +565,7 @@ pub enum Entry {
 
 impl Entry {
     /// Returns the entry of `object`, or `None` for the objects the index
-    /// doesn't keep: blobs and trees.
+    /// doesn't keep: blobs, trees, attachments and recipes.
     ///
     /// # Errors
     ///
@@ -573,7 +573,9 @@ impl Entry {
     pub(crate) fn of(object: &EncodedObject) -> Result<Option<Self>, DecodeError> {
         let id = object.id();
         Ok(match object.kind()? {
-            ObjectKind::Blob | ObjectKind::Tree | ObjectKind::Attachment => None,
+            ObjectKind::Blob | ObjectKind::Tree | ObjectKind::Attachment | ObjectKind::Recipe => {
+                None
+            }
             ObjectKind::Revision => {
                 let revision: Revision = object.decode_as()?;
                 Some(Self::Revision {

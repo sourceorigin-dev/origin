@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use origin_shared::landing::LineRange;
-use origin_shared::object::work::{Recipe, Step, Work};
+use origin_shared::object::work::{Recipe, Step};
 use origin_shared::{Digest, EntryKind, ObjectId, RecordId, RepoPath, TreeId};
 use serde::Serialize;
 
@@ -279,7 +279,8 @@ impl Workspace {
             inferred: Vec::new(),
             files: Vec::new(),
         };
-        if let Work::Plan(plan) = &revision.work
+        let plan = self.store.recipe_of(&revision)?;
+        if let Some(plan) = &plan
             && tree == revision.snapshot
         {
             report.record(plan, |path| {

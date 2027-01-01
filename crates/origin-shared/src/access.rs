@@ -150,6 +150,14 @@ impl PathAccess {
         }
     }
 
+    /// Returns what the caller may be told `path` is: the outermost directory
+    /// holding it that they read nothing of, or `path` itself if there is none.
+    #[must_use]
+    pub fn shown(&self, path: &RepoPath) -> RepoPath {
+        let hidden = path.ancestors().filter(|at| !self.reads_under(at));
+        hidden.last().unwrap_or_else(|| path.clone())
+    }
+
     /// Returns whether the caller may read everything.
     #[must_use]
     pub fn reads_all(&self) -> bool {
@@ -634,6 +642,14 @@ mod tests {
         assert_eq!(access.level(&path("srcx")), Level::Read, "whole components");
         assert!(access.reads_under(&path("secrets")));
         assert!(!access.reads_under(&path("secrets/other")));
+        assert_eq!(
+            access.shown(&path("secrets/other/key")),
+            path("secrets/other")
+        );
+        assert_eq!(
+            access.shown(&path("secrets/public/a")),
+            path("secrets/public/a")
+        );
         assert_eq!(access.settled(&path("src")), Some(Level::Write));
         assert_eq!(access.settled(&path("secrets")), None);
         assert!(!access.reads_all() && !access.writes_all());

@@ -1480,7 +1480,7 @@ async fn browses_snapshots_without_their_history() {
             .expect("the server answers"),
         b"hello"
     );
-    for path in ["secrets/key", "secrets"] {
+    for path in ["secrets/key", "secrets/missing", "secrets"] {
         let error = anonymous
             .file(&at("main", path))
             .await

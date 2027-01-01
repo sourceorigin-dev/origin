@@ -470,7 +470,7 @@ impl Workspace {
             moves = self.store.follow_moves(
                 [working_copy.revision.snapshot, state, theirs.snapshot],
                 &self.landed_moves(working_copy, onto)?,
-                &self.store.moves_of(&theirs, state),
+                &self.store.moves_of(&theirs, state)?,
             )?;
         }
         let Merge {

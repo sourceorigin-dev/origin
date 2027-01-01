@@ -16,8 +16,8 @@ mod target;
 mod text;
 
 pub use id::{
-    AcceptanceId, AttachmentId, BlobId, ChangeId, Digest, ObjectId, ParseIdError, RevisionId,
-    StatementId, TargetId, TreeId, TypedId,
+    AcceptanceId, AttachmentId, BlobId, ChangeId, Digest, ObjectId, ParseIdError, RecipeId,
+    RevisionId, StatementId, TargetId, TreeId, TypedId,
 };
 pub use name::InvalidName;
 pub use object::{

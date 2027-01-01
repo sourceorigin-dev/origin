@@ -561,6 +561,15 @@ impl<P: Platform> Store<P> {
         zstd::bulk::decompress(compressed, size)
     }
 
+    /// Reads the record `id`, or returns `None` if the store doesn't have it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the record cannot be read or is another kind of object.
+    pub fn try_get<I: TypedId>(&self, id: I) -> Result<Option<I::Record>, StoreError> {
+        self.try_fetch(id, &mut |_| Ok(()))
+    }
+
     /// Reads a blob's content, or `None` if the store does not have it.
     ///
     /// # Errors
