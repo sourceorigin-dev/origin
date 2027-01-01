@@ -1640,9 +1640,10 @@ Another workspace's `.origin/` holds only `workspace`, `state`, `readable`,
 `repository`, which names the main `.origin`.
 
 - **Durability order.** Each batch writes its files beside their
-  destinations, syncs them in one batch sync, renames them into place and
-  syncs the directories. Only then is anything published that refers to them.
-  Statements are published before the revision they describe.
+  destinations, syncs them in one batch sync, then renames them into place
+  and syncs their directories, one layer at a time. Anything that refers to
+  them is published in a later layer or a later batch. Statements are
+  published before the revision they describe.
 - **Locking.** Records are immutable, so writing one needs no lock. Target
   chains, queues, pushes, the index, the op log, the compactor and each
   working copy's commands take `flock`s, which the kernel releases if the

@@ -1145,11 +1145,7 @@ impl<'a> Sync<'a> {
 
     /// Writes fetched `records` in [`Sync::layers`], each durable before the next.
     fn write(&self, records: Vec<EncodedObject>) -> Result<(), StoreError> {
-        for layer in Self::layers(records) {
-            if !layer.is_empty() {
-                self.store.write_all(&layer)?;
-            }
-        }
+        self.store.write_layers(&Self::layers(records))?;
         Ok(())
     }
 

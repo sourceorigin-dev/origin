@@ -696,9 +696,7 @@ impl Workspace {
     /// [`Workspace::publishing`]).
     fn write(&self, layers: &[Vec<EncodedObject>]) -> Result<(), WorkspaceError> {
         let _publishing = self.publishing(layers.iter().flatten())?;
-        for layer in layers.iter().filter(|layer| !layer.is_empty()) {
-            self.store.write_all(layer)?;
-        }
+        self.store.write_layers(layers)?;
         Ok(())
     }
 
