@@ -9,7 +9,7 @@
 //! where its writer may not write, and hold only content the caller supplies
 //! ([`Store::unsupplied`]). `docs/design.md` has the rules.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::iter;
 
 use origin_os::Platform;
@@ -24,6 +24,13 @@ use crate::annotations::{Annotations, Claim, RevisionView};
 use crate::conflict::Conflicts;
 use crate::store::{Store, StoreError};
 use crate::tree::FileChange;
+
+#[derive(Default, PartialEq, Eq)]
+struct Effect {
+    file: Option<FileChange>,
+    before: Option<origin_shared::Conflict>,
+    after: Option<origin_shared::Conflict>,
+}
 
 /// Who calls the service.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,10 +146,18 @@ impl<'a, P: Platform> Reader<'a, P> {
 
     fn sees_revision(&self, id: RevisionId) -> Result<bool, StoreError> {
         let revision: Revision = self.store.get(id)?;
-        let changes = self
-            .store
-            .diff(self.store.base_snapshot(revision.base)?, revision.snapshot)?;
-        Ok(changes.is_empty() || changes.iter().any(|change| self.paths.reads(&change.path)))
+        let base = self.store.base_snapshot(revision.base)?;
+        let changes = self.store.diff(base, revision.snapshot)?;
+        if changes.iter().any(|change| self.paths.reads(&change.path)) {
+            return Ok(true);
+        }
+        let before = self.store.unresolved(base)?;
+        let after = self.store.unresolved(revision.snapshot)?;
+        Ok(changes.is_empty() && before == after
+            || before
+                .keys()
+                .chain(after.keys())
+                .any(|path| self.paths.reads(path) && before.get(path) != after.get(path)))
     }
 
     /// Whether the caller sees what `event` is about.
@@ -533,10 +548,26 @@ impl<'a, P: Platform, V: RevisionView> Effects<'a, P, V> {
 
     /// Returns the effect of `revision`: each file it changes at a path the
     /// writer may not write, from its base's entry to its own, sorted by path.
-    fn effect(&self, revision: &Revision) -> Result<Vec<FileChange>, StoreError> {
+    fn effect(&self, revision: &Revision) -> Result<BTreeMap<RepoPath, Effect>, StoreError> {
         let base = self.base_snapshot(revision.base)?;
-        let mut changes = self.store.diff(base, revision.snapshot)?;
-        changes.retain(|change| !self.paths.writes(&change.path));
+        let mut changes = BTreeMap::<RepoPath, Effect>::new();
+        for change in self.store.diff(base, revision.snapshot)? {
+            if !self.paths.writes(&change.path) {
+                let path = change.path.clone();
+                changes.entry(path).or_default().file = Some(change);
+            }
+        }
+        for (path, conflict) in self.store.unresolved(base)? {
+            if !self.paths.writes(&path) {
+                changes.entry(path).or_default().before = Some(conflict);
+            }
+        }
+        for (path, conflict) in self.store.unresolved(revision.snapshot)? {
+            if !self.paths.writes(&path) {
+                changes.entry(path).or_default().after = Some(conflict);
+            }
+        }
+        changes.retain(|_, effect| effect.file.is_some() || effect.before != effect.after);
         Ok(changes)
     }
 
@@ -555,8 +586,9 @@ impl<'a, P: Platform, V: RevisionView> Effects<'a, P, V> {
         let ours = self.effect(revision)?;
         if revision.predecessors.is_empty() {
             return Ok(ours
-                .first()
-                .map(|change| Forbidden::Write(self.paths.shown(&change.path))));
+                .keys()
+                .next()
+                .map(|path| Forbidden::Write(self.paths.shown(path))));
         }
         let below = match revision.base {
             Base::Revision(below) => Some(self.revisions.revision(below)?.change),
@@ -574,23 +606,12 @@ impl<'a, P: Platform, V: RevisionView> Effects<'a, P, V> {
                 }
             }
             let theirs = self.effect(&predecessor)?;
-            // INVARIANT: both are sorted by path, so the first that differs is a path one lacks, or changes otherwise.
-            let differs = ours
-                .iter()
-                .zip(&theirs)
-                .find(|(ours, theirs)| ours != theirs)
-                .map(|(ours, theirs)| ours.path.clone().min(theirs.path.clone()))
-                .or_else(|| {
-                    let longer = if ours.len() > theirs.len() {
-                        &ours
-                    } else {
-                        &theirs
-                    };
-                    let path = longer.get(ours.len().min(theirs.len()));
-                    path.map(|change| change.path.clone())
-                });
-            if let Some(path) = differs {
-                return Ok(Some(Forbidden::Write(self.paths.shown(&path))));
+            if let Some(path) = ours
+                .keys()
+                .chain(theirs.keys())
+                .find(|path| ours.get(*path) != theirs.get(*path))
+            {
+                return Ok(Some(Forbidden::Write(self.paths.shown(path))));
             }
         }
         Ok(None)

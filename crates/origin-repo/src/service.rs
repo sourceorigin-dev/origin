@@ -753,6 +753,18 @@ impl OriginService {
             }
         }
         self.check_kinds(&stored)?;
+        for &(id, child, kind) in &snapshots.children {
+            let actual = match snapshots.kinds.get(&child) {
+                Some(&kind) => kind,
+                None => self.store.get(child)?.kind(),
+            };
+            if actual != kind {
+                return Err(ServiceError::Malformed {
+                    id,
+                    source: DecodeError::NonCanonical("subtree conflict flag"),
+                });
+            }
+        }
         dependencies.commit()?;
         let mut new = self.store.write_layers(&snapshots.layers())?;
         self.check_writes(caller, &held, &decoded)?;
@@ -1478,14 +1490,21 @@ struct SnapshotLayers {
     objects: Vec<EncodedObject>,
     /// The subtrees of each tree in `objects`.
     subtrees: HashMap<ObjectId, Vec<ObjectId>>,
+    kinds: HashMap<TreeId, origin_shared::EntryKind>,
+    children: Vec<(ObjectId, TreeId, origin_shared::EntryKind)>,
 }
 
 impl SnapshotLayers {
     /// Adds `object`, which decodes as `record`.
     fn add(&mut self, object: EncodedObject, record: &Object) {
         if let Object::Tree(tree) = record {
+            self.kinds.insert(object.id().into(), tree.kind());
+            self.children.extend(
+                tree.references()
+                    .filter_map(|(_, entry)| Some((object.id(), entry.subtree()?, entry.kind))),
+            );
             let subtrees = tree
-                .iter()
+                .references()
                 .filter_map(|(_, entry)| entry.subtree())
                 .map(ObjectId::from)
                 .collect();
@@ -1618,7 +1637,7 @@ impl Dependencies {
             Object::Tree(tree) => Self {
                 records: Vec::new(),
                 content: tree
-                    .iter()
+                    .references()
                     .map(|(_, entry)| (entry.id, entry.kind.object_kind()))
                     .collect(),
             },

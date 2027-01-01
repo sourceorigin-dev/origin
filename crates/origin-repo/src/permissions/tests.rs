@@ -1322,3 +1322,34 @@ fn blocked_landings_only_name_the_visible_directory() {
         .expect("read statement");
     assert_eq!(records.pack.objects.len(), 1);
 }
+
+#[test]
+fn unchanged_draft_bytes_do_not_authorize_a_resolution() {
+    let fixture = Fixture::new();
+    let base = fixture.tip(&TargetName::MAIN);
+    let id = fixture.state(&TargetName::MAIN);
+    let mut tree = fixture.repo.store.get(id).expect("read root");
+    let file = tree.get("README.md").copied();
+    let conflict = origin_shared::Conflict::new(vec![file, None, file], false).expect("two sides");
+    tree.set_conflict(EntryName::new("README.md").expect("name"), conflict);
+    let tree = tree.encode();
+    let (parent, mut records) = Fixture::revision(54, "user:ada", base, vec![], tree.id().into());
+    records.push(tree);
+    fixture
+        .put(&caller("user:ada"), records)
+        .expect("publish conflict");
+    let (_, records) = Fixture::revision(55, "user:eve", Base::Revision(parent), vec![], id);
+    assert_eq!(
+        forbidden(fixture.put(&caller("user:eve"), records)),
+        Forbidden::Write(path("README.md"))
+    );
+    assert!(matches!(
+        fixture.land(
+            &caller("user:ada"),
+            Proposal::Change(ChangeId::from_bytes([54; 16]))
+        ),
+        Err(ServiceError::Land(
+            crate::queue::LandError::Unresolved { .. }
+        ))
+    ));
+}

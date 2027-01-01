@@ -64,7 +64,13 @@ Encodings in detail:
 - A blob and an attachment are their content, as is. An attachment is a
   separate kind so that no record can carry a file's content as its
   attachment: someone who may read a record may not read every file.
-- A tree is its entries.
+- A tree lists its draft entries, then unresolved names in the same
+  directory. Each unresolved name starts with tag zero, its name and a NUL,
+  an odd list of at least three optional entries (side, base, side, then
+  base and side pairs), and a flag for an edited draft. Missing terms
+  mean deletion. Tag 5 on a directory entry marks a subtree containing
+  conflicts. The server verifies this flag on upload. Alternatives travel
+  under the same path permissions as the draft. Clean trees keep their encoding.
 - A revision, statement and acceptance are their fields in declaration order.
   Integers are little endian, ids are their raw bytes, names and paths are a
   `u32` length then UTF-8, lists are a `u32` count then the items, and options

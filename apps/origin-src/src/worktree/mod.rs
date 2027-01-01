@@ -850,7 +850,9 @@ impl<'a, P: Platform> Worktree<'a, P> {
             EntryKind::Executable => fs::write(path, content)
                 .and_then(|()| Self::set_kind(path, entry.kind))
                 .map_err(io_error),
-            EntryKind::File | EntryKind::Tree => fs::write(path, content).map_err(io_error),
+            EntryKind::File | EntryKind::Tree | EntryKind::ConflictedTree => {
+                fs::write(path, content).map_err(io_error)
+            }
         }
     }
 

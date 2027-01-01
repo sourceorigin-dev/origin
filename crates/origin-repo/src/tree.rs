@@ -6,7 +6,7 @@
 //! them out.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::PathBuf;
@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use origin_os::Platform;
 use origin_shared::access::{Level, PathAccess};
 use origin_shared::{
-    Base, Digest, EncodedObject, EntryKind, EntryName, InputSource, Inputs, ObjectId, Record,
-    RecordId, RepoPath, Tree, TreeEntry, TreeId,
+    Base, Conflict, Digest, EncodedObject, EntryKind, EntryName, InputSource, Inputs, ObjectId,
+    Record, RecordId, RepoPath, Tree, TreeEntry, TreeId,
 };
 
 use crate::conflict::{Conflicted, Conflicts};
@@ -45,6 +45,35 @@ impl<P: Platform> Store<P> {
     /// it may read something under.
     fn readable(withheld: Option<&PathAccess>, path: &RepoPath, entry: &TreeEntry) -> bool {
         withheld.is_none_or(|access| access.reads_entry(path, entry))
+    }
+
+    /// Lists readable conflicts in a snapshot, descending only into marked subtrees.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a required tree cannot be read.
+    pub fn unresolved(&self, snapshot: TreeId) -> Result<BTreeMap<RepoPath, Conflict>, StoreError> {
+        let mut found = BTreeMap::new();
+        let mut pending = vec![(RepoPath::root(), snapshot)];
+        while let Some((dir, id)) = pending.pop() {
+            let tree = self.get(id)?;
+            let access = self.withheld_under(&dir);
+            for (name, conflict) in tree.conflicts() {
+                let path = dir.join(name);
+                if access.is_none_or(|a| a.reads(&path)) {
+                    found.insert(path, conflict.clone());
+                }
+            }
+            for (name, entry) in &tree {
+                if entry.kind == EntryKind::ConflictedTree {
+                    let path = dir.join(name);
+                    if access.is_none_or(|a| a.reads_under(&path)) {
+                        pending.push((path, entry.id.into()));
+                    }
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// Lists the files that differ between two trees, sorted by path. Subtrees
@@ -857,9 +886,9 @@ impl<P: Platform> Store<P> {
             .iter()
             .map(|&id| self.get(id))
             .collect::<Result<_, _>>()?;
-        for (name, &entry) in &self.get(tree)? {
+        for (name, &entry) in self.get(tree)?.references() {
             let path = dir.join(name);
-            let held = references.iter().filter_map(|tree| tree.get(name.as_str()));
+            let held = references.iter().flat_map(|tree| tree.references_at(name));
             if held.clone().any(|held| *held == entry) {
                 continue;
             }
@@ -910,7 +939,7 @@ impl Walk<'_> {
             .iter()
             .map(|&id| store.get(id))
             .collect::<Result<_, _>>()?;
-        for (name, &entry) in &store.get(tree)? {
+        for (name, &entry) in store.get(tree)?.references() {
             let path = dir.join(name);
             let covered = self.scope.covers(&path);
             if !(covered || entry.kind.is_tree() && self.scope.leads_in(&path)) {
@@ -919,7 +948,7 @@ impl Walk<'_> {
             if !Store::<P>::readable(access, &path, &entry) {
                 continue;
             }
-            let held = have.iter().filter_map(|tree| tree.get(name.as_str()));
+            let held = have.iter().flat_map(|tree| tree.references_at(name));
             if held.clone().any(|held| *held == entry) {
                 continue;
             }
