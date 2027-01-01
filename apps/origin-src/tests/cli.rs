@@ -2511,6 +2511,11 @@ fn plans_move_concurrent_edits_and_replay_with_the_same_id() {
     repo.write("name", "also fixed\n");
     assert!(repo.fails(&args[..2]).contains("stale"));
     let digest = repo.ok(&args);
+    let review: serde_json::Value =
+        serde_json::from_str(&repo.ok(&["show", "--operations", "--json"])).expect("review");
+    assert_eq!(review["recorded"][0]["op"], "rename");
+    assert_eq!(review["recorded"][1]["op"], "move");
+    assert_eq!(review["recorded"][1]["count"], 2);
     assert_eq!(repo.read("parser.rs"), "header\nfooter\n");
     assert_eq!(repo.read("src/syntax.rs"), "fixed\nmore\n");
     assert_eq!(repo.read("src/name"), "also fixed\n");
@@ -3351,4 +3356,50 @@ fn one_resolution_rewrites_only_the_selected_chain_and_checks_the_tip_first() {
         repo.ok(&["edit", &sibling]);
         assert_eq!(repo.read("file"), original);
     }
+}
+
+#[test]
+fn operation_review_shows_where_the_moved_lines_are_now() {
+    let repo = Repo::new();
+    repo.write("a", "first\ncall\nend\n");
+    repo.write("dst", "helper\nend\n");
+    repo.ok(&["land"]);
+    repo.apply_operations(serde_json::json!([
+        {"op":"move","from":"a","range":{"start":2,"count":1},"to":"dst","before":2},
+        {"op":"replace","path":"dst","range":{"start":1,"count":0},"text":"header\n"}
+    ]));
+    assert_eq!(repo.read("dst"), "header\nhelper\ncall\nend\n");
+    assert!(
+        repo.ok(&["show", "--operations"])
+            .contains("a:2 → dst:3 (1 line)")
+    );
+}
+
+#[test]
+fn operation_review_pairs_only_unique_transfers_and_keeps_the_file_list() {
+    let repo = Repo::new();
+    repo.write("a", "head\nfirst\nsecond\ntail\n");
+    repo.write("old", "original\n");
+    repo.ok(&["land"]);
+    fs::remove_file(repo.path("old")).expect("remove original");
+    repo.write("sub/new", "original\n");
+    repo.write("a", "head\ntail\n");
+    repo.write("b", "first\nsecond\n");
+    let inspect = || {
+        serde_json::from_str::<serde_json::Value>(&repo.ok(&["show", "--operations", "--json"]))
+            .expect("review")
+    };
+    let report = inspect();
+    assert_eq!(report["recorded"], serde_json::json!([]));
+    assert_eq!(
+        report["inferred"],
+        serde_json::json!([
+            {"op":"rename", "from":"old","to":"sub/new"},
+            {"op":"move","from":"a","start":2,"count":2,"to":"b","at":1}
+        ])
+    );
+    assert_eq!(report["files"].as_array().expect("changes").len(), 4);
+    repo.write("copy", "first\nsecond\n");
+    repo.write("another", "original\n");
+    assert_eq!(inspect()["inferred"], serde_json::json!([]));
 }
