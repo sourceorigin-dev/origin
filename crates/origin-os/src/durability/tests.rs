@@ -187,7 +187,9 @@ fn syncs_the_directories_of_files_relied_on() {
     let root = tempfile::tempdir().expect("a temporary directory is created");
     let recorder = Recorder::default();
     let write = DurableWrite::new(&recorder);
-    write.sync_dir_with(root.path().join("other"));
+    let other = root.path().join("other");
+    fs::create_dir(&other).expect("the directory is created");
+    write.sync_dir_with(&other);
     write
         .stage(root.path().join("file"), b"contents")
         .expect("the file is staged");
@@ -202,7 +204,7 @@ fn syncs_the_directories_of_files_relied_on() {
                     .expect("the path has a parent")
                     .to_owned(),
                 root.path().to_owned(),
-                root.path().join("other"),
+                other,
             ]),
         ]
     );

@@ -245,10 +245,7 @@ fn rewriting_a_packed_object_syncs_the_manifest() {
         0
     );
     let packs = store.packs_dir();
-    assert_eq!(
-        store.platform.0.into_inner(),
-        [Synced::Batch(0), Synced::Dir(packs)]
-    );
+    assert_eq!(store.platform.0.into_inner(), [Synced::Dir(packs)]);
 }
 
 #[test]

@@ -1,8 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::num::NonZero;
+use std::os::unix::fs::MetadataExt;
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -253,7 +254,7 @@ impl<'a, P: Durability> DurableWrite<'a, P> {
     /// Syncs every staged file and every path added with
     /// [`DurableWrite::sync_with`] in one batch. Then, one layer at a time,
     /// renames the layer's files into place and syncs the directories involved
-    /// in another.
+    /// in another. Paths on several file systems take one batch for each.
     ///
     /// # Errors
     ///
@@ -268,15 +269,28 @@ impl<'a, P: Durability> DurableWrite<'a, P> {
             .iter()
             .flat_map(|layer| &layer.files)
             .map(|(temp, _)| temp.as_path());
-        self.platform
-            .sync_batch(temps.chain(staged.in_place.iter().map(PathBuf::as_path)))?;
+        let in_place = staged.in_place.iter().map(PathBuf::as_path);
+        Self::sync_all(self.platform, temps.chain(in_place))?;
         for layer in &mut staged.layers {
             Self::rename_all(&layer.files)?;
             layer.files.clear();
-            self.platform
-                .sync_batch(layer.dirs.iter().map(PathBuf::as_path))?;
+            Self::sync_all(self.platform, layer.dirs.iter().map(PathBuf::as_path))?;
         }
         Ok(())
+    }
+
+    /// Syncs `paths` with one [`Durability::sync_batch`] per file system they
+    /// are on, such as a store's and that of a workspace on another disk.
+    fn sync_all<'f>(platform: &P, paths: impl Iterator<Item = &'f Path>) -> Result<(), Error> {
+        let mut batches: BTreeMap<u64, Vec<&Path>> = BTreeMap::new();
+        for path in paths {
+            let metadata =
+                fs::metadata(path).map_err(|source| Error::new(Op::Open, path, source))?;
+            batches.entry(metadata.dev()).or_default().push(path);
+        }
+        batches
+            .into_values()
+            .try_for_each(|batch| platform.sync_batch(batch))
     }
 
     /// Renames each temporary file to its path, on several threads when there

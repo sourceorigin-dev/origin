@@ -1056,10 +1056,7 @@ pub(crate) mod tests {
             .parent()
             .expect("`parent()` yields a value")
             .to_owned();
-        assert_eq!(
-            store.platform.0.into_inner(),
-            [Synced::Batch(0), Synced::Dir(shard)]
-        );
+        assert_eq!(store.platform.0.into_inner(), [Synced::Dir(shard)]);
     }
 
     #[test]
@@ -1090,10 +1087,7 @@ pub(crate) mod tests {
             .parent()
             .expect("`parent()` yields a value")
             .to_owned();
-        assert_eq!(
-            store.platform.0.into_inner(),
-            [Synced::Batch(0), Synced::Dir(shard)]
-        );
+        assert_eq!(store.platform.0.into_inner(), [Synced::Dir(shard)]);
     }
 
     #[test]
