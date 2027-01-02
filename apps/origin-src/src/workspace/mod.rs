@@ -241,7 +241,7 @@ impl Workspace {
         let encoded = revision.encode();
         let mut workspace = Self::at(root, store, config, encoded.id().into());
         workspace.write(&[vec![empty_description], vec![encoded]])?;
-        workspace.publish_pointer(None, workspace.revision, Why::Command)?;
+        workspace.point_from(None, workspace.revision, Why::Command)?;
         println!(
             "Initialized a repository in {}: node:{} is the authority of `policy` and `main`",
             workspace.root.display(),
@@ -748,7 +748,18 @@ impl Workspace {
     /// Durably records that the working copy is `revision`, whose files it already
     /// has, and logs the move.
     fn point_at(&mut self, revision: RevisionId, why: Why) -> Result<(), WorkspaceError> {
-        self.publish_pointer(Some(self.revision), revision, why)
+        self.point_from(Some(self.revision), revision, why)
+    }
+
+    /// Durably records that the working copy moved from `from`, or was created, to
+    /// `to`, whose files it already has, and logs the move.
+    fn point_from(
+        &mut self,
+        from: Option<RevisionId>,
+        to: RevisionId,
+        why: Why,
+    ) -> Result<(), WorkspaceError> {
+        self.publish_pointer(&[], None, Move { from, to, why })
     }
 
     /// Fails if a `moving` file that couldn't be read is there: the working copy
@@ -760,31 +771,37 @@ impl Workspace {
         }
     }
 
-    /// Durably records that the working copy moved from `from`, or was created, to
-    /// `to`. Takes the op log's append lock and holds the entry until the log
-    /// and pointer are durable. Fails if the move marker is unreadable or
-    /// either write fails.
+    /// Writes `layers` like [`Workspace::write`], then records that the working
+    /// copy moved as `moved` says, and logs the move, all in one durable batch.
+    /// Publishes `moving`, if any, with the first layer, which must then not hold
+    /// a revision. The caller removes it, or the next command does if this fails.
+    /// Fails like [`Workspace::write`], or if the move marker is unreadable.
     fn publish_pointer(
         &mut self,
-        from: Option<RevisionId>,
-        to: RevisionId,
-        why: Why,
+        layers: &[Vec<EncodedObject>],
+        moving: Option<&Moving>,
+        moved: Move,
     ) -> Result<(), WorkspaceError> {
         self.may_move()?;
-        let write = self.store.durable_write();
-        write
-            .stage(self.meta(Self::POINTER), format!("{to}\n").as_bytes())
-            .map_err(StoreError::from)?;
-        self.store
-            .commit_logged(write, &[Effect::Moved(Move { from, to, why })])?;
+        let to = moved.to;
+        let _publishing = self.publishing(layers.iter().flatten())?;
+        let batch = self.store.batch();
+        if let Some(moving) = moving {
+            batch.stage_file(0, self.meta(Self::MOVING), moving.to_string().as_bytes())?;
+        }
+        batch.stage_layers(layers)?;
+        let pointer = format!("{to}\n");
+        batch.stage_file(layers.len(), self.meta(Self::POINTER), pointer.as_bytes())?;
+        batch.commit_with(Some(Effect::Moved(moved)))?;
         self.revision = to;
         Ok(())
     }
 
     /// Moves the working copy, whose files `working_copy` found, to `revision`,
     /// whose ID is `to`: checks out its files, then writes `unwritten`, the layers
-    /// that write the revision if it's new, and makes it the working copy. It
-    /// writes `moving` first, so if a crash cuts the move short, the next command
+    /// that write the revision if it's new, and makes it the working copy. The
+    /// first layer must not hold a revision. It writes `moving` before it changes a file or
+    /// writes the revision, so if a crash cuts the move short, the next command
     /// finishes it, or takes it back if the revision wasn't written. If the
     /// checkout fails, for example because a file was edited since the snapshot,
     /// nothing is written: it puts back the files it changed as best it can, as a
@@ -810,13 +827,18 @@ impl Workspace {
         if changes.is_empty() && unwritten.is_empty() {
             return self.point_at(to, why);
         }
-        worktree.check_additions(&working_copy.cache, &changes)?;
         let moving = Moving {
             from: working_copy.files,
             to: revision.snapshot,
             revision: to,
             why,
         };
+        if changes.is_empty() {
+            let from = Some(self.revision);
+            self.publish_pointer(unwritten, Some(&moving), Move { from, to, why })?;
+            return self.moved();
+        }
+        worktree.check_additions(&working_copy.cache, &changes)?;
         self.publish_moving(&moving)?;
         let checkout = self.checkout(&changes, Some(&working_copy.cache));
         if let Err(error) = checkout.and_then(|()| self.write(unwritten)) {

@@ -156,7 +156,7 @@ impl Workspace {
         let changes =
             workspace.changes(empty_tree.id().into(), RecordId::Acceptance(tip.acceptance))?;
         workspace.checkout(&changes, None)?;
-        workspace.publish_pointer(None, id, Why::Command)?;
+        workspace.point_from(None, id, Why::Command)?;
         println!(
             "Cloned {url} into {}, following `{target}` at #{}",
             workspace.root.display(),

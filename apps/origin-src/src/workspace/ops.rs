@@ -20,6 +20,7 @@ use super::{Workspace, WorkspaceError};
 use crate::index;
 use crate::oplog::{Effect, Entry, Move, Why};
 use crate::service::{Caller, OriginService};
+use crate::store::StoreError;
 
 impl Workspace {
     /// `origin op log [-n <limit>]`: prints the latest operations of every
@@ -106,9 +107,15 @@ impl Workspace {
         })
     }
 
-    /// Describes a revision and its change, such as `revision 1a2b of change 3c4d`.
+    /// Describes a revision and its change, such as `revision 1a2b of change 3c4d`,
+    /// or says that the store doesn't have it.
     fn describe_revision(&self, id: RevisionId) -> Result<String, WorkspaceError> {
-        let revision = self.store.get(id)?;
+        let revision = match self.store.get(id) {
+            Err(StoreError::NotFound(_)) => {
+                return Ok(format!("revision {}, which isn't stored", id.short()));
+            }
+            revision => revision?,
+        };
         Ok(format!(
             "revision {} of change {}",
             id.short(),
@@ -151,17 +158,21 @@ impl Workspace {
 
     /// Returns this workspace's latest operation to undo, its command, and the
     /// revision the working copy was on before it. Skips operations that left the
-    /// working copy at `current`, since they moved nothing.
+    /// working copy at `current`, since they moved nothing, and moves that a crash
+    /// logged but cut short: the next move starts from the same revision.
     fn last_undoable(
         &self,
         current: RevisionId,
     ) -> Result<(u64, String, RevisionId), WorkspaceError> {
         let mut moves = Vec::new();
+        let mut next_from = Some(current);
         for entry in self.store.oplog().newest_first()? {
             let entry = entry?;
             if let Effect::Moved(moved) = entry.effect
                 && entry.workspace.as_ref() == Some(&self.root)
+                && moved.from != next_from
             {
+                next_from = moved.from;
                 moves.push((entry.op, entry.command, moved));
             }
         }
