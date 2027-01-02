@@ -1,6 +1,7 @@
 //! Pack files: many small objects stored together in a few large files, so a
 //! store of a million statements holds a handful of files instead of a million.
 //!
+//! A [`Batch`](super::Batch) writes many small objects as a pack.
 //! [`Store::compact`] gathers the small loose objects into a new pack, and merges
 //! into it every pack smaller than twice what the new pack holds so far;
 //! [`Store::compact_if_due`] does so once enough loose objects pile up, and a
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use origin_os::{LockMode, LockedFile, Platform, ReadAt};
+use origin_os::{DurableWrite, LockMode, LockedFile, Platform, ReadAt, StagedFile};
 use origin_shared::{Digest, ObjectId};
 use parking_lot::{Mutex, RwLock};
 
@@ -239,6 +240,82 @@ impl fmt::Debug for Pack {
     }
 }
 
+/// A new pack being written.
+#[derive(Debug)]
+pub(super) struct PackWriter {
+    /// The packs directory.
+    dir: PathBuf,
+    file: StagedFile,
+    offset: u64,
+    objects: Vec<(ObjectId, Location)>,
+}
+
+impl PackWriter {
+    /// Starts a pack of the packs directory `dir` in `file`, which is empty.
+    fn new(dir: PathBuf, mut file: StagedFile) -> Result<Self, StoreError> {
+        file.write_all(&Pack::MAGIC)?;
+        Ok(Self {
+            dir,
+            file,
+            offset: Pack::MAGIC.len() as u64,
+            objects: Vec::new(),
+        })
+    }
+
+    /// Appends the object `id`, which the pack must not hold yet, from its
+    /// compressed encoding and when this node stored it.
+    pub(super) fn add(
+        &mut self,
+        id: ObjectId,
+        compressed: &[u8],
+        stored: SystemTime,
+    ) -> Result<(), StoreError> {
+        let len = u32::try_from(compressed.len()).map_err(|error| {
+            StoreError::io(
+                &self.dir,
+                io::Error::new(io::ErrorKind::FileTooLarge, error),
+            )
+        })?;
+        self.file.write_all(&len.to_le_bytes())?;
+        self.file.write_all(compressed)?;
+        let location = Location {
+            offset: self.offset + 4,
+            len,
+            stored: stored
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs()),
+        };
+        self.objects.push((id, location));
+        self.offset = location.offset + u64::from(len);
+        Ok(())
+    }
+
+    /// Stages the pack and its index in `write`'s first layer, unless `packs`
+    /// have it. Returns the pack's length and id.
+    fn stage(
+        mut self,
+        write: &DurableWrite<'_, impl Platform>,
+        packs: &[Arc<Pack>],
+    ) -> Result<(usize, Digest), StoreError> {
+        self.objects.sort_unstable_by_key(|&(id, _)| id);
+        let len = self.objects.len();
+        let mut index = Vec::with_capacity(Pack::INDEX_MAGIC.len() + len * Pack::ENTRY);
+        index.extend_from_slice(&Pack::INDEX_MAGIC);
+        for (id, _) in &self.objects {
+            index.extend_from_slice(id.as_bytes());
+        }
+        let id = Pack::id_of(&index[Pack::INDEX_MAGIC.len()..]);
+        for (_, location) in &self.objects {
+            location.encode(&mut index);
+        }
+        if packs.iter().all(|pack| pack.id != id) {
+            write.stage_created(0, self.file, Pack::file_path(&self.dir, id, "pack"))?;
+            write.stage(Pack::file_path(&self.dir, id, "idx"), &index)?;
+        }
+        Ok((len, id))
+    }
+}
+
 /// Where an object written to a new pack comes from.
 #[derive(Clone, Copy)]
 enum Source {
@@ -264,7 +341,7 @@ pub struct Compaction {
 impl<P: Platform> Store<P> {
     /// The largest loose file compaction packs. Larger objects are mostly file
     /// contents, which merging packs would copy again and again.
-    const PACKED_MAX: u64 = 16 * 1024;
+    pub(super) const PACKED_MAX: u64 = 16 * 1024;
 
     /// How many small loose objects make a compaction due, see
     /// [`Store::compact_if_due`].
@@ -278,6 +355,10 @@ impl<P: Platform> Store<P> {
     /// compactor's lock.
     const MANIFEST: &str = "manifest";
     const LOCK: &str = "lock";
+
+    /// The layer of a durable write that publishes a manifest, after the layer
+    /// with its packs.
+    pub(super) const MANIFEST_LAYER: usize = 1;
 
     pub(super) fn packs_dir(&self) -> PathBuf {
         self.root.join("objects/packs")
@@ -524,14 +605,14 @@ impl<P: Platform> Store<P> {
         retired: &[Arc<Pack>],
         sources: &[(ObjectId, Source)],
     ) -> Result<(), StoreError> {
-        let mut manifest: Vec<_> = kept.iter().map(|pack| (pack.len(), pack.id)).collect();
-        if !sources.is_empty() {
-            manifest.push((sources.len(), self.write_pack(dir, sources, retired)?));
-        }
-        manifest.sort_by_key(|&(len, _)| std::cmp::Reverse(len));
-        let manifest: String = manifest.iter().map(|(_, id)| id.to_hex() + "\n").collect();
         let write = self.durable_write();
-        write.stage(dir.join(Self::MANIFEST), manifest.as_bytes())?;
+        let new = if sources.is_empty() {
+            None
+        } else {
+            let pack = self.write_pack(&write, sources, retired)?;
+            Some(pack.stage(&write, kept)?)
+        };
+        Self::stage_manifest(&write, dir, kept, new)?;
         write.commit()?;
         self.reload_packs()?;
         for pack in retired {
@@ -542,62 +623,83 @@ impl<P: Platform> Store<P> {
         Ok(())
     }
 
-    /// Writes a pack of `sources`, which are sorted by id, and its index,
-    /// durably, and returns the pack's id.
-    fn write_pack(
-        &self,
+    /// Stages a manifest naming `kept` and `new`, the length and id of a pack
+    /// staged in `write`, to publish once that pack is durable.
+    fn stage_manifest(
+        write: &DurableWrite<'_, P>,
         dir: &Path,
-        sources: &[(ObjectId, Source)],
-        merged: &[Arc<Pack>],
-    ) -> Result<Digest, StoreError> {
-        let mut index = Vec::with_capacity(Pack::INDEX_MAGIC.len() + sources.len() * Pack::ENTRY);
-        index.extend_from_slice(&Pack::INDEX_MAGIC);
-        for (id, _) in sources {
-            index.extend_from_slice(id.as_bytes());
+        kept: &[Arc<Pack>],
+        new: Option<(usize, Digest)>,
+    ) -> Result<(), StoreError> {
+        let mut manifest: Vec<_> = kept.iter().map(|pack| (pack.len(), pack.id)).collect();
+        if let Some(new) = new.filter(|new| !manifest.contains(new)) {
+            manifest.push(new);
         }
-        let id = Pack::id_of(&index[Pack::INDEX_MAGIC.len()..]);
-
-        let write = self.durable_write();
-        write.stage_with(Pack::file_path(dir, id, "pack"), |file| {
-            file.write_all(&Pack::MAGIC)?;
-            let mut offset = Pack::MAGIC.len() as u64;
-            for chunk in sources.chunks(Self::READ_CHUNK) {
-                let read = Self::on_every_core(chunk, |sources| {
-                    sources
-                        .iter()
-                        .map(|&(id, source)| self.read_source(id, source, merged))
-                        .collect::<Result<Vec<_>, _>>()
-                });
-                for read in read {
-                    for (len, stored, bytes) in read? {
-                        file.write_all(&len.to_le_bytes())?;
-                        file.write_all(&bytes)?;
-                        offset += 4;
-                        Location {
-                            offset,
-                            len,
-                            stored,
-                        }
-                        .encode(&mut index);
-                        offset += u64::from(len);
-                    }
-                }
-            }
-            Ok::<_, StoreError>(())
-        })?;
-        write.stage(Pack::file_path(dir, id, "idx"), &index)?;
-        write.commit()?;
-        Ok(id)
+        manifest.sort_by_key(|&(len, _)| std::cmp::Reverse(len));
+        let manifest: String = manifest.iter().map(|(_, id)| id.to_hex() + "\n").collect();
+        write.stage_in(Self::MANIFEST_LAYER, dir.join(Self::MANIFEST), |file| {
+            Ok(file.write_all(manifest.as_bytes())?)
+        })
     }
 
-    /// Reads the compressed encoding of `id` from `source`. Returns it with its
-    /// length and when this node stored it, in seconds since the Unix epoch.
+    /// Stages `pack` and a manifest that adds it in `write`, in its layers up to
+    /// `Store::MANIFEST_LAYER`. Waits for any running compaction. Keep the lock
+    /// returned until `write` commits.
+    pub(super) fn stage_pack(
+        &self,
+        write: &DurableWrite<'_, P>,
+        pack: PackWriter,
+    ) -> Result<LockedFile, StoreError> {
+        let dir = self.packs_dir();
+        let lock = LockedFile::open(&self.platform, &dir.join(Self::LOCK), LockMode::Exclusive)?;
+        self.reload_packs()?;
+        let packs = self.packs.loaded();
+        let new = pack.stage(write, &packs)?;
+        Self::stage_manifest(write, &dir, &packs, Some(new))?;
+        Ok(lock)
+    }
+
+    /// Starts a pack in a temporary file of `write`. The file isn't in the packs
+    /// directory, where a compaction could remove it.
+    pub(super) fn create_pack(
+        &self,
+        write: &DurableWrite<'_, P>,
+    ) -> Result<PackWriter, StoreError> {
+        PackWriter::new(self.packs_dir(), write.create(&self.loose().join("00"))?)
+    }
+
+    /// Writes `sources` to a new pack in a temporary file of `write`.
+    fn write_pack(
+        &self,
+        write: &DurableWrite<'_, P>,
+        sources: &[(ObjectId, Source)],
+        merged: &[Arc<Pack>],
+    ) -> Result<PackWriter, StoreError> {
+        let mut pack = self.create_pack(write)?;
+        for chunk in sources.chunks(Self::READ_CHUNK) {
+            let read = Self::on_every_core(chunk, |sources| {
+                sources
+                    .iter()
+                    .map(|&(id, source)| Ok((id, self.read_source(id, source, merged)?)))
+                    .collect::<Result<Vec<_>, StoreError>>()
+            });
+            for read in read {
+                for (id, (bytes, stored)) in read? {
+                    pack.add(id, &bytes, stored)?;
+                }
+            }
+        }
+        Ok(pack)
+    }
+
+    /// Reads the compressed encoding of `id` from `source`. Returns it with when
+    /// this node stored it.
     fn read_source(
         &self,
         id: ObjectId,
         source: Source,
         merged: &[Arc<Pack>],
-    ) -> Result<(u32, u64, Vec<u8>), StoreError> {
+    ) -> Result<(Vec<u8>, SystemTime), StoreError> {
         match source {
             Source::Loose => {
                 let path = self.path(id);
@@ -606,19 +708,11 @@ impl<P: Platform> Store<P> {
                 let modified = file.metadata().and_then(|metadata| metadata.modified());
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes).map_err(io_error)?;
-                let len = u32::try_from(bytes.len()).map_err(|error| {
-                    io_error(io::Error::new(io::ErrorKind::FileTooLarge, error))
-                })?;
-                let stored = modified
-                    .map_err(io_error)?
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |since| since.as_secs());
-                Ok((len, stored, bytes))
+                Ok((bytes, modified.map_err(io_error)?))
             }
             Source::Packed(pack, location) => Ok((
-                location.len,
-                location.stored,
                 merged[pack].read(&self.platform, location)?,
+                location.stored(),
             )),
         }
     }

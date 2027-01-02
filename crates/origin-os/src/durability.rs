@@ -181,6 +181,21 @@ impl<'a, P: Durability> DurableWrite<'a, P> {
         dir: &Path,
         write: impl FnOnce(&mut StagedFile) -> Result<Option<PathBuf>, E>,
     ) -> Result<(), E> {
+        let mut file = self.create(dir)?;
+        if let Some(path) = write(&mut file)? {
+            self.stage_created(layer, file, path)?;
+        }
+        Ok(())
+    }
+
+    /// Creates a temporary file in `dir`, and `dir` if it is missing. It is
+    /// removed when dropped, unless [`DurableWrite::stage_created`] stages it
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a directory or the file cannot be created.
+    pub fn create(&self, dir: &Path) -> Result<StagedFile, Error> {
         let relied_on = self.create_parents(dir)?;
         let temp = dir.join(format!(
             "{}{}-{}",
@@ -188,18 +203,34 @@ impl<'a, P: Durability> DurableWrite<'a, P> {
             process::id(),
             NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
         ));
-        let path = match StagedFile::write(&temp, write) {
-            Ok(Some(path)) => path,
-            unstaged => {
-                let _ = fs::remove_file(&temp);
-                return unstaged.map(drop);
-            }
-        };
+        let file = File::create(&temp).map_err(|source| Error::new(Op::Write, &temp, source))?;
+        Ok(StagedFile {
+            file: BufWriter::new(file),
+            temp: Some(temp),
+            relied_on,
+        })
+    }
+
+    /// Stages `file`, from [`DurableWrite::create`], to replace `path`, like
+    /// [`DurableWrite::stage_as`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be written.
+    pub fn stage_created(
+        &self,
+        layer: usize,
+        mut file: StagedFile,
+        path: PathBuf,
+    ) -> Result<(), Error> {
+        file.write_error(Write::flush)?;
         let mut staged = self.staged.lock();
         let layer = staged.layer(layer);
         layer.dirs.insert(Self::parent(&path).to_owned());
-        layer.dirs.extend(relied_on);
-        layer.files.push((temp, path));
+        layer.dirs.extend(file.relied_on.take());
+        layer
+            .files
+            .extend(file.temp.take().map(|temp| (temp, path)));
         Ok(())
     }
 
@@ -351,42 +382,47 @@ impl Staged {
     }
 }
 
-/// A temporary file being written by [`DurableWrite::stage_with`].
+/// A temporary file being written, from [`DurableWrite::create`] or for
+/// [`DurableWrite::stage_with`]. Dropping it removes it, unless it was staged.
 #[derive(Debug)]
 pub struct StagedFile {
     file: BufWriter<File>,
-    temp: PathBuf,
+    /// Its path, until it is staged.
+    temp: Option<PathBuf>,
+    /// The directory holding the one it is in, if that must be synced too.
+    relied_on: Option<PathBuf>,
 }
 
 impl StagedFile {
-    /// Creates `temp`, fills it with `write`, and flushes the buffer. Returns
-    /// what `write` returns.
-    fn write<T, E: From<Error>>(
-        temp: &Path,
-        write: impl FnOnce(&mut Self) -> Result<T, E>,
-    ) -> Result<T, E> {
-        let file = File::create(temp).map_err(|source| Error::new(Op::Write, temp, source))?;
-        let mut staged = Self {
-            file: BufWriter::new(file),
-            temp: temp.to_owned(),
-        };
-        let written = write(&mut staged)?;
-        staged
-            .file
-            .flush()
-            .map_err(|source| Error::new(Op::Write, temp, source))?;
-        Ok(written)
-    }
-
     /// Appends `bytes` to the file.
     ///
     /// # Errors
     ///
     /// Fails if the file cannot be written.
     pub fn write_all(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        self.file
-            .write_all(bytes)
-            .map_err(|source| Error::new(Op::Write, &self.temp, source))
+        self.write_error(|file| file.write_all(bytes))
+    }
+
+    /// Runs `write` on the file, and says which file it was if it fails.
+    fn write_error(
+        &mut self,
+        write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        write(&mut self.file).map_err(|source| {
+            Error::new(
+                Op::Write,
+                self.temp.as_deref().unwrap_or(Path::new("")),
+                source,
+            )
+        })
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if let Some(temp) = &self.temp {
+            let _ = fs::remove_file(temp);
+        }
     }
 }
 

@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 use origin_os::{CloneFile, Durability, Error, FileLock, FileSystem, FsKind, Native, Op};
-use origin_shared::EncodedObject;
+use origin_shared::object::Record;
+use origin_shared::{EncodedObject, EntryKind, EntryName, Tree, TreeEntry};
 use parking_lot::Mutex;
 
 use super::super::tests::{Recorder, Synced, store};
@@ -213,7 +214,9 @@ fn compacts_once_enough_loose_objects_pile_up() {
         u32::try_from(3 * Store::<Native>::COMPACT_AFTER)
             .expect("`u32::try_from(3 * Store::<Native>::COMPACT_AFTER)` succeeds"),
     );
-    store.write_all(&many).expect("`write_all(&many)` succeeds");
+    for few in many.chunks(1000) {
+        store.write_all(few).expect("`write_all(few)` succeeds");
+    }
     let compaction = store
         .compact_if_due()
         .expect("`compact_if_due()` succeeds")
@@ -358,36 +361,42 @@ fn rejects_corrupt_indexes() {
 }
 
 /// The native platform, except that once armed with
-/// [`Crashing::crash_after`], one batch sync fails, as if the process died
-/// there.
+/// [`Crashing::crash_after`], one sync fails, as if the process died there.
 #[derive(Default)]
 struct Crashing(Mutex<Option<usize>>);
 
 impl Crashing {
-    /// Arms the platform: after `batches` more batch syncs succeed, the next one
-    /// fails.
-    fn crash_after(&self, batches: usize) {
-        *self.0.lock() = Some(batches);
+    /// Arms the platform: after `syncs` more syncs succeed, the next one fails.
+    fn crash_after(&self, syncs: usize) {
+        *self.0.lock() = Some(syncs);
+    }
+
+    /// Counts one sync, and returns whether it fails.
+    fn crashes(&self) -> bool {
+        let mut left = self.0.lock();
+        let crashes = *left == Some(0);
+        *left = left.and_then(|left| left.checked_sub(1));
+        crashes
     }
 }
 
 impl Durability for Crashing {
     fn sync_batch<'f>(&self, files: impl IntoIterator<Item = &'f Path>) -> Result<(), Error> {
-        let mut left = self.0.lock();
-        match *left {
-            Some(0) => {
-                *left = None;
-                let source = io::Error::other("crash");
-                return Err(Error {
-                    op: Op::Sync,
-                    path: PathBuf::from("batch"),
-                    source,
-                });
-            }
-            Some(batches) => *left = Some(batches - 1),
-            None => {}
+        if self.crashes() {
+            return Err(Error {
+                op: Op::Sync,
+                path: PathBuf::from("batch"),
+                source: io::Error::other("crash"),
+            });
         }
         Native::default().sync_batch(files)
+    }
+
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        if self.crashes() {
+            return Err(io::Error::other("crash"));
+        }
+        Native::default().sync_dir(dir)
     }
 }
 
@@ -490,4 +499,67 @@ fn listing_never_misses_an_object_during_compaction() {
         store.compact().expect("`compact()` succeeds");
         compacted.store(true, Ordering::SeqCst);
     });
+}
+
+/// A tree holding `blobs` as files.
+fn tree_of(blobs: &[EncodedObject]) -> EncodedObject {
+    let entries = blobs.iter().map(|blob| {
+        let entry = TreeEntry {
+            kind: EntryKind::File,
+            id: blob.id(),
+        };
+        let name = EntryName::new(blob.id().to_hex()).expect("the name is valid");
+        (name, entry)
+    });
+    entries.collect::<Tree>().encode()
+}
+
+#[test]
+fn a_large_batch_is_packed_however_it_is_cut_short() {
+    let blobs = objects(0, 2000);
+    let large: Vec<u8> = (0..1024_u32)
+        .flat_map(|n| *Digest::of(&n.to_le_bytes()).as_bytes())
+        .collect();
+    let contents = [blobs, vec![EncodedObject::blob(&large)]].concat();
+    let tree = tree_of(&contents);
+    let layers = [contents.clone(), vec![tree.clone()]];
+    for syncs in 0.. {
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
+        let store = Store::new(dir.path().join(".origin"), Crashing::default());
+        store.init().expect("the store is created");
+        store.platform.crash_after(syncs);
+        let written = store.write_layers(&layers);
+
+        let fresh = Store::new(&store.root, Native::default());
+        if fresh.contains(tree.id()).expect("the store reads") {
+            assert_readable(&fresh, &contents);
+        }
+        if written.is_ok() {
+            assert_readable(&fresh, &layers.concat());
+            assert_eq!(
+                pack_files(&store).len(),
+                4,
+                "a pack, its index, and a manifest"
+            );
+            assert!(!fresh.path(tree.id()).exists());
+            assert!(syncs >= 3, "each step was cut short");
+            break;
+        }
+    }
+}
+
+#[test]
+fn stores_packing_the_same_batch_at_once_share_the_pack() {
+    let (_dir, store) = store();
+    let other = Store::new(&store.root, Native::default());
+    let blobs = objects(0, 2000);
+    let batches = [store.batch(), other.batch()].map(|batch| {
+        batch.stage_all(&blobs).expect("the blobs are staged");
+        batch
+    });
+    for batch in batches {
+        batch.commit().expect("the batch commits");
+        assert_readable(&Store::new(&store.root, Native::default()), &blobs);
+    }
+    assert_eq!(pack_files(&store).len(), 4);
 }
