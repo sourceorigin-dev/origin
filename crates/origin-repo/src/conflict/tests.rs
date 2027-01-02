@@ -149,10 +149,15 @@ fn marks_both_sides() {
 
 #[test]
 fn text_merges_keep_the_line_endings_and_uncontested_edits() {
-    let labels = ["left", "right"];
+    let labels = Some(["left", "right"]);
     let merged = Conflicts::merge_text([b"a\r\nb\nc", b"A\r\nb\nc", b"a\r\nb\nC"], labels);
     assert_eq!(merged, (b"A\r\nb\nC".to_vec(), false));
-    let merged = Conflicts::merge_text([b"a\nb\nc\n", b"A\nb\nleft\n", b"a\nb\nright\n"], labels);
+    let inputs: [&[u8]; 3] = [b"a\nb\nc\n", b"a\nb\nleft\n", b"A\nb\nright\n"];
+    assert_eq!(
+        Conflicts::merge_text(inputs, None),
+        (b"A\nb\nleft\n".to_vec(), true)
+    );
+    let merged = Conflicts::merge_text(inputs, labels);
     assert_eq!(
         merged,
         (
@@ -164,7 +169,7 @@ fn text_merges_keep_the_line_endings_and_uncontested_edits() {
 
 #[test]
 fn ambiguous_braces_cannot_disappear_or_double_in_a_clean_merge() {
-    let labels = ["left", "right"];
+    let labels = Some(["left", "right"]);
     let (_, conflict) = Conflicts::merge_text(
         [
             b"}\n}\ne\ne\nb\n",
@@ -200,14 +205,14 @@ fn moving_the_same_command_to_different_places_needs_review() {
         ),
     ] {
         let inputs = [base.as_bytes(), left.as_bytes(), right.as_bytes()];
-        assert!(Conflicts::merge_text(inputs, ["ours", "theirs"]).1);
+        assert!(Conflicts::merge_text(inputs, None).1);
     }
 }
 
 #[test]
 fn moving_closing_lines_conflicts_with_removing_their_block() {
     let check = |base: &[u8], moved: &[u8], unwrapped: &[u8]| {
-        assert!(Conflicts::merge_text([base, moved, unwrapped], ["ours", "theirs"]).1);
+        assert!(Conflicts::merge_text([base, moved, unwrapped], None).1);
     };
     check(
         b"setup\nprepare\nif ready; then\nif also; then\nbuild\nfi\nfi\ntest\nlint\ncheck\npackage\n",

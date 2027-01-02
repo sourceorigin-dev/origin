@@ -297,21 +297,18 @@ fn divergence_shows_until_converged() {
         .sum();
     assert_eq!(flagged, 1, "{evolog}");
 
-    let converged = repo.ok(&["converge", &change]);
+    let converged = repo.ok(&["converge", &change, "--markers"]);
     assert!(
         converged.starts_with(&format!("Converged change {change}")),
         "{converged}"
     );
-    assert!(
-        converged.contains("Conflicts: file hold both versions"),
-        "{converged}"
-    );
+    assert!(converged.contains("Conflicts: file\n"), "{converged}");
     let file = repo.read("file");
     assert!(file.starts_with("<<<<<<< "), "{file}");
     assert!(file.contains("\nright\n=======\nleft\n>>>>>>> "), "{file}");
     let status = repo.ok(&["status"]);
     assert!(!status.contains("divergent"), "{status}");
-    assert!(status.contains("Conflicts: file hold"), "{status}");
+    assert!(status.contains("Conflicts: file\n"), "{status}");
     assert!(repo.ok(&["evolog"]).contains("    converges "));
 
     repo.ok(&["describe", "Shared work, converged"]);
@@ -345,14 +342,15 @@ fn binary_conflicts_resolve_only_when_accepted() {
     repo.write("text", "right\n");
     repo.ok(&["converge", &change]);
     assert_eq!(repo.read("image"), "right\0", "the working copy's side");
+    assert_eq!(repo.read("text"), "right\n");
 
     repo.write("unrelated", "docs\n");
     assert!(repo.fails(&["land"]).contains("unresolved conflicts"));
     let resolved = repo.ok(&["resolve", "image", "unrelated"]);
     assert!(resolved.starts_with("Resolved image\n"), "{resolved}");
-    assert!(resolved.contains("Conflicts: text hold"), "{resolved}");
+    assert!(resolved.contains("Conflicts: text\n"), "{resolved}");
     let status = repo.ok(&["status"]);
-    assert!(status.contains("\nConflicts: text hold"), "{status}");
+    assert!(status.contains("\nConflicts: text\n"), "{status}");
     repo.ok(&["resolve", "text"]);
     assert!(repo.ok(&["land"]).starts_with("Landed change"));
 }
@@ -392,7 +390,8 @@ fn repeated_pulls_refresh_untouched_drafts_and_preserve_hand_edits() {
         let terms = report["conflicts"][0]["terms"].as_array().expect("terms");
         assert_eq!(terms.len(), 3);
         if !edited {
-            assert_eq!(repo.read("src/file").matches("<<<<<<<").count(), 1);
+            assert_eq!(repo.read("src/file"), "left\n");
+            assert_eq!(terms[2]["text"], "another edit\n");
         }
         pull(if edited { "base\n" } else { "left\n" });
         if edited {
@@ -411,15 +410,14 @@ fn opposing_resolutions_never_restore_the_original_base() {
     let change = repo.change();
     let pointer = repo.path(".origin/workspace");
     let start = fs::read(&pointer).expect("read starting revision");
-    repo.write("src/file", "left\n");
+    repo.write("src/file", "right\n");
     repo.ok(&["resolve", "src/file"]);
     fs::write(pointer, start).expect("start again at the same conflict");
-    repo.write("src/file", "right\n");
+    repo.write("src/file", "left\n");
     repo.ok(&["resolve", "src/file"]);
     repo.ok(&["converge", &change]);
     assert_eq!(repo.ok(&["conflicts"]), "src/file\n");
-    let draft = repo.read("src/file");
-    assert!(draft.contains("left") && draft.contains("right"), "{draft}");
+    assert_eq!(repo.read("src/file"), "left\n");
 }
 
 #[test]
@@ -1840,11 +1838,8 @@ fn a_workspace_follows_its_change_once_it_lands_elsewhere() {
     );
 
     fs::write(conflicting.join("shared"), "mine\n").expect("`fs::write()` succeeds");
-    let pulled = repo.ok_in(&conflicting, &["pull"]);
-    assert!(
-        pulled.contains("Conflicts: shared hold both versions"),
-        "{pulled}"
-    );
+    let pulled = repo.ok_in(&conflicting, &["pull", "--markers"]);
+    assert!(pulled.contains("Conflicts: shared\n"), "{pulled}");
     let shared =
         fs::read_to_string(conflicting.join("shared")).expect("`fs::read_to_string()` succeeds");
     assert!(
@@ -1857,10 +1852,7 @@ fn a_workspace_follows_its_change_once_it_lands_elsewhere() {
     assert!(repo.ok(&["land"]).contains(" on main #3\n"));
     let pulled = repo.ok_in(&conflicting, &["pull"]);
     assert!(pulled.contains("On top of: main #3\n"), "{pulled}");
-    assert!(
-        pulled.contains("Conflicts: shared hold both versions"),
-        "{pulled}"
-    );
+    assert!(pulled.contains("Conflicts: shared\n"), "{pulled}");
     assert!(repo.fails_in(&conflicting, &["land"]).contains("shared"));
     fs::write(conflicting.join("shared"), "resolved\n").expect("`fs::write()` succeeds");
     repo.ok_in(&conflicting, &["resolve", "shared"]);
@@ -1957,7 +1949,7 @@ fn undoing_a_resolution_restores_the_conflict() {
     assert!(!repo.ok(&["status"]).contains("Conflicts"));
 
     repo.ok(&["undo"]);
-    assert!(repo.ok(&["status"]).contains("Conflicts: image hold"));
+    assert!(repo.ok(&["status"]).contains("Conflicts: image\n"));
     assert!(repo.fails(&["land"]).contains("unresolved conflicts"));
 }
 

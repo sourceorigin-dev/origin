@@ -34,13 +34,14 @@ fn the_plugin_resolves_only_independent_unedited_additions() {
     repo.write("collision.rs", "struct Clash {\n    a: u32,\n}\n");
     repo.ok(&["land"]);
     repo.ok(&["edit", &left]);
+    let ours = repo.read("src/data.rs");
     repo.ok(&["pull"]);
     repo.write("edited.rs", "work in progress\n");
     assert_eq!(
         repo.ok(&["merge-rust", "--dry-run"]),
         "methods.rs\nsrc/data.rs\n"
     );
-    assert!(repo.read("src/data.rs").contains("<<<<<<<"));
+    assert_eq!(repo.read("src/data.rs"), ours);
     repo.ok(&["merge-rust"]);
     assert_eq!(
         repo.read("src/data.rs"),

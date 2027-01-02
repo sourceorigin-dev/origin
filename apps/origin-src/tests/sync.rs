@@ -317,7 +317,7 @@ fn a_clone_converges_heads_whose_merge_base_it_never_read() {
         &[],
     );
     clone.ok(&["fetch", "--change", &change]);
-    let converged = clone.ok(&["converge", &change]);
+    let converged = clone.ok(&["converge", &change, "--markers"]);
     assert!(converged.starts_with("Converged change "), "{converged}");
     clone.ok(&["edit", &change]);
     let file = clone.read("file");

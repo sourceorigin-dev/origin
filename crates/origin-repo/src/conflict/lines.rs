@@ -83,9 +83,9 @@ impl LineChange {
 }
 
 impl Conflicts {
-    /// Merges independent line edits, rendering overlapping alternatives with
-    /// the supplied labels. Returns the bytes and whether any overlap remains.
-    pub(crate) fn merge_text(inputs: [&[u8]; 3], labels: [&str; 2]) -> (Vec<u8>, bool) {
+    /// Merges independent edits and reports any conflict. At overlaps, keeps
+    /// our lines or marks both sides when given labels.
+    pub(crate) fn merge_text(inputs: [&[u8]; 3], labels: Option<[&str; 2]>) -> (Vec<u8>, bool) {
         if let Some(chosen) = Self::agree(inputs) {
             return (chosen.to_vec(), false);
         }
@@ -165,9 +165,10 @@ impl Conflicts {
                         change.shifted && change.competing()
                     })
             });
-        if (ambiguous || competing_block)
-            && let Some(draft) = Self::mark(inputs[1], inputs[2], labels)
-        {
+        if ambiguous || competing_block {
+            let draft = labels
+                .and_then(|labels| Self::mark(inputs[1], inputs[2], labels))
+                .unwrap_or_else(|| inputs[1].to_vec());
             return (draft, true);
         }
         let has_move = moves.iter().any(Option::is_some);
@@ -206,17 +207,15 @@ impl Conflicts {
             cursor = range.end;
             let [ours, theirs] = [0, 1].map(|i| &sides[i][starts[i]..positions[i]]);
             let original = &base[range];
-            let chunks = [original, ours, theirs];
-            if let Some(chosen) = Self::agree(chunks) {
+            if let Some(chosen) = Self::agree([original, ours, theirs]) {
                 Self::append(&mut content, chosen);
             } else {
                 conflicted = true;
-                Self::write_markers(
-                    &mut content,
-                    &chunks[1].concat(),
-                    &chunks[2].concat(),
-                    labels,
-                );
+                if let Some(labels) = labels {
+                    Self::write_markers(&mut content, &ours.concat(), &theirs.concat(), labels);
+                } else {
+                    Self::append(&mut content, ours);
+                }
             }
         }
         Self::append(&mut content, &base[cursor..]);

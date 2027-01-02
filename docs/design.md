@@ -209,9 +209,12 @@ on the editing side. Competing destinations and a rename against a
 deletion need review even after a later edit to the destination.
 Directories with withheld entries or unresolved names skip this inference.
 
-For overlapping edits, pull and converge keep independent edits and mark
-the disputed lines. Binary files, incompatible types and missing inputs
-conflict at the file level.
+Pull and converge apply independent edits from both sides. By default,
+the draft keeps our lines at overlaps. For a whole-file conflict, such
+as a binary file, incompatible types or a missing input, it keeps our
+version, including a deletion. “Ours” means the working copy's version.
+If the working copy is outside the heads being converged, Origin uses
+the last head received.
 
 - Each affected directory stores the alternatives beside the draft.
   Editing or deleting a file updates the draft and keeps the conflict.
@@ -229,9 +232,8 @@ conflict at the file level.
   still need review. If two people resolve the same conflict differently,
   their choices still need review.
 - The landing queue refuses a revision with unresolved paths.
-- Markers are only an editing aid. Origin never scans files for them.
-- A merge writes both versions of a text file between markers naming the
-  sides, for example:
+- `origin pull --markers` and `origin converge <change> --markers` show both
+  sides of text conflicts inline. Origin never scans files for markers.
 
   ```text
   <<<<<<< ours
@@ -302,8 +304,8 @@ remote, then moves the working copy:
   has the exact conflict and draft it inherited takes the parent's resolution.
   A child that edited the draft keeps a conflict for review.
 
-In every case it merges the edits made meanwhile, with conflict markers where
-they collide. No other command checks files out on its own.
+In every case it merges the edits made meanwhile and reports unresolved
+paths. No other command checks files out on its own.
 
 ### Ignore files
 
@@ -1922,7 +1924,7 @@ origin new [desc] [--on <target>]   # start a change
 origin describe "..."               # refine its intent
 origin edit <change>                # move the working copy
 origin status | diff | show [<change>] | log [<target>] | evolog [<change>]
-origin converge <change>            # merge divergent heads
+origin converge <change> [--markers] # merge divergent heads
 origin conflicts [--json]           # list unresolved paths and inputs
 origin resolve <path>...            # accept conflicted files as they are
 origin abandon [<change>] --reason "..."
@@ -1931,7 +1933,7 @@ origin annotate --on <statement> <kind> --pass|--fail|--neutral|--withdraw [-m <
 origin statements [<rev>] | promote [<rev>]
 origin target new <name> --from <target> | targets
 origin land [<change>] [--onto <target>] | land --from <target> --onto <target> | land --status
-origin clone <url> [path] [--target <t>] | remote [<url>] | fetch | pull | push [<change>...]
+origin clone <url> [path] [--target <t>] | remote [<url>] | fetch | pull [--markers] | push [<change>...]
 origin export <url> <dir> [--target <t>] [--acceptance <id>] [--repository <id>]
 origin watch [--kind ...] [--subject ...] [--since <cursor>] [--local]
 origin workspace new [--change <c>] [path] | workspace list | workspace rm <path>

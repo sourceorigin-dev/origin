@@ -1206,7 +1206,7 @@ impl Workspace {
     ///
     /// Fails if the change cannot be found or hasn't diverged, or the revision
     /// cannot be written.
-    pub fn converge(&mut self, change: &str) -> Result<(), WorkspaceError> {
+    pub fn converge(&mut self, change: &str, markers: bool) -> Result<(), WorkspaceError> {
         let working_copy = self.refresh()?;
         let change = working_copy.find_change(change)?;
         let heads = working_copy.index.heads(change);
@@ -1226,7 +1226,9 @@ impl Workspace {
 
         for &head in heads.iter().filter(|&&head| head != kept) {
             let other = self.editable(head, &working_copy.index)?;
-            let merge = self.store.merge_marked(base, snapshot, other.snapshot)?;
+            let merge = self
+                .store
+                .merge_draft(base, snapshot, other.snapshot, markers)?;
             self.write(&[merge.objects])?;
             snapshot = merge.tree;
         }
@@ -1261,9 +1263,8 @@ impl Workspace {
     /// Prints a revision's unresolved conflicts and how to resolve them.
     fn print_conflicts(conflicts: &Conflicts) {
         println!(
-            "Conflicts: {} hold both versions between conflict markers, or one side for a \
-             binary file. Review them, then run `origin resolve <path>...` to accept them as they \
-             are.",
+            "Conflicts: {}\nReview the alternatives with `origin conflicts --json`, then run \
+             `origin resolve <path>...` to accept the current files or deletions.",
             Self::list_paths(&conflicts.paths())
         );
     }
