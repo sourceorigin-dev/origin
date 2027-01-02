@@ -26,6 +26,7 @@ repository = "https://github.com/sourceorigin-dev/origin"
 [workspace.dependencies]
 # Internal
 origin-bench = { version = "0.1.0", path = "tools/origin-bench" }
+origin-ci = { version = "0.1.0", path = "apps/origin-ci" }
 origin-client = { version = "0.1.0", path = "crates/origin-client" }
 origin-os = { version = "0.1.0", path = "crates/origin-os" }
 origin-repo = { version = "0.1.0", path = "crates/origin-repo" }
@@ -39,7 +40,6 @@ anyhow = "1.0.104"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "tracing"] }
 blake3 = "1.8.7"
 clap = { version = "4.6.7", features = ["derive"] }
-divan = "0.1.21"
 ed25519-dalek = "3.0.0"
 getrandom = "0.4.3"
 gix-ignore = "0.25.0"

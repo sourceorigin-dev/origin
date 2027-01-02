@@ -1,18 +1,10 @@
-//! Deterministic synthetic working trees for benchmarks and tests. The
-//! same shape always produces byte-identical files, so results are
-//! comparable across runs and machines.
-//!
-//! Only built with the `fixture` feature, so the `origin` binary doesn't
-//! include it.
-
-use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The shape of a synthetic tree: `files` files of about `file_size`
-/// bytes each, `files_per_dir` per directory, in directories nested two
-/// levels deep.
+/// The shape of a synthetic working tree: `files` files of about `file_size`
+/// bytes each, `files_per_dir` per directory, in directories nested two levels
+/// deep. The same shape always gives byte-identical files.
 #[derive(Clone, Copy, Debug)]
 pub struct FixtureTree {
     /// The number of files.
@@ -42,7 +34,6 @@ impl FixtureTree {
 
     /// Returns source-code-like content for file `index`, different for each
     /// file and each `version`.
-    #[expect(clippy::expect_used, reason = "Writing to a String cannot fail.")]
     #[must_use]
     pub fn content(&self, index: usize, version: u64) -> String {
         let mut state = (index as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ version;
@@ -51,14 +42,13 @@ impl FixtureTree {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
-            writeln!(
-                content,
-                "    let value_{:x} = compute({}, {});",
+            let line = format!(
+                "    let value_{:x} = compute({}, {});\n",
                 state >> 40,
                 state % 977,
                 state % 13
-            )
-            .expect("writing to a String cannot fail");
+            );
+            content.push_str(&line);
         }
         content
     }

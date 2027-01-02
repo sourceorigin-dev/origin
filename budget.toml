@@ -5,13 +5,13 @@ origin-ci = 4
 origin-os = 0
 origin-repo = 5
 origin-shared = 5
-origin-src = 3
+origin-src = 2
 
 [wall-clock]
 origin-ci = 6
 origin-os = 3
 origin-repo = 9
-origin-src = 10
+origin-src = 8
 
 [invariant]
 origin-repo = 14

@@ -8,12 +8,11 @@
 
 use std::fs;
 
-use origin_bench::{Bench, suite};
+use origin_bench::{Bench, FixtureTree, suite};
 use origin_os::{Native, Platform};
 use origin_shared::access::{Level, PathAccess};
 use origin_shared::{Base, Record, Tree, TreeId};
 use origin_src::config::Tokens;
-use origin_src::fixture::FixtureTree;
 use origin_src::store::Store;
 use origin_src::worktree::{CloneSource, StatCache, Worktree};
 

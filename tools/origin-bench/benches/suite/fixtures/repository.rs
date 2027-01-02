@@ -11,14 +11,15 @@ use origin_src::policy::Policy;
 use origin_src::service::{Caller, Node, OriginService};
 use origin_src::store::Store;
 
-use super::change_id;
+use super::{TempStore, Without, change_id};
 
 /// A repository as a server hosts it, whose node `hosted` is the authority of
 /// its targets. Removed when dropped.
 pub struct Repository {
     _dir: tempfile::TempDir,
+    pub node: Node,
     pub service: OriginService,
-    /// How many changes it made.
+    /// The number of its next change.
     changes: AtomicU32,
 }
 
@@ -30,6 +31,12 @@ pub struct Change {
 }
 
 impl Repository {
+    /// The number of a repository's first change, past those of
+    /// [`records`](super::records).
+    const FIRST_CHANGE: u32 = 1 << 30;
+    /// The number of a clone's first change, past those of its repository.
+    const FIRST_CHANGE_OF_CLONE: u32 = 1 << 31;
+
     pub fn new() -> Self {
         Self::with_policy("")
     }
@@ -44,13 +51,42 @@ impl Repository {
         );
         let key = node.key().expect("the node has a key").public();
         let policy = format!("{}{extra}", Policy::initial(&node.name, &key, None));
-        let service = OriginService::create(dir.path().join("demo"), node, &policy)
+        let service = OriginService::create(dir.path().join("demo"), node.clone(), &policy)
             .expect("the repository is created");
         Self {
             _dir: dir,
+            node,
             service,
-            changes: AtomicU32::new(0),
+            changes: AtomicU32::new(Self::FIRST_CHANGE),
         }
+    }
+
+    /// Returns a clone of the repository that holds `store`, on the same node.
+    /// The changes it makes differ from the repository's own.
+    pub fn clone_in(&self, store: TempStore) -> Self {
+        let (dir, store) = store.into_parts();
+        Self {
+            _dir: dir,
+            node: self.node.clone(),
+            service: OriginService::new(store, self.node.clone()),
+            changes: AtomicU32::new(Self::FIRST_CHANGE_OF_CLONE),
+        }
+    }
+
+    /// Opens the repository again, as another process would.
+    pub fn reopen(&self) -> OriginService {
+        let root = self.store().root().to_owned();
+        OriginService::open(root, self.node.clone()).expect("the repository opens")
+    }
+
+    /// Returns the number of its next change, for content no other change has.
+    pub fn next_change(&self) -> u32 {
+        self.changes.load(Ordering::Relaxed)
+    }
+
+    /// Returns its store, which skips syncs, to set up faster.
+    pub fn without_syncs(&self) -> Store<Without> {
+        Store::new(self.store().root().to_owned(), Without::SYNCS)
     }
 
     pub fn store(&self) -> &Store {
@@ -116,8 +152,9 @@ impl Repository {
         id
     }
 
-    /// Puts a new change with `snapshot`, made on `base`.
-    pub fn put(&self, base: Base, snapshot: TreeId) -> Change {
+    /// Makes a new change with `snapshot`, made on `base`, and the objects that
+    /// hold it.
+    fn change(&self, base: Base, snapshot: TreeId) -> (Change, [EncodedObject; 2]) {
         let description = EncodedObject::attachment(b"bench");
         let id = change_id(self.changes.fetch_add(1, Ordering::Relaxed));
         let revision = Revision {
@@ -135,11 +172,23 @@ impl Repository {
             id,
             revision: revision.id().into(),
         };
-        let objects = vec![description, revision];
+        (change, [description, revision])
+    }
+
+    /// Puts a new change with `snapshot`, made on `base`.
+    pub fn put(&self, base: Base, snapshot: TreeId) -> Change {
+        self.put_all(base, snapshot, 1)[0]
+    }
+
+    /// Puts `count` new changes with `snapshot`, made on `base`.
+    pub fn put_all(&self, base: Base, snapshot: TreeId, count: u32) -> Vec<Change> {
+        let (changes, objects): (Vec<_>, Vec<_>) =
+            (0..count).map(|_| self.change(base, snapshot)).unzip();
+        let objects = objects.into_iter().flatten().collect();
         self.service
             .put_records(&Caller::Owner, Pack { objects })
-            .expect("the change is put");
-        change
+            .expect("the changes are put");
+        changes
     }
 
     /// Lands `snapshot` as a new change on `main`.

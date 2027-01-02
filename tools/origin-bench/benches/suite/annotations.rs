@@ -4,12 +4,11 @@
 
 use std::fs;
 
-use origin_bench::{Bench, suite};
+use origin_bench::{Bench, FixtureTree, suite};
 use origin_shared::{
     Base, Digest, Inputs, Record, RecordId, RepoPath, Statement, TargetName, Tree,
 };
 use origin_src::annotations::Annotations;
-use origin_src::fixture::FixtureTree;
 use origin_src::index::Index;
 use origin_src::tree::Snapshots;
 

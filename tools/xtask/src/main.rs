@@ -26,7 +26,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, iter};
 
 use anyhow::{Context, Result, bail};
-use origin_src::fixture::FixtureTree;
+use origin_bench::FixtureTree;
 use sourceorigin_standard::check_changed::DEFAULT_BASE;
 use sourceorigin_standard::{CommandExt, Workspace, rules, workspace};
 

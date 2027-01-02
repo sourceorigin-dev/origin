@@ -40,6 +40,13 @@ impl<P: Platform> TempStore<P> {
     }
 }
 
+impl TempStore {
+    /// Returns the directory to keep while the store is used, and the store.
+    pub fn into_parts(self) -> (tempfile::TempDir, Store) {
+        (self.dir, self.store)
+    }
+}
+
 impl<P> Deref for TempStore<P> {
     type Target = Store<P>;
 
