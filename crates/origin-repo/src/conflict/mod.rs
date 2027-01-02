@@ -1,19 +1,8 @@
 //! Conflicts: the paths a merge could not combine.
 //!
-//! When both sides of a merge into a working copy, such as `origin converge`,
-//! changed a text file, the merge writes both versions between markers naming
-//! the sides:
-//!
-//! ```text
-//! <<<<<<< ours
-//! our version
-//! =======
-//! their version
-//! >>>>>>> theirs
-//! ```
-//!
-//! Each affected directory records the alternatives alongside its draft
-//! entries. Only explicit resolution removes them.
+//! Working copies keep our lines at overlaps by default. With `--markers`,
+//! `origin pull` and `origin converge` show both sides in the text draft.
+//! Each affected directory records the alternatives alongside its draft entries.
 
 mod lines;
 
@@ -32,8 +21,7 @@ use crate::tree::Snapshots;
 pub struct Conflicted {
     /// The path.
     pub path: RepoPath,
-    /// The id of the entry written there: both versions between markers,
-    /// or the side kept. `None` if the merge left nothing there.
+    /// The draft entry's ID, or `None` for a deletion.
     pub written: Option<ObjectId>,
 }
 

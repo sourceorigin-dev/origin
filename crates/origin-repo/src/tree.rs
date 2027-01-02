@@ -178,8 +178,8 @@ enum Rename {
 enum OnConflict {
     /// Our version.
     KeepOurs,
-    /// The alternatives and a marked text draft.
-    Mark,
+    /// The alternatives and an editable draft.
+    Draft { markers: bool },
     /// `Store::UNKNOWN`, an entry neither side can have.
     Unknown,
 }
@@ -204,19 +204,20 @@ impl<P: Platform> Store<P> {
     }
 
     /// Merges like [`Store::merge`], keeping unresolved alternatives in the
-    /// tree. Text drafts mark overlapping edits with `ours` and `theirs`.
-    /// Binary and directory conflicts keep our draft.
+    /// tree. Text drafts keep our lines at overlaps unless `markers` is set,
+    /// in which case they show both sides. Other conflicts keep our version.
     ///
     /// # Errors
     ///
     /// Fails if a tree that differs, or a file that conflicts, cannot be read.
-    pub fn merge_marked(
+    pub fn merge_draft(
         &self,
         base: Option<TreeId>,
         ours: TreeId,
         theirs: TreeId,
+        markers: bool,
     ) -> Result<Merge, StoreError> {
-        self.merge_with(base, ours, theirs, OnConflict::Mark)
+        self.merge_with(base, ours, theirs, OnConflict::Draft { markers })
     }
 
     /// The entry a merge of merge bases leaves where they conflict. Its id
@@ -414,7 +415,7 @@ impl<P: Platform> Store<P> {
                 let edited = values.iter().any(|(_, c)| c.is_some_and(|c| c.edited));
                 let readable = withheld.is_none_or(|a| a.reads(&path));
                 let mut terms = Vec::new();
-                let mut inputs = [base, ours, theirs];
+                let mut inputs = [base.filter(|_| b.1.is_none()), ours, theirs];
                 if inherited {
                     for (entry, conflict) in [l, b, r] {
                         if let Some(existing) = conflict {
@@ -455,7 +456,7 @@ impl<P: Platform> Store<P> {
                     let [base, ours, theirs] = inputs;
                     terms.extend([ours, base.filter(|e| *e != Self::UNKNOWN), theirs]);
                 }
-                if matches!(on_conflict, OnConflict::Mark)
+                if matches!(on_conflict, OnConflict::Draft { .. })
                     && let Some(value) = Conflict::new(terms, edited)
                 {
                     merged.set_conflict(name.clone(), value);
@@ -557,15 +558,18 @@ impl<P: Platform> Store<P> {
         {
             return Ok((unresolved, true));
         }
-        let labels = ["ours", "theirs"];
+        let labels =
+            matches!(mode, OnConflict::Draft { markers: true }).then_some(["ours", "theirs"]);
         let (bytes, conflict) = if base.is_some() && ours.is_some() && theirs.is_some() {
             Conflicts::merge_text([&original, &left, &right], labels)
-        } else {
+        } else if let Some(labels) = labels {
             let mut bytes = Vec::new();
             Conflicts::write_markers(&mut bytes, &left, &right, labels);
             (bytes, true)
+        } else {
+            return Ok((unresolved, true));
         };
-        if conflict && !matches!(mode, OnConflict::Mark) {
+        if conflict && !matches!(mode, OnConflict::Draft { .. }) {
             return Ok((unresolved, true));
         }
         let kind = match (base, ours, theirs) {
@@ -1356,29 +1360,29 @@ mod tests {
 
         let deleted = build(&store, &[]);
         let disputed = store
-            .merge_marked(Some(base), deleted, renamed)
+            .merge_draft(Some(base), deleted, renamed, false)
             .expect("disputed rename");
         store
             .write_all(&disputed.objects)
             .expect("save disputed rename");
         let later = store
-            .merge_marked(Some(renamed), disputed.tree, expected)
+            .merge_draft(Some(renamed), disputed.tree, expected, false)
             .expect("edit after rename");
         assert!(!later.conflicts.is_empty());
         let agreed = store
-            .merge_marked(Some(deleted), disputed.tree, renamed)
+            .merge_draft(Some(deleted), disputed.tree, renamed, false)
             .expect("both sides chose the same destination");
         assert!(agreed.conflicts.is_empty());
         assert_eq!(agreed.tree, renamed);
 
         let removed = store
-            .merge_marked(Some(base), edited, deleted)
+            .merge_draft(Some(base), edited, deleted, false)
             .expect("modify against deletion");
         store
             .write_all(&removed.objects)
             .expect("save deletion conflict");
         let restored = store
-            .merge_marked(Some(deleted), removed.tree, base)
+            .merge_draft(Some(deleted), removed.tree, base, false)
             .expect("restore the original file");
         assert!(restored.conflicts.is_empty());
         assert_eq!(restored.tree, edited);

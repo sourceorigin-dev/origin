@@ -27,7 +27,7 @@ origin log [<target>]               # your changes, then the target's acceptance
 origin evolog <change>              # every revision of a change
 origin edit <change>                # switch the working copy to another change
 origin abandon --reason "Too slow"  # give a change up, keeping it for others to see
-origin converge <change>            # end a change's divergence
+origin converge <change> [--markers] # end a change's divergence
 origin conflicts [--json]          # inspect unresolved paths and inputs
 origin resolve <path>...            # accept conflicted files as they are
 origin index rebuild                # rebuild the record index from the store
@@ -46,7 +46,7 @@ origin land --status                # the landings waiting for evidence or a con
 origin targets                      # every target, its tip, authority and requirements
 origin target new <name> --from <target>
 origin new [description] --on <target>     # start a change on a target's tip
-origin pull                         # follow your change where it went, or onto its target's tip
+origin pull [--markers]             # follow your change where it went, or onto its target's tip
 
 origin workspace new [--change <change>] [<path>]  # another working copy, sharing the repository
 origin workspace list | rm <path>
@@ -60,7 +60,7 @@ origin clone <url> [<path>] [--target <target>]  # follow a remote's target, sta
 origin remote [<url>]               # show or set an HTTPS or HTTP URL or a local path
 origin push [<change>...]           # share changes and the ones below them; lands nothing
 origin fetch [--target <t>] [--change <id>]  # new acceptances, and the records of known changes
-origin pull                         # fetch, then move the working copy onto its target's tip
+origin pull [--markers]             # fetch, then move the working copy onto its target's tip
 origin export <url> <dir> [--target <t>] [--acceptance <id>] [--repository <id>]  # an acceptance's files, for a build
 origin whoami | permissions         # who the remote thinks you are, and what you may do there
 origin token issue --scope "write src" [--ttl 1h]  # a short-lived token for an agent
@@ -90,8 +90,8 @@ workspace, or the landing queue rebases it, `origin status` says so, and
 landed, or onto the queue's rebase, with your edits since. Until then those
 edits aren't recorded, and the commands that build on the working copy
 refuse. `pull` also rebases the working copy onto its target's tip once it
-moved. Where your edits conflict, both versions are kept between conflict
-markers (see `converge` below).
+moved. Where edits overlap, the working copy keeps your lines. Run
+`origin conflicts --json` to see the alternatives.
 
 Every node keeps an op log of what it did: records written, landings left
 waiting and working copies moved, numbered in order. `origin undo` only
@@ -291,10 +291,13 @@ token expires: then `origin land --status` says so, and it waits for
 someone to land it again.
 
 Landing, pulling and converging combine independent edits to the same
-text file by line. Pull and converge mark overlapping edits with
-`<<<<<<<`, `=======` and `>>>>>>>`. Binary conflicts keep one side.
-The snapshot holds all unresolved alternatives. Run `origin status`,
-edit the files and run `origin resolve <path>...` to accept the result.
+text file by line. At each overlap, `pull` and `converge` keep your lines
+in the working copy. To see both sides inline, use `origin pull --markers`
+or `origin converge <change> --markers`. Binary conflicts keep one side.
+
+In either mode, the snapshot holds the alternatives and landing stays
+blocked. Run `origin conflicts --json` to review the inputs, edit the
+files as needed and run `origin resolve <path>...` to accept the result.
 Saving or deleting a file alone leaves it unresolved.
 
 ## Building from a target

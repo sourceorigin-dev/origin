@@ -207,6 +207,9 @@ enum WorkspaceCommand {
     Converge {
         /// The change.
         change: String,
+        /// Show both sides of new text conflicts between markers.
+        #[arg(long)]
+        markers: bool,
     },
     /// List unresolved paths or print their alternatives as JSON.
     Conflicts {
@@ -314,7 +317,11 @@ enum WorkspaceCommand {
     /// Fetch from the remote, if there is one, then move the working copy to
     /// where its change went, or onto its target's new tip, keeping the edits
     /// made since.
-    Pull,
+    Pull {
+        /// Show both sides of new text conflicts between markers.
+        #[arg(long)]
+        markers: bool,
+    },
     /// Sign in with the configured remote token and adopt your current unshared stack.
     Login,
     /// Show who the remote thinks you are.
@@ -692,7 +699,7 @@ impl WorkspaceCommand {
             Self::Resolve { paths, stdin } => workspace.resolve(&paths, stdin)?,
             Self::Edit { change } => workspace.edit(&change)?,
             Self::Abandon { change, reason } => workspace.abandon(change.as_deref(), &reason)?,
-            Self::Converge { change } => workspace.converge(&change)?,
+            Self::Converge { change, markers } => workspace.converge(&change, markers)?,
             Self::Log { target, limit } => workspace.log(target, limit)?,
             Self::Evolog { change } => workspace.evolog(&change)?,
             Self::Index(IndexCommand::Rebuild) => workspace.rebuild_index()?,
@@ -727,7 +734,7 @@ impl WorkspaceCommand {
             Self::Undo => workspace.undo()?,
             Self::Remote { url } => workspace.set_remote(url.as_deref())?,
             Self::Fetch { target, change } => workspace.fetch(&target, &change)?,
-            Self::Pull => workspace.pull()?,
+            Self::Pull { markers } => workspace.pull(markers)?,
             Self::Login => workspace.login()?,
             Self::Record => println!("{}", workspace.record_draft()?),
             Self::Whoami => workspace.whoami()?,
