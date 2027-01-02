@@ -1152,10 +1152,13 @@ name = "origin-bench"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "origin-os",
  "origin-shared",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
+ "toml",
 ]
 
 [[package]]
@@ -1196,7 +1199,6 @@ dependencies = [
 name = "origin-os"
 version = "0.1.0"
 dependencies = [
- "divan",
  "parking_lot",
  "reflink-copy",
  "rustix",

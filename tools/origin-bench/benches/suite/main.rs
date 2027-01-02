@@ -4,9 +4,19 @@
 #![expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
 
 mod object;
+mod platform;
 
 use std::process::ExitCode;
 
+use origin_bench::Counter;
+use origin_os::Syncs;
+
+/// What `just bench-counts` counts.
+const COUNTERS: [Counter; 1] = [Counter {
+    name: "syncs",
+    read: Syncs::issued,
+}];
+
 fn main() -> ExitCode {
-    origin_bench::run(vec![object::suite()])
+    origin_bench::run(vec![object::suite(), platform::suite()], &COUNTERS)
 }

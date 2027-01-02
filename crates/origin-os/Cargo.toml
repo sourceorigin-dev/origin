@@ -15,12 +15,7 @@ rustix.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-divan.workspace = true
 tempfile.workspace = true
-
-[[bench]]
-name = "platform"
-harness = false
 
 [lints]
 workspace = true

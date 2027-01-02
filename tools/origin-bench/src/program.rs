@@ -1,15 +1,17 @@
+use std::env;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, TryFromFloatSecsError};
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 
+use crate::counts::CountFile;
 use crate::suite::Case;
-use crate::{Bench, Report, Suite, Timing};
+use crate::{Bench, Counter, Report, Suite, Timing};
 
-/// Times origin's benchmarks.
+/// Times origin's benchmarks, or counts what they cost.
 #[derive(Debug, Parser)]
 struct Options {
     /// Run only the benchmarks whose name contains one of these, such as
@@ -27,9 +29,24 @@ struct Options {
     /// With `--measure time`, also write the timings to this file, as JSON.
     #[arg(long)]
     json: Option<PathBuf>,
-    /// What `cargo bench` passes to every benchmark.
-    #[arg(long, hide = true)]
-    bench: bool,
+    /// What to measure.
+    #[arg(long, value_enum, default_value_t)]
+    measure: Measure,
+    /// With `--measure counts`, write the counts to `counts.toml` instead of
+    /// failing if they changed.
+    #[arg(long)]
+    update: bool,
+}
+
+/// What to measure about each benchmark.
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum Measure {
+    /// How long it takes.
+    #[default]
+    Time,
+    /// What one run costs, such as its syncs. Fails if a count differs from
+    /// `counts.toml`.
+    Counts,
 }
 
 /// Why the benchmarks couldn't run.
@@ -41,9 +58,28 @@ pub enum Error {
     /// No benchmark has a name that matches.
     #[error("no benchmark matches")]
     NoMatch,
+    /// The benchmarks cost more or less than `counts.toml` says.
+    #[error("the counts changed: run `just bench-counts --update` if they should")]
+    Changed,
+    /// `counts.toml` is invalid.
+    #[error("cannot parse {}", path.display())]
+    Parse {
+        /// The file.
+        path: PathBuf,
+        /// Why not.
+        source: toml::de::Error,
+    },
     /// The timings could not be encoded.
     #[error("cannot encode the timings")]
     Encode(#[from] serde_json::Error),
+    /// A file could not be read.
+    #[error("cannot read {}", path.display())]
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// Why not.
+        source: io::Error,
+    },
     /// A file could not be written.
     #[error("cannot write {}", path.display())]
     Write {
@@ -65,27 +101,34 @@ impl Options {
                 || self.filters.iter().any(|filter| case.name.contains(filter)))
     }
 
-    fn run(&self, suites: Vec<Suite>) -> Result<(), Error> {
-        let mut cases = suites
+    fn run(&self, suites: Vec<Suite>, counters: &[Counter]) -> Result<(), Error> {
+        let cases: Vec<_> = suites
             .into_iter()
             .flat_map(|suite| suite.cases)
             .filter(|case| self.selects(case))
-            .peekable();
-        if cases.peek().is_none() {
+            .collect();
+        if cases.is_empty() {
             return Err(Error::NoMatch);
         }
         if self.list {
-            cases.for_each(|case| println!("{}", case.name));
+            for case in cases {
+                println!("{}", case.name);
+            }
             return Ok(());
         }
+        match self.measure {
+            Measure::Time => self.time(&cases),
+            Measure::Counts => self.count(&cases, counters),
+        }
+    }
+
+    /// Times `cases`, and prints and writes the timings.
+    fn time(&self, cases: &[Case]) -> Result<(), Error> {
         println!("{}", Timing::HEADING);
         let mut report = Report::default();
         for case in cases {
-            let mut bench = Bench::new(self.time);
-            (case.run)(&mut bench);
-            let timing = bench
-                .finish(case.name.clone())
-                .ok_or(Error::Unmeasured(case.name))?;
+            let timing = Bench::time(&case.name, self.time, &case.run)
+                .ok_or_else(|| Error::Unmeasured(case.name.clone()))?;
             println!("{timing}");
             report.timings.push(timing);
         }
@@ -100,6 +143,33 @@ impl Options {
         }
         Ok(())
     }
+
+    /// Counts what `cases` cost, and compares it with `counts.toml` or
+    /// updates it.
+    fn count(&self, cases: &[Case], counters: &[Counter]) -> Result<(), Error> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("counts.toml");
+        let mut file = CountFile::load(&path)?;
+        let mut changes = Vec::new();
+        for case in cases {
+            let counts = Bench::count(counters, &case.run)
+                .ok_or_else(|| Error::Unmeasured(case.name.clone()))?;
+            changes.extend(file.set(&case.name, counts));
+        }
+        if self.filters.is_empty() {
+            changes.extend(file.retain(|name| cases.iter().any(|case| case.name == name)));
+        }
+        for change in &changes {
+            println!("{change}");
+        }
+        if self.update {
+            file.save(&path)
+        } else if changes.is_empty() {
+            println!("The counts of {} benchmarks match", cases.len());
+            Ok(())
+        } else {
+            Err(Error::Changed)
+        }
+    }
 }
 
 /// Text that isn't a number of seconds.
@@ -111,10 +181,12 @@ enum ParseSecondsError {
     Range(#[from] TryFromFloatSecsError),
 }
 
-/// Runs the benchmarks of `suites` as the command line says, and prints why
-/// if they can't run.
-pub fn run(suites: Vec<Suite>) -> ExitCode {
-    match Options::parse().run(suites) {
+/// Runs the benchmarks of `suites` as the command line says, counting with
+/// `counters`, and prints why if they can't run. Ignores the `--bench` that
+/// `cargo bench` passes to every benchmark.
+pub fn run(suites: Vec<Suite>, counters: &[Counter]) -> ExitCode {
+    let args = env::args_os().filter(|arg| arg != "--bench");
+    match Options::parse_from(args).run(suites, counters) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");

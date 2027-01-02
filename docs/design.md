@@ -1904,6 +1904,11 @@ Benchmarks (`just bench`) cover:
   a long history;
 - the CI worker's overhead per check.
 
+CI checks what a run of each benchmark costs against
+`tools/origin-bench/counts.toml` (`just bench-counts`). A sync waits for the
+drive, so the number of syncs decides what most writes cost, and unlike a
+timing it is the same on every machine.
+
 `just bench-git` times `status`, snapshots and sync against git with
 hyperfine.
 

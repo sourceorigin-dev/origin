@@ -21,7 +21,7 @@ mod process;
 mod read;
 
 pub use clone::{CloneError, CloneFile};
-pub use durability::{Durability, DurableWrite, StagedFile};
+pub use durability::{Durability, DurableWrite, StagedFile, Syncs};
 pub use error::{Error, Op};
 pub use file_system::{FileSystem, FsKind, WritableError};
 pub use lock::{FileLock, LockMode, LockedFile};

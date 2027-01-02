@@ -22,7 +22,7 @@ suite!("object":
 
 /// Times hashing a blob of `len` bytes, as snapshotting a changed
 /// file does.
-fn hash_blob(bench: &mut Bench, len: u32) {
+fn hash_blob(bench: &mut Bench<'_>, len: u32) {
     let content = vec![0xa5_u8; len as usize];
     bench
         .bytes(len)
@@ -44,13 +44,13 @@ fn tree(len: u32) -> Tree {
 }
 
 /// Times encoding and hashing a tree of `len` entries.
-fn encode_tree(bench: &mut Bench, len: u32) {
+fn encode_tree(bench: &mut Bench<'_>, len: u32) {
     let tree = Object::Tree(tree(len));
     bench.run(|| black_box(&tree).encode());
 }
 
 /// Times decoding a tree of `len` entries, as every tree read does.
-fn decode_tree(bench: &mut Bench, len: u32) {
+fn decode_tree(bench: &mut Bench<'_>, len: u32) {
     let encoded = Object::Tree(tree(len)).encode();
     bench.run(|| {
         black_box(&encoded)
@@ -88,13 +88,13 @@ fn statement() -> Statement {
 }
 
 /// Times encoding and hashing a statement.
-fn encode_statement(bench: &mut Bench) {
+fn encode_statement(bench: &mut Bench<'_>) {
     let statement = statement();
     bench.run(|| black_box(&statement).encode());
 }
 
 /// Times decoding a statement, as every statement read does.
-fn decode_statement(bench: &mut Bench) {
+fn decode_statement(bench: &mut Bench<'_>) {
     let encoded = statement().encode();
     bench.run(|| {
         black_box(&encoded)
@@ -104,7 +104,7 @@ fn decode_statement(bench: &mut Bench) {
 }
 
 /// Times encoding and hashing a revision.
-fn encode_revision(bench: &mut Bench) {
+fn encode_revision(bench: &mut Bench<'_>) {
     let revision = Revision {
         timestamp: origin_shared::Timestamp(0),
         change: ChangeId::from_bytes([7; 16]),
@@ -133,7 +133,7 @@ fn acceptance() -> AcceptanceBody {
 
 /// Times signing an acceptance. A target's authority signs one per
 /// landing.
-fn sign_acceptance(bench: &mut Bench) {
+fn sign_acceptance(bench: &mut Bench<'_>) {
     let key = NodeKey::from_bytes(&[42; 32]);
     let body = acceptance();
     bench.run(|| black_box(&body).clone().sign(&key));
@@ -141,7 +141,7 @@ fn sign_acceptance(bench: &mut Bench) {
 
 /// Times verifying an acceptance. A fetch verifies each acceptance
 /// of every chain it brings.
-fn verify_acceptance(bench: &mut Bench) {
+fn verify_acceptance(bench: &mut Bench<'_>) {
     let key = NodeKey::from_bytes(&[42; 32]);
     let public = key.public();
     let acceptance = acceptance().sign(&key);
