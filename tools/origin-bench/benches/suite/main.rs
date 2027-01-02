@@ -6,6 +6,7 @@
 mod annotations;
 mod cli;
 mod fixtures;
+mod growth;
 mod http;
 mod land;
 mod object;
@@ -61,6 +62,7 @@ fn main() -> ExitCode {
             sync::suite(),
             worker::suite(),
             cli::suite().covering(cli::commands()),
+            growth::suite(),
         ],
         &COUNTERS,
     )

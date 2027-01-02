@@ -138,14 +138,14 @@ impl Served {
         .expect("the remote opens")
     }
 
-    /// Starts a long-poll for the next statement, and returns once the server
-    /// has it.
-    pub fn poll(&self) -> JoinHandle<Page> {
+    /// Starts a long-poll for the next statement of `kind`, and returns once
+    /// the server has it.
+    pub fn poll(&self, kind: &str) -> JoinHandle<Page> {
         let cursor = self.answer(self.sdk.events(&EventsQuery::default())).next;
         let query = EventsQuery {
             cursor: Some(cursor),
             wait: Some(Period::from_secs(30)),
-            kind: List(vec!["statement.issued".parse().expect("the name is valid")]),
+            kind: List(vec![kind.parse().expect("the kind is valid")]),
             ..EventsQuery::default()
         };
         let before = Traffic::requests();

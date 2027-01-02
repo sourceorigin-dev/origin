@@ -41,6 +41,7 @@ suite!("http":
     landings[1, 20],
     events[1, 1_000],
     long_poll_wakeup,
+    long_poll_wakeup_behind[10, 100],
     long_poll_wakeup_from_another_process,
 );
 
@@ -396,9 +397,13 @@ fn events(bench: &mut Bench<'_>, count: u32) {
 /// to the poll's answer.
 fn long_poll_wakeup(bench: &mut Bench<'_>) {
     let (served, revision) = serve();
-    let mut pack = packs(revision, 1);
+    wake(bench, &served, packs(revision, 1));
+}
+
+/// Measures putting a statement from `pack` until a long-poll returns it.
+fn wake(bench: &mut Bench<'_>, served: &Served, mut pack: impl FnMut() -> Pack) {
     bench.run_with(
-        || (served.poll(), pack()),
+        || (served.poll("statement.issued"), pack()),
         |(poll, pack)| {
             let page = served.runtime.block_on(async {
                 let put = served.sdk.put_records(pack).await;
@@ -410,6 +415,23 @@ fn long_poll_wakeup(bench: &mut Bench<'_>) {
     );
 }
 
+/// Wakes a long-poll like `long_poll_wakeup`, one that started after `idle`
+/// others that wait for something else.
+fn long_poll_wakeup_behind(bench: &mut Bench<'_>, idle: u32) {
+    let (served, revision) = serve();
+    let idle: Vec<_> = (0..idle).map(|_| served.poll("idle.*")).collect();
+    wake(bench, &served, packs(revision, 1));
+    let end = Statement {
+        issuer: "user:bench".parse().expect("the issuer is valid"),
+        ..statement(revision, "idle.end")
+    };
+    let objects = vec![end.encode()];
+    served.answer(served.sdk.put_records(&Pack { objects }));
+    for poll in idle {
+        served.runtime.block_on(poll).expect("the poll ends");
+    }
+}
+
 /// Wakes an idle long-poll by a statement that another process writes. The
 /// server sees it only at its next read of the op log, which happens every
 /// 50 ms.
@@ -417,7 +439,7 @@ fn long_poll_wakeup_from_another_process(bench: &mut Bench<'_>) {
     let (served, revision) = serve();
     let mut pack = packs(revision, 1);
     bench.run_with(
-        || (served.poll(), pack()),
+        || (served.poll("statement.issued"), pack()),
         |(poll, pack)| {
             served
                 .repository

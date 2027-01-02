@@ -1902,7 +1902,10 @@ Benchmarks (`just bench`) cover:
 - permission checks;
 - clone, push and fetch over HTTP, including a fetch that brings nothing from
   a long history;
-- the CI worker's overhead per check.
+- the CI worker's overhead per check;
+- commands beside up to a million records, on tall stacks and about changes
+  with many revisions, permission checks under many path rules, and waking
+  a long-poll behind 100 others.
 
 An endpoint or command without a benchmark fails CI.
 

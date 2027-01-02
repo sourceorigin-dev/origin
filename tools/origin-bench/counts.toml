@@ -34,6 +34,10 @@
 "cli/whoami" = { bytes_sent = 92, requests = 1 }
 "cli/workspace_new" = { syncs = 22 }
 "cli/workspace_rm" = { syncs = 257 }
+"growth/drop_expired_payloads/1000" = { syncs = 250 }
+"growth/drop_expired_payloads/10000" = { syncs = 256 }
+"growth/land_stack/1" = { syncs = 44 }
+"growth/land_stack/10" = { syncs = 125 }
 "http/create_target" = { bytes_received = 35, bytes_sent = 89, requests = 1, syncs = 15 }
 "http/events/1" = { bytes_sent = 198, requests = 1 }
 "http/events/1000" = { bytes_sent = 264415, requests = 1 }
@@ -54,6 +58,8 @@
 "http/log/1" = { bytes_sent = 685, requests = 1 }
 "http/log/100" = { bytes_sent = 68293, requests = 1 }
 "http/long_poll_wakeup" = { bytes_received = 110, bytes_sent = 324, requests = 1, syncs = 5 }
+"http/long_poll_wakeup_behind/10" = { bytes_received = 110, bytes_sent = 324, requests = 1, syncs = 5 }
+"http/long_poll_wakeup_behind/100" = { bytes_received = 110, bytes_sent = 324, requests = 1, syncs = 5 }
 "http/long_poll_wakeup_from_another_process" = { bytes_sent = 315, syncs = 4 }
 "http/openapi_document" = { bytes_sent = 86748, requests = 1 }
 "http/promote" = { bytes_received = 87, bytes_sent = 631, requests = 1, syncs = 4 }
