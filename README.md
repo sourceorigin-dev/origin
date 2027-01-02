@@ -149,10 +149,39 @@ executable, `ORIGIN_REPOSITORY`, the directory holding the repository's store,
 `ORIGIN_REVISION`, the working copy's last recorded revision, and
 `ORIGIN_REMOTE`, the remote, if there's one. A plugin that needs the edits made
 since runs `"$ORIGIN_BIN" record`, which records them and prints
-`<revision> <principal>`. Plugins use origin's public API only: a server's
+`<revision> <principal>`. Plugins use the CLI or the public API of a server
 over HTTP, or for a local path, the same service in-process.
 
-The first is [`origin-ci`](apps/origin-ci). It reads the checks from
+### Try the Rust merge plugin
+
+Build both binaries and put them on the same path. In a working copy
+where two changes added different fields to the same struct, try
+
+```sh
+cargo build -p origin-src -p origin-merge-rust
+export PATH="$PWD/target/debug:$PATH"
+origin pull
+origin conflicts --json
+origin merge-rust --dry-run
+origin merge-rust
+origin diff
+```
+
+[`origin-merge-rust`](apps/origin-merge-rust) combines independent
+insertions at the same line in Rust files. It recognizes named fields,
+inherent methods and simple top-level items, including documentation
+and attributes. It checks that removing the added declarations would
+restore the original Rust syntax tree. It skips edited drafts,
+name collisions, field additions to structs with `repr` or `cfg_attr`,
+and unsupported syntax. It checks method names across inherent impls
+with the same final type name, ignoring generic arguments. Each accepted
+file becomes an ordinary successor revision. Review and test the result
+before landing.
+The plugin does no type checking and never runs during landing.
+
+### CI
+
+[`origin-ci`](apps/origin-ci) reads the checks from
 `checks.toml`:
 
 ```toml

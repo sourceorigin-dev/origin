@@ -39,6 +39,8 @@ review bots read and write at the same time, written in Rust.
   of the revision of its own, and issues the results. Like every plugin, it
   uses only the public API: `Remote`, which is the SDK over HTTP or the
   service in-process, never origin-src's internals.
+- `apps/origin-merge-rust`: the optional `origin merge-rust` plugin. It
+  reads conflicts and submits replacements through the public CLI.
 - `tools/xtask`: development tasks, run with `cargo xtask`, such as timing
   origin against git (`just bench-git`).
 

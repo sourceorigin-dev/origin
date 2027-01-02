@@ -1,0 +1,23 @@
+[package]
+name = "origin-merge-rust"
+description = "Resolve independent Rust additions in an origin working copy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+syn.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+origin-shared.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
