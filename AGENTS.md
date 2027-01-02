@@ -39,6 +39,8 @@ review bots read and write at the same time, written in Rust.
   of the revision of its own, and issues the results. Like every plugin, it
   uses only the public API: `Remote`, which is the SDK over HTTP or the
   service in-process, never origin-src's internals.
+- `tools/origin-bench`: the benchmarks of every crate, in `benches/suite`,
+  and the framework that runs them. Its crate docs show how to add one.
 - `tools/xtask`: development tasks, run with `cargo xtask`, such as timing
   origin against git (`just bench-git`).
 
@@ -54,7 +56,9 @@ Performance is a primary goal, so benchmarks matter as much as tests. A change
 to a hot path (hashing, storage, snapshots, transfer) should come with a
 benchmark, and its numbers in the pull request.
 
-- `just bench`: the divan micro-benchmarks (encoding, store writes,
+- `just bench [NAME]...`: times the benchmarks of `tools/origin-bench`, such
+  as `object/`. `just bench --help` lists its options.
+- `just bench-divan`: the divan benchmarks not yet moved there (store writes,
   snapshots, input digests and promotion, landing, permission checks,
   reading events, the server's request latency and long-poll wakeups,
   syncing a 20,000-file tree over HTTP, a fetch that brings nothing from a

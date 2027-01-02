@@ -1,31 +1,35 @@
 //! Benchmarks encoding, hashing and signing objects.
 
-#![expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
+use std::hint::black_box;
 
-use divan::counter::BytesCount;
-use divan::{Bencher, black_box};
+use origin_bench::{Bench, KIB, MIB, suite};
 use origin_shared::{
     AcceptanceBody, Base, ChangeId, Digest, EncodedObject, EntryKind, EntryName, Inputs, Kind,
     NodeKey, Object, ObjectId, Record, RecordId, RepoPath, Revision, Source, Statement, TargetName,
     Tree, TreeEntry, Verdict,
 };
 
-fn main() {
-    divan::main();
-}
+suite!("object":
+    hash_blob[4 * KIB, MIB, 64 * MIB],
+    encode_tree[16, 1024],
+    decode_tree[16, 1024],
+    encode_statement,
+    decode_statement,
+    encode_revision,
+    sign_acceptance,
+    verify_acceptance,
+);
 
-/// Benchmarks hashing a blob of `len` bytes, as snapshotting a changed
+/// Times hashing a blob of `len` bytes, as snapshotting a changed
 /// file does.
-#[divan::bench(args = [4 * 1024, 1024 * 1024, 64 * 1024 * 1024])]
-fn hash_blob(bencher: Bencher<'_, '_>, len: usize) {
-    let content = vec![0xa5_u8; len];
-    bencher
-        .counter(BytesCount::new(len))
-        .bench(|| EncodedObject::blob(black_box(&content)));
+fn hash_blob(bench: &mut Bench, len: u32) {
+    let content = vec![0xa5_u8; len as usize];
+    bench
+        .bytes(len)
+        .run(|| EncodedObject::blob(black_box(&content)));
 }
 
-#[expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
-fn tree(len: usize) -> Tree {
+fn tree(len: u32) -> Tree {
     (0..len)
         .map(|i| {
             let name = EntryName::new(format!("file-{i:06}.rs")).expect("the name is valid");
@@ -39,19 +43,16 @@ fn tree(len: usize) -> Tree {
         .collect()
 }
 
-/// Benchmarks encoding and hashing a tree of `len` entries.
-#[divan::bench(args = [16, 1024])]
-fn encode_tree(bencher: Bencher<'_, '_>, len: usize) {
+/// Times encoding and hashing a tree of `len` entries.
+fn encode_tree(bench: &mut Bench, len: u32) {
     let tree = Object::Tree(tree(len));
-    bencher.bench(|| black_box(&tree).encode());
+    bench.run(|| black_box(&tree).encode());
 }
 
-/// Benchmarks decoding a tree of `len` entries, as every tree read does.
-#[divan::bench(args = [16, 1024])]
-#[expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
-fn decode_tree(bencher: Bencher<'_, '_>, len: usize) {
+/// Times decoding a tree of `len` entries, as every tree read does.
+fn decode_tree(bench: &mut Bench, len: u32) {
     let encoded = Object::Tree(tree(len)).encode();
-    bencher.bench(|| {
+    bench.run(|| {
         black_box(&encoded)
             .decode_as::<Tree>()
             .expect("the object decodes")
@@ -86,29 +87,24 @@ fn statement() -> Statement {
     }
 }
 
-/// Benchmarks encoding and hashing a statement.
-#[divan::bench]
-fn encode_statement(bencher: Bencher<'_, '_>) {
+/// Times encoding and hashing a statement.
+fn encode_statement(bench: &mut Bench) {
     let statement = statement();
-    bencher.bench(|| black_box(&statement).encode());
+    bench.run(|| black_box(&statement).encode());
 }
 
-/// Benchmarks decoding a statement, as every statement read does.
-#[divan::bench]
-#[expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
-fn decode_statement(bencher: Bencher<'_, '_>) {
+/// Times decoding a statement, as every statement read does.
+fn decode_statement(bench: &mut Bench) {
     let encoded = statement().encode();
-    bencher.bench(|| {
+    bench.run(|| {
         black_box(&encoded)
             .decode_as::<Statement>()
             .expect("the object decodes")
     });
 }
 
-/// Benchmarks encoding and hashing a revision.
-#[divan::bench]
-#[expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
-fn encode_revision(bencher: Bencher<'_, '_>) {
+/// Times encoding and hashing a revision.
+fn encode_revision(bench: &mut Bench) {
     let revision = Revision {
         timestamp: origin_shared::Timestamp(0),
         change: ChangeId::from_bytes([7; 16]),
@@ -119,7 +115,7 @@ fn encode_revision(bencher: Bencher<'_, '_>) {
         description: id("description"),
         author: "user:alice".parse().expect("the text parses"),
     };
-    bencher.bench(|| black_box(&revision).encode());
+    bench.run(|| black_box(&revision).encode());
 }
 
 fn acceptance() -> AcceptanceBody {
@@ -135,26 +131,21 @@ fn acceptance() -> AcceptanceBody {
     }
 }
 
-/// Benchmarks signing an acceptance. A target's authority signs one per
+/// Times signing an acceptance. A target's authority signs one per
 /// landing.
-#[divan::bench]
-fn sign_acceptance(bencher: Bencher<'_, '_>) {
+fn sign_acceptance(bench: &mut Bench) {
     let key = NodeKey::from_bytes(&[42; 32]);
     let body = acceptance();
-    bencher
-        .with_inputs(|| body.clone())
-        .bench_values(|body| body.sign(&key));
+    bench.run(|| black_box(&body).clone().sign(&key));
 }
 
-/// Benchmarks verifying an acceptance. A fetch verifies each acceptance
+/// Times verifying an acceptance. A fetch verifies each acceptance
 /// of every chain it brings.
-#[divan::bench]
-#[expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
-fn verify_acceptance(bencher: Bencher<'_, '_>) {
+fn verify_acceptance(bench: &mut Bench) {
     let key = NodeKey::from_bytes(&[42; 32]);
     let public = key.public();
     let acceptance = acceptance().sign(&key);
-    bencher.bench(|| {
+    bench.run(|| {
         black_box(&acceptance)
             .verify(&public)
             .expect("the signature verifies");
