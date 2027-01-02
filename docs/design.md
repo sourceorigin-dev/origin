@@ -29,7 +29,7 @@ listed at the end.
 | **Snapshot** | An immutable tree of files, content-addressed with BLAKE3. |
 | **Change** | One piece of work, such as "add retries to fetch". It keeps a stable id while it evolves. |
 | **Revision** | One immutable version of a change: a snapshot, the base it was made on and a description. |
-| **Statement** | An attributable claim about an immutable record: a CI result, a review, a conflict, an abandonment. Annotations are statements. |
+| **Statement** | An attributable claim about an immutable record: a CI result, a review, a blocked landing, an abandonment. Annotations are statements. |
 | **Attachment** | The bytes of a revision's description or a statement's payload. It has its own hash domain, so it can never be confused with a file. |
 | **Target** | A long-running, ordered line of history: `main`, `staging`, `release/v3`, a months-long overhaul, or `policy`. |
 | **Acceptance** | One landing on a target: what landed, the resulting snapshot and the evidence relied on, signed by the target's authority. |
@@ -106,7 +106,7 @@ struct Revision {
 /// An attributable claim about another record.
 struct Statement {
     subject: RecordId,              // a revision, an acceptance, a snapshot or a statement
-    kind: Kind,                     // dot-separated: "ci.test", "review", "core.conflict", ...
+    kind: Kind,                     // dot-separated: "ci.test", "review", "core.blocked", ...
     verdict: Option<Verdict>,       // Pass | Fail | Neutral: the only field core interprets
     issuer: Principal,
     inputs: Option<Inputs>,         // what the claim depended on (see promotion)
@@ -219,6 +219,8 @@ conflict at the file level.
 ### Upgrading a prototype repository
 
 Resolve outstanding conflicts with the previous version before upgrading.
+The CLI refuses to snapshot, edit, restore or converge revisions with
+unresolved legacy claims.
 Clean snapshots keep their IDs. Older clients cannot decode trees with
 unresolved alternatives. Upgrade clients and servers together.
 
@@ -235,9 +237,8 @@ is rebased onto the tip.
 
 Other workspaces don't move: they are behind their change until `origin pull`
 moves them the same way, merging the edits made since. Where those edits
-conflict, the files hold both versions between conflict markers, and a
-`core.conflict` statement lists them. The working copy can't land until those
-files change or `origin resolve` accepts them (see [Conflicts](#conflicts)).
+conflict, review and accept the files with `origin resolve` before
+landing (see [Conflicts](#conflicts)).
 
 A change can move on without the working copy. Its head may land from
 another workspace, or the queue may rebase it. The working copy is then
@@ -310,7 +311,6 @@ about kinds beyond the reserved `core.*` ones, which each have authors:
 |---|---|---|
 | `core.abandon` | the change's creator, or an admin | The change was given up; the payload says why. |
 | `core.blocked` | a node | A landing could not merge the record into the target; the payload lists the conflicting paths. |
-| `core.conflict` | the revision's author | Paths left conflicted, with the content written there. |
 | `core.divergent` | a node | The change has more than one head; the payload lists them. |
 
 A change's creator is the author of its first revisions, who wrote the change,
@@ -336,7 +336,7 @@ Rules:
   same one. A statement is taken back by superseding it with one that has no
   verdict (`--withdraw`), which claims nothing: it never counts as evidence,
   and nothing promotes it.
-- **Statements are permanent.** Reviews, check results and conflicts are
+- **Statements are permanent.** Reviews, check results and blocked landings are
   history, and history is never deleted. Only bulky payloads, such as CI
   logs, can have a retention period, set per kind in the policy
   (`[retention] "ci.*" = "90d"`).
@@ -747,7 +747,7 @@ advances. It is never synced, and it serves three purposes:
 
 Events are derived from the log when they're read:
 - `statement.issued` fires for every statement this node stores, fetched and
-  promoted ones included, and conflicts and divergence: it carries the
+  promoted ones included, and blocked landings and divergence: it carries the
   subject, kind, verdict and issuer.
 - `revision.created` fires for every revision.
 - `target.advanced` fires when a target's head moves.
@@ -1079,16 +1079,9 @@ the queue):
 - **Effects.** A revision's *effect* is each file it changes at paths its
   writer may not write, from its base's entry to its own. A root must have no
   effect. A successor must have exactly each predecessor's effect, and if it
-  sits on another change, its predecessors must sit on that same change. It
-  must also list, in its `core.conflict`, exactly its predecessors' unresolved
-  conflicts at those paths; a root lists those of the revision it is on. Only
-  a `core.conflict` may supersede a `core.conflict`, and once a revision's
-  listing is stored, it may not change at those paths. So a successor never
-  reverts, replaces or resolves someone else's edits, or adds a conflict,
-  where its writer may not write, and never brings in a stack that would land
-  with it. Rebasing onto a newer tip keeps the effect and the conflicts, so it
-  is refused if the new base changed a conflicted entry. Someone who takes a
-  change over edits only what they may write, and hands it on.
+  sits on another change, its predecessors must sit on that same change.
+  An effect includes any change to the alternatives at a path, even when
+  resolving a conflict leaves the file bytes unchanged.
 - **Content.** A revision may only hold content the caller supplies, or that
   a snapshot it refers to holds at the same path (`Store::unsupplied`), so no
   one reads a file by placing its id where they may read.
@@ -1197,7 +1190,7 @@ still need a divergence notice.
     subject and the statements it supersedes or promotes. So the repository
     never holds a record it cannot use.
   - A statement's payload may be missing, but if the repository has it, it
-    must be an attachment; the payload of a `core.conflict` or `core.blocked`,
+    must be an attachment; the payload of a `core.blocked`,
     its list of conflicts, must be present.
   - Acceptances are refused: only a target's authority writes them, by landing.
   - Blobs and trees are made durable before the records that refer to them, and
@@ -1326,7 +1319,7 @@ Transfers are bounded both ways: a push is split into requests of at most
 `Pack::LIMIT` bytes, and a fetch's answers stop at that size, with the rest
 asked for again (`Part`). Each request of a push expects the heads that the
 requests before it left. A revision goes in the same request as its reserved
-statements, such as its conflicts and its abandonment, and the other
+statements, such as its abandonment, and the other
 statements about one record also share a request. So the remote never lands a
 revision whose abandonment, or a result whose replacement, is still to come.
 
@@ -1339,7 +1332,7 @@ and statements.
   statements it supersedes or promotes. So the repository never holds a
   record it cannot use.
 - A statement's payload may be missing, but if the repository has it, it must
-  be an attachment; the payload of a `core.conflict` or `core.blocked`, its
+  be an attachment; the payload of a `core.blocked`, its
   list of conflicts, must be present.
 - Records are looked up in the pack before the repository, so a pack may hold
   a whole stack.
@@ -1373,8 +1366,7 @@ and statements.
   attachment), base and dependencies, and a statement's subject and the
   statements it supersedes or promotes. So the repository never holds a record
   it cannot use. A statement's payload may be missing, but if the repository has
-  it, it must be an attachment; the payload of a `core.conflict` or
-  `core.blocked`, its list of conflicts, must be present. Records are looked up
+  it, it must be an attachment; the payload of a `core.blocked`, its list of conflicts, must be present. Records are looked up
   in the pack before the repository, so a pack may hold a whole stack.
 - Acceptances are refused: only a target's authority writes them, by landing.
   A statement of a reserved kind must come from whom the policy names
@@ -1443,9 +1435,7 @@ Commands that build on the working copy record the draft first: if the files
 changed, they become a new revision of the change.
 
 Records are written before anything refers to them: the snapshot's objects,
-then the revision, then the `workspace` file that names it. The statements a new
-revision needs, such as its unresolved conflicts, are written before the
-revision, so it is never found without them.
+then the revision, then the `workspace` file that names it.
 
 A command that moves the working copy to another revision, such as a merge,
 checks out the files before it writes the revision. If a file was edited since
@@ -1539,9 +1529,7 @@ its store and op log:
   the draft first: if the files changed, they become a new revision of the
   change.
 - Records are written before anything refers to them: the snapshot's
-  objects, then the revision, then the `workspace` file that names it. The
-  statements a new revision needs, such as its unresolved conflicts, are
-  written before the revision, so it is never found without them.
+  objects, then the revision, then the `workspace` file that names it.
 - A command that moves the working copy to another revision, such as a merge,
   checks out the files before it writes the revision. If a file was edited
   since the snapshot, the checkout fails and puts back the files it changed.

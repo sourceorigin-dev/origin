@@ -9,7 +9,7 @@
 //! where its writer may not write, and hold only content the caller supplies
 //! ([`Store::unsupplied`]). `docs/design.md` has the rules.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::iter;
 
 use origin_os::Platform;
@@ -17,11 +17,10 @@ use origin_shared::access::{Capability, PathAccess, Rights};
 use origin_shared::event::EventKind;
 use origin_shared::{
     Base, ChangeId, Kind, Object, ObjectId, Principal, RecordId, RepoPath, Revision, RevisionId,
-    Statement, StatementId, TargetName, TreeId,
+    Statement, TargetName, TreeId,
 };
 
-use crate::annotations::{Annotations, Claim, RevisionView};
-use crate::conflict::Conflicts;
+use crate::annotations::RevisionView;
 use crate::store::{Store, StoreError};
 use crate::tree::FileChange;
 
@@ -183,65 +182,37 @@ pub struct Batch<'a, P> {
     revisions: HashMap<RevisionId, &'a Revision>,
     /// How many revisions of each change in the batch have no predecessors.
     roots: HashMap<ChangeId, usize>,
-    statements: HashMap<StatementId, &'a Statement>,
-    /// The statements of the batch about each record the store lacks, in
-    /// batch order. Statements about a record the store has are left out:
-    /// putting them again doesn't change where they were published.
-    about: HashMap<RecordId, Vec<&'a Statement>>,
 }
 
 impl<'a, P: Platform> Batch<'a, P> {
     /// Creates the batch of objects `supplied`, whose decoded records are
     /// `decoded`, to be put in `store`.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the store cannot say which statements it has.
+    #[must_use]
     pub fn new(
         store: &'a Store<P>,
         supplied: HashSet<ObjectId>,
         decoded: &'a [(ObjectId, Object)],
-    ) -> Result<Self, StoreError> {
+    ) -> Self {
         let mut batch = Self {
             store,
             supplied,
             revisions: HashMap::new(),
             roots: HashMap::new(),
-            statements: HashMap::new(),
-            about: HashMap::new(),
         };
         for (id, object) in decoded {
-            match object {
-                Object::Revision(revision) => {
-                    batch.revisions.insert((*id).into(), revision);
-                    if revision.predecessors.is_empty() {
-                        *batch.roots.entry(revision.change).or_default() += 1;
-                    }
+            if let Object::Revision(revision) = object {
+                batch.revisions.insert((*id).into(), revision);
+                if revision.predecessors.is_empty() {
+                    *batch.roots.entry(revision.change).or_default() += 1;
                 }
-                Object::Statement(statement) => {
-                    batch.statements.insert((*id).into(), statement);
-                    if !store.contains(*id)? {
-                        let about = batch.about.entry(statement.subject).or_default();
-                        about.push(statement);
-                    }
-                }
-                _ => {}
             }
         }
-        Ok(batch)
+        batch
     }
 
     /// Whether the batch holds `record`.
     fn holds(&self, record: RecordId) -> bool {
         self.supplied.contains(&record.into())
-    }
-
-    /// Returns the statement `id`, from the batch or the store.
-    fn statement(&self, id: StatementId) -> Result<Statement, StoreError> {
-        match self.statements.get(&id) {
-            Some(&statement) => Ok(statement.clone()),
-            None => self.store.get(id),
-        }
     }
 }
 
@@ -258,8 +229,6 @@ impl<P: Platform> RevisionView for Batch<'_, P> {
 /// rules in the module docs.
 pub struct Writer<'a, P> {
     batch: &'a Batch<'a, P>,
-    /// The store's statements and revisions, as its index knows them.
-    annotations: &'a Annotations<'a, P>,
     principal: &'a Principal,
     rights: &'a Rights,
     reader: Reader<'a, P>,
@@ -267,18 +236,11 @@ pub struct Writer<'a, P> {
 }
 
 impl<'a, P: Platform> Writer<'a, P> {
-    /// Checks `batch` for `principal`, with `rights`, looking up what the
-    /// store has through `annotations`.
+    /// Creates a writer to check `batch` against `principal`’s `rights`.
     #[must_use]
-    pub fn new(
-        batch: &'a Batch<'a, P>,
-        annotations: &'a Annotations<'a, P>,
-        principal: &'a Principal,
-        rights: &'a Rights,
-    ) -> Self {
+    pub fn new(batch: &'a Batch<'a, P>, principal: &'a Principal, rights: &'a Rights) -> Self {
         Self {
             batch,
-            annotations,
             principal,
             rights,
             reader: Reader::new(batch.store, &rights.paths),
@@ -306,22 +268,13 @@ impl<'a, P: Platform> Writer<'a, P> {
         Err(Forbidden::UnsuppliedAttachment { record, attachment }.into())
     }
 
-    /// Whether the caller may write every path, in which case effects are not
-    /// checked.
-    fn writes_all(&self) -> bool {
-        self.rights.paths.writes_all()
-    }
-
     /// Checks a statement being put.
     ///
     /// # Errors
     ///
-    /// Fails if the caller isn't its issuer, may not issue its kind, or
-    /// doesn't see what it is about or the original it promotes. Also fails if
-    /// it replaces a `core.conflict` about a revision, by being one or by
-    /// superseding one, and doesn't list exactly the conflicts the revision
-    /// carries at paths the caller may not write, or if a record cannot be
-    /// read.
+    /// Fails if the caller isn't its issuer, may not issue its kind,
+    /// cannot see its subject or the original it promotes, omits a required
+    /// payload from the batch, or a record cannot be read.
     pub fn statement(&mut self, statement: &Statement) -> Result<(), PutError> {
         if statement.issuer != *self.principal {
             return Err(Forbidden::NotYours {
@@ -344,57 +297,6 @@ impl<'a, P: Platform> Writer<'a, P> {
             && let Some(payload) = statement.payload
         {
             self.brings("statement", payload.into())?;
-        }
-        if !self.writes_all() {
-            self.keeps_listing(statement)?;
-        }
-        Ok(())
-    }
-
-    /// Checks that `statement`, if it replaces its issuer's `core.conflict`
-    /// about a revision (by being one or by superseding one), changes nothing
-    /// the revision lists at paths the caller may not write. For a revision
-    /// the store has, its listing must stay as it is. For a revision of the
-    /// batch, it must list exactly the conflicts it carries. A statement only
-    /// supersedes its issuer's own statements, so a claim to supersede
-    /// someone else's is ignored, and its subject is never read.
-    fn keeps_listing(&mut self, statement: &Statement) -> Result<(), PutError> {
-        let superseded = match statement.supersedes {
-            Some(id) => match self.batch.statement(id) {
-                Ok(superseded) if superseded.issuer == statement.issuer => Some((id, superseded)),
-                Ok(_) | Err(StoreError::NotFound(_)) => None,
-                Err(error) => return Err(error.into()),
-            },
-            None => None,
-        };
-        let replaced = iter::once(statement)
-            .chain(superseded.as_ref().map(|(_, superseded)| superseded))
-            .filter(|replaced| replaced.kind == Kind::CONFLICT);
-        for replaced in replaced {
-            let subject = replaced.subject;
-            let RecordId::Revision(id) = subject else {
-                continue;
-            };
-            if !self.sees(subject)? {
-                return Err(PutError::Unseen(subject));
-            }
-            let revision = self.batch.revision(id)?;
-            let store = self.batch.store;
-            let about = (statement.subject == subject).then_some(statement);
-            if store.contains(id.into())? {
-                let claims = self.annotations.claims(subject)?;
-                let before = claims.iter().map(Claim::statement);
-                let after = claims
-                    .iter()
-                    .filter(|claim| superseded.as_ref().is_none_or(|(id, _)| claim.id() != *id))
-                    .map(Claim::statement)
-                    .chain(about);
-                let before = Conflicts::latest(store, before, &revision)?;
-                self.keeps(&before, &Conflicts::latest(store, after, &revision)?)?;
-            } else {
-                let listed = Conflicts::latest(store, about, &revision)?;
-                self.keeps_conflicts(&revision, &listed)?;
-            }
         }
         Ok(())
     }
@@ -439,10 +341,6 @@ impl<'a, P: Platform> Writer<'a, P> {
         if let Some(forbidden) = self.effects.check(revision)? {
             return Err(forbidden.into());
         }
-        if !self.writes_all() {
-            let listed = self.conflicts(id, revision)?;
-            self.keeps_conflicts(revision, &listed)?;
-        }
         self.brings("revision", revision.description.into())?;
         if !self.rights.paths.reads_all() {
             let store = self.batch.store;
@@ -455,61 +353,6 @@ impl<'a, P: Platform> Writer<'a, P> {
                 }
                 .into());
             }
-        }
-        Ok(())
-    }
-
-    /// Returns the unresolved conflicts of `revision`, whose id is `id`, as
-    /// its author's latest `core.conflict` about it lists them. Statements in
-    /// the store come before those in the batch.
-    fn conflicts(&self, id: RevisionId, revision: &Revision) -> Result<Conflicts, StoreError> {
-        let subject = RecordId::Revision(id);
-        let stored = self.annotations.claims(subject)?;
-        let batched = self
-            .batch
-            .about
-            .get(&subject)
-            .into_iter()
-            .flatten()
-            .copied();
-        let statements = stored.iter().map(Claim::statement).chain(batched);
-        Conflicts::latest(self.batch.store, statements, revision)
-    }
-
-    /// Checks that `listed`, the unresolved conflicts of `revision`, are
-    /// exactly those it carries at paths the caller may not write: its
-    /// predecessors' unresolved conflicts, or for a root, its base revision's.
-    /// `listed` only holds conflicts whose entry `revision` still has, so a
-    /// revision on a base that changed a conflicted entry is refused.
-    fn keeps_conflicts(&self, revision: &Revision, listed: &Conflicts) -> Result<(), PutError> {
-        let from = match (&revision.predecessors[..], revision.base) {
-            ([], Base::Revision(base)) => vec![base],
-            (predecessors, _) => predecessors.to_vec(),
-        };
-        let mut carried = Conflicts::default();
-        for id in from {
-            let from = self.batch.revision(id)?;
-            carried = carried.with(self.conflicts(id, &from)?);
-        }
-        self.keeps(&carried, listed)
-    }
-
-    /// Checks that `listed` has a conflict at exactly the paths where `kept`
-    /// has one, among the paths the caller may not write. Only a writer of a
-    /// path may resolve its conflict or add one.
-    fn keeps(&self, kept: &Conflicts, listed: &Conflicts) -> Result<(), PutError> {
-        let unwritable = |conflicts: &Conflicts| -> BTreeSet<RepoPath> {
-            let paths = conflicts.paths().into_iter();
-            paths
-                .filter(|path| !self.rights.paths.writes(path))
-                .collect()
-        };
-        let (carried, listed) = (unwritable(kept), unwritable(listed));
-        if let Some(path) = carried.difference(&listed).next() {
-            return Err(Forbidden::Resolve(self.rights.paths.shown(path)).into());
-        }
-        if let Some(path) = listed.difference(&carried).next() {
-            return Err(Forbidden::Conflict(self.rights.paths.shown(path)).into());
         }
         Ok(())
     }
@@ -643,14 +486,6 @@ pub enum Forbidden {
     /// A change to a path the caller may not write.
     #[error("you may not change `{0}`")]
     Write(RepoPath),
-    /// A revision or statement of the caller's would resolve a conflict at a
-    /// path the caller may not write.
-    #[error("you may not resolve the conflict at `{0}`")]
-    Resolve(RepoPath),
-    /// A revision or statement of the caller's would list a conflict at a path
-    /// the caller may not write, though no revision it evolves from lists one.
-    #[error("you may not add a conflict at `{0}`")]
-    Conflict(RepoPath),
     /// A revision would add a root to a change that already has revisions, or
     /// evolve from a revision of another change.
     #[error(

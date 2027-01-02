@@ -304,11 +304,7 @@ fn reserved_kinds_have_authors() {
         "it only rebased the change"
     );
     assert!(!authorizes(&reserved(Kind::ABANDON, "user:eve")));
-    assert!(authorizes(&reserved(Kind::CONFLICT, "node:queue")));
-    assert!(
-        !authorizes(&reserved(Kind::CONFLICT, "node:laptop")),
-        "not its revision"
-    );
+    assert!(!authorizes(&reserved(Kind::CONFLICT, "node:queue")));
     assert!(authorizes(&reserved(Kind::BLOCKED, "node:laptop")));
     assert!(!authorizes(&reserved(Kind::BLOCKED, "user:alice")));
     assert!(

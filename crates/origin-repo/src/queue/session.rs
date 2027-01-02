@@ -14,7 +14,7 @@ use origin_shared::landing::{Blocked, Landing, Pending, Proposal};
 use origin_shared::policy::Requirement;
 use origin_shared::{
     AcceptanceBody, AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, Record, RecordId,
-    Revision, RevisionId, Source, Statement, StatementId, TargetId, TargetName, TreeId,
+    Revision, RevisionId, Source, StatementId, TargetId, TargetName, TreeId,
 };
 
 use crate::ancestry::Ancestry;
@@ -336,11 +336,7 @@ impl<P: Platform> Session<'_, '_, P> {
     ) -> Result<Landing, LandError> {
         let issuer = self.queue.principal();
         let current = self.annotations.current(subject, &Kind::BLOCKED, &issuer)?;
-        let (payload, conflict) = conflicts.statement(self.store().now(), subject, issuer, current);
-        let blocked = Statement {
-            kind: Kind::BLOCKED,
-            ..conflict
-        };
+        let (payload, blocked) = conflicts.statement(self.store().now(), subject, issuer, current);
         let unchanged = match current {
             Some(id) => self.store().get(id)?.payload == blocked.payload,
             None => false,

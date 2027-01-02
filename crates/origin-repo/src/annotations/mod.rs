@@ -2,7 +2,7 @@
 //! and dropping their payloads once their retention ends.
 //!
 //! Core acts only on the reserved kinds, [`Kind::ABANDON`], [`Kind::BLOCKED`],
-//! [`Kind::CONFLICT`] and [`Kind::DIVERGENT`], and only when they come from
+//! and [`Kind::DIVERGENT`], and only when they come from
 //! the issuers [`RevisionView::authorizes`] allows. Any other kind means
 //! whatever its issuer means by it. Supersession only counts within one
 //! issuer: if a statement names another issuer's statement as the one it
@@ -312,7 +312,7 @@ pub trait RevisionView {
     /// Whether `statement`'s issuer may issue a statement of its kind: anyone may
     /// issue a kind that is not reserved. `core.abandon` takes the change's creator
     /// or an `admin` ([`Policy::authorizes`](crate::policy::Policy::authorizes)
-    /// checks that), `core.conflict` the revision's author, `core.blocked` and
+    /// checks that), `core.blocked` and
     /// `core.divergent` a node. A promoted statement of a reserved kind is never allowed.
     ///
     /// # Errors
@@ -333,8 +333,6 @@ pub trait RevisionView {
         let kind = &statement.kind;
         Ok(if *kind == Kind::ABANDON {
             self.created(subject, issuer)?
-        } else if *kind == Kind::CONFLICT {
-            self.revision(subject)?.author == *issuer
         } else {
             [Kind::BLOCKED, Kind::DIVERGENT].contains(kind) && is_node
         })

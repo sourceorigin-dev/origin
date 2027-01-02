@@ -361,7 +361,7 @@ impl OriginService {
 
     /// Returns the records `ids` name, in that order, as a pack: the revisions,
     /// statements and acceptances that the caller sees, each followed by the
-    /// attachment it carries. Blocked landing lists require full read access. Snapshots are fetched with [`OriginService::snapshot`].
+    /// attachment it carries. Conflict lists require full read access. Snapshots are fetched with [`OriginService::snapshot`].
     /// It stops short at [`Pack::LIMIT`], before a record that doesn't fit with its
     /// attachment: ask again for the ids after the last record it holds.
     ///
@@ -386,7 +386,7 @@ impl OriginService {
                     (RecordId::Revision(id.into()), Some(revision.description))
                 }
                 Object::Statement(statement) => {
-                    let sensitive = statement.kind == Kind::BLOCKED;
+                    let sensitive = [Kind::BLOCKED, Kind::CONFLICT].contains(&statement.kind);
                     let payload = statement
                         .payload
                         .filter(|_| !sensitive || rights.paths.reads_all());
@@ -813,16 +813,14 @@ impl OriginService {
     ) -> Result<(), ServiceError> {
         let policy = self.policy()?;
         let rights = self.rights(caller)?;
-        let batch = Batch::new(&self.store, held.keys().copied().collect(), decoded)?;
+        let batch = Batch::new(&self.store, held.keys().copied().collect(), decoded);
         let Some(principal) = caller.principal() else {
             return self.check_records(&batch, decoded, None, |issuer| {
                 policy.rights(Some(issuer)).admin
             });
         };
-        self.annotations(|annotations| {
-            let writer = Writer::new(&batch, annotations, principal, &rights);
-            self.check_records(&batch, decoded, Some(writer), |_| rights.admin)
-        })
+        let writer = Writer::new(&batch, principal, &rights);
+        self.check_records(&batch, decoded, Some(writer), |_| rights.admin)
     }
 
     /// Checks the records of `batch` (`decoded`), as
@@ -1016,8 +1014,7 @@ impl OriginService {
     /// Writes the statements and revisions that [`OriginService::put_records`]
     /// puts, flags divergence in `changes` and returns the number of new records.
     /// Each layer is durable before the next. Statements precede their
-    /// revisions so a crash never publishes a revision without its
-    /// `core.conflict`. Promotions follow in dependency order.
+    /// revisions. Promotions follow in dependency order.
     fn publish(
         &self,
         statements: StatementRounds,
@@ -1967,7 +1964,7 @@ mod tests {
         let (payload, conflict) = conflicts.statement(
             origin_shared::Timestamp(0),
             subject,
-            "user:ada".parse().expect("the text parses"),
+            "node:queue".parse().expect("the text parses"),
             None,
         );
         (service, [description, payload, revision, conflict.encode()])

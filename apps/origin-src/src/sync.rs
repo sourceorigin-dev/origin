@@ -271,7 +271,7 @@ impl Groups {
 
 impl Transfer {
     /// Adds `revisions`, each in one request with the reserved statements of
-    /// `statements` about it (such as its conflicts or its abandonment) and the
+    /// `statements` about it (such as its abandonment) and the
     /// statements those need, so the remote never has a revision without them.
     /// Those statements go after the last revision they need, in one request
     /// with every revision from the first one they are about. Returns the other
@@ -1154,8 +1154,7 @@ impl<'a> Sync<'a> {
     }
 
     /// Splits fetched `records` into layers, as a push writes them: the records
-    /// others need, then statements, then revisions. So a crash never publishes
-    /// a revision without what it needs or its `core.conflict`.
+    /// others need, then statements, then revisions.
     fn layers(records: Vec<EncodedObject>) -> [Vec<EncodedObject>; 3] {
         let mut layers = [Vec::new(), Vec::new(), Vec::new()];
         for record in records {
