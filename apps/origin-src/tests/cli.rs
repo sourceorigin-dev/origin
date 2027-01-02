@@ -1885,6 +1885,31 @@ fn undoing_a_resolution_restores_the_conflict() {
 }
 
 #[test]
+fn a_move_logged_but_cut_short_is_not_undone() {
+    use origin_src::oplog::{Actor, Effect, Move, Why};
+
+    let repo = Repo::new();
+    repo.ok(&["describe", "First"]);
+    repo.ok(&["describe", "Second"]);
+    let store = Store::new(repo.path(".origin"), Native::default())
+        .with_actor(Actor::new("undo").in_workspace(repo.root()));
+    let last = store.oplog().last_seq().expect("the sequence is read");
+    let cut_short = Effect::Moved(Move {
+        from: Some(revision_of(&repo)),
+        to: EncodedObject::blob(b"never written").id().into(),
+        why: Why::Undo(last),
+    });
+    store
+        .commit_logged(store.durable_write(), &[cut_short])
+        .expect("the move is logged");
+
+    let log = repo.ok(&["op", "log"]);
+    assert!(log.contains(", which isn't stored\n"), "{log}");
+    let undone = repo.ok(&["undo"]);
+    assert!(undone.contains(": origin describe Second\n"), "{undone}");
+}
+
+#[test]
 fn undo_moves_only_its_own_workspace() {
     let repo = Repo::new();
     let others = tempfile::tempdir().expect("`tempfile::tempdir()` succeeds");

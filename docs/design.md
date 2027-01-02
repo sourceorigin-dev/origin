@@ -1800,8 +1800,8 @@ file, and take the entries' effects as whatever was published, so a crashed
 writer holds nothing back. A crash can leave a write unpublished or partly
 published: some or none of a batch's records, an acceptance the target's head
 never moved to (the next landing on the target publishes it), a waiting
-landing that wasn't kept, or a working copy that didn't move (the workspace
-module finishes such a move).
+landing that wasn't kept, or a working copy that didn't move (the next command
+in the workspace finishes the move if its revision was written).
 
 **Damage.** A crash during an append leaves part of a frame at the end of the
 last segment. It never was an entry: readers skip it, and the next append cuts

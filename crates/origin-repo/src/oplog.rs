@@ -943,9 +943,10 @@ impl<P: Platform> Store<P> {
         OpLog::new(self)
     }
 
-    /// Commits `write` and logs `effects` as entries synced with it, at no
-    /// extra sync. Returns the last entry's sequence number. Readers stop
-    /// before the entries until the write is published.
+    /// Commits `write` and logs `effects` as entries synced with it, in the same
+    /// batch sync. Returns the last entry's sequence number, or 0 without
+    /// effects. Readers stop before the entries until the write is published. If
+    /// it never is, they still read the entries.
     ///
     /// # Errors
     ///

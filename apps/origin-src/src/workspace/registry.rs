@@ -81,7 +81,7 @@ impl Workspace {
         if SavedAccess::remote(&workspace.store)?.is_some() {
             workspace.save_readable()?;
         }
-        workspace.publish_pointer(None, id, Why::Command)?;
+        workspace.point_from(None, id, Why::Command)?;
         println!("Created workspace {}", workspace.root.display());
         println!("Working copy: {}", workspace.headline(&revision)?);
         println!("On top of: {}", workspace.describe_base(revision.base)?);

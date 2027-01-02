@@ -318,10 +318,7 @@ impl<P: Platform> Store<P> {
         layers: &[impl AsRef<[EncodedObject]>],
     ) -> Result<usize, StoreError> {
         let batch = self.batch();
-        let mut written = 0;
-        for (layer, objects) in layers.iter().enumerate() {
-            written += batch.stage_in(layer, objects.as_ref())?;
-        }
+        let written = batch.stage_layers(layers)?;
         batch.commit()?;
         Ok(written)
     }
@@ -698,9 +695,9 @@ impl<P: Platform> Store<P> {
     }
 }
 
-/// A group of objects written durably together. None of them is durable
-/// until [`Batch::commit`] returns, so nothing may refer to them before.
-/// Dropping the batch abandons them.
+/// A group of objects and other files written durably together. None of them
+/// is sure to be durable until [`Batch::commit`] returns, so only later layers
+/// of the batch may refer to them before. Dropping the batch abandons them.
 ///
 /// Objects can be written from several threads at once, and should be,
 /// since each write compresses its object (see [`Store::write_all`]).
@@ -834,21 +831,61 @@ impl<P: Platform> Batch<'_, P> {
         .sum()
     }
 
-    /// Publishes every staged object durably, and appends the new records to
-    /// the [op log](crate::oplog) with what the
+    /// Stages each of `layers` like [`Batch::stage_in`], the first in layer 0,
+    /// and returns how many objects were new.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Batch::write`].
+    pub fn stage_layers(
+        &self,
+        layers: &[impl AsRef<[EncodedObject]>],
+    ) -> Result<usize, StoreError> {
+        let layers = layers.iter().enumerate();
+        layers
+            .map(|(layer, objects)| self.stage_in(layer, objects.as_ref()))
+            .sum()
+    }
+
+    /// Stages `contents` to replace the file at `path`, in `layer`. The file is
+    /// published once the earlier layers are durable. Use [`Batch::write_in`]
+    /// for objects.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`DurableWrite::stage`].
+    pub fn stage_file(
+        &self,
+        layer: usize,
+        path: impl Into<PathBuf>,
+        contents: &[u8],
+    ) -> Result<(), StoreError> {
+        self.write
+            .stage_in(layer, path, |file| Ok(file.write_all(contents)?))
+    }
+
+    /// Publishes every staged object and file durably, and appends the new
+    /// records to the [op log](crate::oplog) with what the
     /// [`Index`](crate::index::Index) keeps of them.
     ///
     /// # Errors
     ///
-    /// Fails if an object cannot be renamed into place, a directory cannot be
+    /// Fails if a file cannot be renamed into place, a directory cannot be
     /// synced, or the op log cannot be appended to.
     pub fn commit(self) -> Result<(), StoreError> {
+        self.commit_with(None)
+    }
+
+    /// Commits like [`Batch::commit`], and logs `effect` after the new records.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Batch::commit`].
+    pub fn commit_with(self, effect: Option<Effect>) -> Result<(), StoreError> {
         let entries = self.entries.into_inner();
-        if entries.is_empty() {
-            return Ok(self.write.commit()?);
-        }
-        self.store
-            .commit_logged(self.write, &[Effect::Wrote(entries)])?;
+        let wrote = (!entries.is_empty()).then_some(Effect::Wrote(entries));
+        let effects: Vec<_> = wrote.into_iter().chain(effect).collect();
+        self.store.commit_logged(self.write, &effects)?;
         Ok(())
     }
 }
