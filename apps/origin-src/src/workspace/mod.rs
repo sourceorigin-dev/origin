@@ -1224,18 +1224,9 @@ impl Workspace {
         let base = self.merge_base(&heads)?;
         let mut snapshot = kept_revision.snapshot;
 
-        for (merged_heads, &head) in heads.iter().filter(|&&head| head != kept).enumerate() {
-            let ours = if merged_heads == 0 {
-                kept.short()
-            } else {
-                "merged heads".to_owned()
-            };
-            let merge = self.store.merge_marked(
-                base,
-                snapshot,
-                self.editable(head, &working_copy.index)?.snapshot,
-                [&ours, &head.short()],
-            )?;
+        for &head in heads.iter().filter(|&&head| head != kept) {
+            let other = self.editable(head, &working_copy.index)?;
+            let merge = self.store.merge_marked(base, snapshot, other.snapshot)?;
             self.write(&[merge.objects])?;
             snapshot = merge.tree;
         }
@@ -1289,12 +1280,16 @@ impl Workspace {
     /// [merge](Ancestry::merge_base). Returns `None` if the heads have no common
     /// revision. Fetches the snapshots it reads that a clone lacks.
     fn merge_base(&self, heads: &[RevisionId]) -> Result<Option<TreeId>, WorkspaceError> {
-        let ancestry = Ancestry::walk(heads, |id| {
-            let revision: Revision = self.store.get(id)?;
-            Ok::<_, StoreError>((revision.predecessors, revision.snapshot))
-        })?;
+        let ancestry = self.ancestry(heads)?;
         ancestry.merge_base(&self.store, heads, |id| {
             self.need(&[RecordId::Revision(id)])
+        })
+    }
+
+    fn ancestry(&self, heads: &[RevisionId]) -> Result<Ancestry<RevisionId>, StoreError> {
+        Ancestry::walk(heads, |id| {
+            let revision: Revision = self.store.get(id)?;
+            Ok::<_, StoreError>((revision.predecessors, revision.snapshot))
         })
     }
 

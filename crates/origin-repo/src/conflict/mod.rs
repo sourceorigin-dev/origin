@@ -5,11 +5,11 @@
 //! the sides:
 //!
 //! ```text
-//! <<<<<<< 3f1c9a2e07b4
+//! <<<<<<< ours
 //! our version
 //! =======
 //! their version
-//! >>>>>>> 8d02e5b1c4f9
+//! >>>>>>> theirs
 //! ```
 //!
 //! Each affected directory records the alternatives alongside its draft

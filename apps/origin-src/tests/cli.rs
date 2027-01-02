@@ -372,6 +372,76 @@ fn conflicted_file() -> Repo {
 }
 
 #[test]
+fn repeated_pulls_refresh_untouched_drafts_and_preserve_hand_edits() {
+    for edited in [false, true] {
+        let repo = conflicted_file();
+        let change = repo.change();
+        if edited {
+            repo.write("src/file", "in progress\n");
+        }
+        let pull = |version| {
+            repo.ok(&["new", "--on", "main"]);
+            repo.write("src/file", version);
+            repo.ok(&["land"]);
+            repo.ok(&["edit", &change]);
+            repo.ok(&["pull"]);
+        };
+        pull("another edit\n");
+        let report: serde_json::Value =
+            serde_json::from_str(&repo.ok(&["conflicts", "--json"])).expect("conflicts");
+        let terms = report["conflicts"][0]["terms"].as_array().expect("terms");
+        assert_eq!(terms.len(), 3);
+        if !edited {
+            assert_eq!(repo.read("src/file").matches("<<<<<<<").count(), 1);
+        }
+        pull(if edited { "base\n" } else { "left\n" });
+        if edited {
+            assert_eq!(repo.ok(&["conflicts"]), "src/file\n");
+            assert!(repo.read("src/file").contains("in progress"));
+        } else {
+            assert_eq!(repo.ok(&["conflicts"]), "");
+            assert_eq!(repo.read("src/file"), "left\n");
+        }
+    }
+}
+
+#[test]
+fn opposing_resolutions_never_restore_the_original_base() {
+    let repo = conflicted_file();
+    let change = repo.change();
+    let pointer = repo.path(".origin/workspace");
+    let start = fs::read(&pointer).expect("read starting revision");
+    repo.write("src/file", "left\n");
+    repo.ok(&["resolve", "src/file"]);
+    fs::write(pointer, start).expect("start again at the same conflict");
+    repo.write("src/file", "right\n");
+    repo.ok(&["resolve", "src/file"]);
+    repo.ok(&["converge", &change]);
+    assert_eq!(repo.ok(&["conflicts"]), "src/file\n");
+    let draft = repo.read("src/file");
+    assert!(draft.contains("left") && draft.contains("right"), "{draft}");
+}
+
+#[test]
+fn pulling_a_parent_resolution_keeps_the_childs_work() {
+    let repo = conflicted_file();
+    let parent = repo.change();
+    repo.ok(&["new", "Child"]);
+    repo.write("src/other", "child\n");
+    let child = repo.change();
+    repo.ok(&["edit", &parent]);
+    repo.write("src/file", "combined\n");
+    repo.ok(&["resolve", "src/file"]);
+    repo.ok(&["edit", &child]);
+    assert_eq!(repo.ok(&["conflicts"]), "src/file\n");
+    repo.ok(&["pull"]);
+    assert_eq!(repo.read("src/file"), "combined\n");
+    assert_eq!(repo.read("src/other"), "child\n");
+    assert_eq!(repo.ok(&["conflicts"]), "");
+    assert!(repo.ok(&["land"]).contains("Landed change"));
+}
+
+#[test]
 fn a_resolver_cannot_overwrite_a_newer_edit() {
     let repo = conflicted_file();
     let report: serde_json::Value =
@@ -1541,7 +1611,7 @@ fn converge_merges_the_files_of_every_head() {
 }
 
 #[test]
-fn converge_labels_the_side_holding_merged_heads() {
+fn converge_preserves_three_alternatives_and_their_bases() {
     let repo = Repo::new();
     repo.write("file", "base\n");
     repo.ok(&["describe", "Shared work"]);
@@ -1554,8 +1624,15 @@ fn converge_labels_the_side_holding_merged_heads() {
         repo.ok(&["describe", "Shared work"]);
     }
     repo.ok(&["converge", &change]);
-    let file = repo.read("file");
-    assert!(file.starts_with("<<<<<<< merged heads\n<<<<<<< "), "{file}");
+    let report: serde_json::Value =
+        serde_json::from_str(&repo.ok(&["conflicts", "--json"])).expect("conflicts");
+    let terms = report["conflicts"][0]["terms"].as_array().expect("terms");
+    let mut texts: Vec<_> = terms
+        .iter()
+        .map(|term| term["text"].as_str().expect("text"))
+        .collect();
+    texts.sort_unstable();
+    assert_eq!(texts, ["base\n", "base\n", "one\n", "three\n", "two\n"]);
 }
 
 #[test]
