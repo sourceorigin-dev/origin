@@ -89,7 +89,7 @@ pub(super) struct Pack {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Location {
     offset: u64,
-    len: u32,
+    pub(super) len: u32,
     /// Seconds since the Unix epoch.
     stored: u64,
 }

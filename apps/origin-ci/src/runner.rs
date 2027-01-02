@@ -402,7 +402,7 @@ impl Runner {
         .encode();
         let id = statement.id().into();
         let objects = payload.into_iter().chain([statement]).collect();
-        self.remote.put_records(Pack { objects })?;
+        self.remote.put_records(&Pack { objects })?;
         Ok(Outcome::Ran {
             kind: check.kind.clone(),
             verdict,

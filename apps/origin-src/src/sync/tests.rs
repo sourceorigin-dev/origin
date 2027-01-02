@@ -1153,7 +1153,7 @@ fn transfers_go_in_parts_in_dependency_order() {
     let change = ChangeId::from_bytes([1; 16]);
     let pushed = client
         .sync()
-        .with_pack_limit(limit)
+        .with_pack_limit(limit as u64)
         .push(&[change])
         .expect("the push is accepted");
     assert_eq!((pushed.revisions, pushed.statements), (2, 1));
@@ -1586,47 +1586,25 @@ fn a_push_in_parts_never_lands_an_abandoned_revision() {
             .sync()
             .fetch_chains(&[TargetName::MAIN])
             .expect("the chains are fetched");
-        let revision = if fill {
-            let mut revision = Revision {
-                timestamp: origin_shared::Timestamp(0),
-                change: ChangeId::from_bytes([1; 16]),
-                predecessors: Vec::new(),
-                base: main_tip(&client.store),
-                deps: Vec::new(),
-                snapshot: build(&client.store, &[("a", "gone")]),
-                description: EncodedObject::attachment(b"").id().into(),
-                author: "user:ada".parse().expect("the text parses"),
-            };
-            client
+        let revision = client.revision(1, &[], main_tip(&client.store), &[("a", "gone")]);
+        let limit = if fill {
+            let Revision {
+                snapshot,
+                description,
+                ..
+            } = client.store.get(revision).expect("the record is stored");
+            let mut ids: Vec<ObjectId> = client
                 .store
-                .write_all(&[EncodedObject::blob(b"gone")])
-                .expect("the objects are stored");
-            let wire = |objects: Vec<EncodedObject>| Pack { objects }.encode().len();
-            let content = client
-                .store
-                .added(revision.snapshot, &[], &[], None)
+                .added(snapshot, &[], &[], None)
                 .expect("the paths are added")
                 .iter()
-                .map(|placed| {
-                    client
-                        .store
-                        .read(placed.entry.id)
-                        .expect("the object is stored")
-                })
+                .map(|placed| placed.entry.id)
                 .collect();
-            let room = Pack::LIMIT
-                - wire(content)
-                - wire(vec![revision.encode(), EncodedObject::attachment(b"")]);
-            let description = EncodedObject::attachment(&vec![b'x'; room]);
-            revision.description = description.id().into();
-            let revision = revision.encode();
-            client
-                .store
-                .write_all(&[description, revision.clone()])
-                .expect("the objects are stored");
-            revision.id().into()
+            ids.extend([ObjectId::from(description), revision.into()]);
+            let lens = client.store.sent_lens(&ids).expect("the objects are read");
+            lens.iter().sum()
         } else {
-            client.revision(1, &[], main_tip(&client.store), &[("a", "gone")])
+            1
         };
         let abandonment = Statement {
             kind: Kind::ABANDON,
@@ -1647,7 +1625,6 @@ fn a_push_in_parts_never_lands_an_abandoned_revision() {
             == 0;
         std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o555))
             .expect("the permissions are set");
-        let limit = if fill { Pack::LIMIT } else { 1 };
         let pushed = client
             .sync()
             .with_pack_limit(limit)

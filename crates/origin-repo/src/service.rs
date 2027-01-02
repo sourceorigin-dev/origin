@@ -9,8 +9,8 @@
 //! allow, as [`permissions`](crate::permissions) explains: it filters what they
 //! read, and checks what they write.
 
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -26,11 +26,11 @@ use origin_shared::api::{
 use origin_shared::event::{EventKind, Filter, Page};
 use origin_shared::landing::{Blocked, Pending, Proposal};
 use origin_shared::object::DecodeError;
-use origin_shared::pack::{Pack, Packer, Part};
+use origin_shared::pack::{Pack, PackError, Packer, Part};
 use origin_shared::{
     AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, NodeKey, NodePublicKey, Object,
     ObjectId, ObjectKind, Principal, PrincipalName, RecordId, RepoPath, Statement, StatementId,
-    TargetName, TreeEntry, TreeId,
+    TargetName, Timestamp, TreeEntry, TreeId,
 };
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
@@ -42,7 +42,7 @@ pub use crate::permissions::Caller;
 use crate::permissions::{Batch, Forbidden, PutError, Reader, Writer};
 use crate::policy::{Policy, PolicyError, Unverified};
 use crate::queue::{LandError, Queue, Waiting};
-use crate::store::{Outgoing, Store, StoreError};
+use crate::store::{Arrived, Batch as StoreBatch, Outgoing, Store, StoreError};
 use crate::tree::Snapshots;
 
 /// A node: its name, and the key it signs acceptances and tokens with as the
@@ -398,13 +398,12 @@ impl OriginService {
                 .flatten()
                 .filter(|object| object.kind().ok() == Some(ObjectKind::Attachment));
             let group: Vec<_> = iter::once(object).chain(carried).collect();
-            if !packer.fits(&group) {
+            if !packer.add(group) {
                 return Ok(Part {
                     pack: packer.finish(),
                     more: true,
                 });
             }
-            packer.extend(group);
         }
         Ok(Part {
             pack: packer.finish(),
@@ -627,20 +626,22 @@ impl OriginService {
     /// Writes the objects of `pack`: snapshots, attachments, revisions and
     /// statements. Everything an object needs must be in the repository or the
     /// pack, of the right kind, so the repository never holds a record it
-    /// cannot use. Acceptances are refused, and a caller other than the owner
-    /// may put only what [`permissions`](crate::permissions) allows.
+    /// cannot use. What a tree needs must come before it. Acceptances are
+    /// refused, and a caller other than the owner may put only what
+    /// [`permissions`](crate::permissions) allows.
     ///
     /// # Errors
     ///
     /// Fails if the caller is anonymous, an object is malformed, refused or missing a
     /// dependency, a promotion doesn't match its original, or a write fails.
-    pub fn put_records(&self, caller: &Caller, pack: Pack) -> Result<Stored, ServiceError> {
-        self.push(caller, pack, &[])
+    pub fn put_records(&self, caller: &Caller, pack: &Pack) -> Result<Stored, ServiceError> {
+        self.push(caller, &pack.encode()?[..], &[])
     }
 
-    /// Puts `pack` like [`OriginService::put_records`], but only if each change in
-    /// `expect` still has the heads it names, among those the caller sees, when the
-    /// records are published. This is a compare-and-swap that every other
+    /// Puts the objects of a pack read from `source`, like
+    /// [`OriginService::put_records`], but only if each change in `expect` still
+    /// has the heads it names, among those the caller sees, when the records are
+    /// published. This is a compare-and-swap that every other
     /// publication of revisions waits for, puts and the landing queue's rebases
     /// alike. So of two pushes made from the same view of a change, or a push and a
     /// rebase, the second is refused instead of making the change diverge.
@@ -652,81 +653,49 @@ impl OriginService {
     pub fn push(
         &self,
         caller: &Caller,
-        pack: Pack,
+        source: impl Read,
         expect: &[Expected],
     ) -> Result<Stored, ServiceError> {
         if *caller == Caller::Anonymous {
             return Err(Forbidden::Anonymous.into());
         }
         let objects = self.store.hold_objects()?;
-        let held: HashMap<ObjectId, Option<ObjectKind>> = pack
-            .objects
-            .iter()
-            .map(|object| (object.id(), object.kind().ok()))
-            .collect();
-        let dependencies = self.store.batch();
-        let mut stored: HashMap<ObjectId, (ObjectId, ObjectKind)> = HashMap::new();
-        let mut snapshots = SnapshotLayers::default();
+        let content = self.store.batch();
+        let mut put = Put::new(&content, self.store.now());
+        let received = content.receive(source, |arrived| put.take(arrived));
+        let mut new = received.map_err(ServiceError::receiving)?;
+        put.check_records()?;
+        let Put {
+            held,
+            stored,
+            records,
+            ..
+        } = put;
+        self.check_kinds(&stored)?;
+        content.commit()?;
         let mut statements = StatementRounds::default();
         let mut revisions = Vec::new();
-        let mut decoded = Vec::new();
+        let mut decoded = Vec::with_capacity(records.len());
         let mut changes = HashSet::new();
         let mut subjects = HashSet::new();
-        let now = self.store.now();
-        for object in pack.objects {
+        for (object, record) in records {
             let id = object.id();
-            let record = object
-                .decode()
-                .map_err(|source| ServiceError::Malformed { id, source })?;
-            if !record.admissible_at(now) {
-                return Err(ServiceError::Future(id));
-            }
-            for (needed, kind) in Dependencies::of(&record).all() {
-                match held.get(&needed) {
-                    Some(&held) if held != Some(kind) => {
-                        return Err(ServiceError::WrongKind { id, needed, kind });
-                    }
-                    Some(_) => {}
-                    None if dependencies.depend(needed)? => match stored.entry(needed) {
-                        Entry::Occupied(entry) if entry.get().1 != kind => {
-                            return Err(ServiceError::WrongKind { id, needed, kind });
-                        }
-                        Entry::Occupied(_) => {}
-                        Entry::Vacant(entry) => {
-                            entry.insert((id, kind));
-                        }
-                    },
-                    None => return Err(ServiceError::Missing { id, needed }),
-                }
-            }
-            Self::check_payload(id, &record, |id| match held.get(&id) {
-                Some(&kind) => Ok(kind),
-                None if dependencies.depend(id)? => self.store.kind(id),
-                None => Ok(None),
-            })?;
-            match record {
-                Object::Acceptance(_) => return Err(ServiceError::Acceptance(id.into())),
-                Object::Blob(_) | Object::Tree(_) | Object::Attachment(_) => {
-                    snapshots.add(object, &record);
-                }
-                Object::Revision(ref revision) => {
+            match &record {
+                Object::Revision(revision) => {
                     if !revision.predecessors.is_empty() {
                         changes.insert(revision.change);
                     }
                     revisions.push(object);
-                    decoded.push((id, record));
                 }
-                Object::Statement(ref statement) => {
+                Object::Statement(statement) => {
                     subjects.insert(statement.subject);
                     statements.add(object, statement.clone());
-                    decoded.push((id, record));
                 }
+                _ => {}
             }
+            decoded.push((id, record));
         }
-        self.check_kinds(&stored)?;
-        dependencies.commit()?;
-        let mut new = self.store.write_layers(&snapshots.layers())?;
-        self.check_writes(caller, &held, &decoded)?;
+        self.check_writes(caller, held.into_keys().collect(), &decoded)?;
         let pushing = self.lock_heads(caller, !revisions.is_empty(), expect)?;
         self.check_roots(caller, &decoded)?;
         let published = self.publish(statements, revisions, changes);
@@ -760,19 +729,19 @@ impl OriginService {
     }
 
     /// Checks that the caller may put the records of `decoded`, which come in a
-    /// batch of the objects `held`. A statement of a reserved kind must come from
+    /// pack of the objects `supplied`. A statement of a reserved kind must come from
     /// whom [`Policy::authorizes`] names, whoever puts it. A caller other than the
     /// owner may only put records that are theirs, as
     /// [`permissions`](crate::permissions) explains.
     fn check_writes(
         &self,
         caller: &Caller,
-        held: &HashMap<ObjectId, Option<ObjectKind>>,
+        supplied: HashSet<ObjectId>,
         decoded: &[(ObjectId, Object)],
     ) -> Result<(), ServiceError> {
         let policy = self.policy()?;
         let rights = self.rights(caller)?;
-        let batch = Batch::new(&self.store, held.keys().copied().collect(), decoded)?;
+        let batch = Batch::new(&self.store, supplied, decoded)?;
         let Some(principal) = caller.principal() else {
             return self.check_records(&batch, decoded, None, |issuer| {
                 policy.rights(Some(issuer)).admin
@@ -840,35 +809,6 @@ impl OriginService {
             Ok(())
         });
         checked.into_iter().collect()
-    }
-
-    /// Checks that the payload `record` (`id`) carries, if any, is an attachment,
-    /// as far as `kind` knows the object. The repository may lack a payload, since
-    /// it is a detail, except those of `core.conflict` and `core.blocked`: reading
-    /// the conflicts needs the list (see [`Conflicts::listed`](crate::conflict::Conflicts::listed)).
-    fn check_payload(
-        id: ObjectId,
-        record: &Object,
-        kind: impl Fn(ObjectId) -> Result<Option<ObjectKind>, StoreError>,
-    ) -> Result<(), ServiceError> {
-        let Object::Statement(statement) = record else {
-            return Ok(());
-        };
-        let Some(payload) = statement.payload else {
-            return Ok(());
-        };
-        let needed = payload.into();
-        match kind(needed)? {
-            None if [Kind::BLOCKED, Kind::CONFLICT].contains(&statement.kind) => {
-                Err(ServiceError::Missing { id, needed })
-            }
-            Some(kind) if kind != ObjectKind::Attachment => Err(ServiceError::WrongKind {
-                id,
-                needed,
-                kind: ObjectKind::Attachment,
-            }),
-            _ => Ok(()),
-        }
     }
 
     /// Checks that each change in `expect` has the heads it names, among those the
@@ -1435,63 +1375,127 @@ impl Drop for Taken<'_> {
     }
 }
 
-/// The blobs, trees and attachments of a pack, which [`OriginService::push`]
-/// writes in layers: blobs and attachments first, then each tree after the
-/// trees it holds that the pack has. So neither a crash nor a failed write
-/// leaves a tree in the repository without its contents, which a later pack
-/// needing the tree relies on.
-#[derive(Debug, Default)]
-struct SnapshotLayers {
-    objects: Vec<EncodedObject>,
-    /// The subtrees of each tree in `objects`.
-    subtrees: HashMap<ObjectId, Vec<ObjectId>>,
+/// The objects of a pack being put, and what they need of the repository.
+struct Put<'b, 's> {
+    /// The batch that the content is staged in.
+    batch: &'b StoreBatch<'s, Native>,
+    now: Timestamp,
+    /// The kind of each object that arrived, and the layer it is staged in: a
+    /// tree's is past those of the trees it holds, so neither a crash nor a failed
+    /// write leaves a tree in the repository without its contents, which a later
+    /// pack needing the tree relies on.
+    held: HashMap<ObjectId, (ObjectKind, usize)>,
+    /// What the repository must have: each object, one that needs it, and of which
+    /// kind.
+    stored: HashMap<ObjectId, (ObjectId, ObjectKind)>,
+    /// The revisions and statements, in order.
+    records: Vec<(EncodedObject, Object)>,
 }
 
-impl SnapshotLayers {
-    /// Adds `object`, which decodes as `record`.
-    fn add(&mut self, object: EncodedObject, record: &Object) {
-        if let Object::Tree(tree) = record {
-            let subtrees = tree
-                .iter()
-                .filter_map(|(_, entry)| entry.subtree())
-                .map(ObjectId::from)
-                .collect();
-            self.subtrees.insert(object.id(), subtrees);
+impl<'b, 's> Put<'b, 's> {
+    fn new(batch: &'b StoreBatch<'s, Native>, now: Timestamp) -> Self {
+        Self {
+            batch,
+            now,
+            held: HashMap::new(),
+            stored: HashMap::new(),
+            records: Vec::new(),
         }
-        self.objects.push(object);
     }
 
-    /// Returns the objects by layer. Blobs and attachments are in the first layer;
-    /// a tree is one layer past the highest of its subtrees in the pack.
-    fn layers(self) -> Vec<Vec<EncodedObject>> {
-        let mut heights: HashMap<ObjectId, usize> = HashMap::new();
-        let mut stack: Vec<ObjectId> = self.subtrees.keys().copied().collect();
-        while let Some(&id) = stack.last() {
-            if heights.contains_key(&id) {
-                stack.pop();
-                continue;
+    /// Takes the next object of the pack, and returns the layer to stage it in.
+    /// Fails if it isn't allowed in a pack, or is a tree that needs an object that
+    /// neither came before it nor is in the repository.
+    fn take(&mut self, arrived: Arrived) -> Result<usize, ServiceError> {
+        let (id, kind, layer) = match arrived {
+            Arrived::Content(id, kind) => (id, kind, 0),
+            Arrived::Tree(id, tree) => {
+                let subtrees = tree.iter().filter_map(|(_, entry)| entry.subtree());
+                let below = subtrees.filter_map(|tree| self.held.get(&tree.into()));
+                let layer = 1 + below.map(|&(_, layer)| layer).max().unwrap_or(0);
+                self.need(id, &Dependencies::of(&Object::Tree(tree)))?;
+                (id, ObjectKind::Tree, layer)
             }
-            let subtrees = &self.subtrees[&id];
-            let before = stack.len();
-            stack.extend(subtrees.iter().filter(|&subtree| {
-                self.subtrees.contains_key(subtree) && !heights.contains_key(subtree)
-            }));
-            if stack.len() == before {
-                let highest = subtrees
-                    .iter()
-                    .filter_map(|subtree| heights.get(subtree))
-                    .max();
-                heights.insert(id, highest.map_or(1, |height| height + 1));
-                stack.pop();
+            Arrived::Record(object) => {
+                let id = object.id();
+                let record = object
+                    .decode()
+                    .map_err(|source| ServiceError::Malformed { id, source })?;
+                if let Object::Acceptance(_) = record {
+                    return Err(ServiceError::Acceptance(id.into()));
+                }
+                if !record.admissible_at(self.now) {
+                    return Err(ServiceError::Future(id));
+                }
+                let kind = record.kind();
+                if !self.held.contains_key(&id) {
+                    self.records.push((object, record));
+                }
+                (id, kind, 0)
+            }
+        };
+        self.held.insert(id, (kind, layer));
+        Ok(layer)
+    }
+
+    /// Checks that the pack or the repository has what the records need, once
+    /// everything arrived.
+    fn check_records(&mut self) -> Result<(), ServiceError> {
+        let records = mem::take(&mut self.records);
+        for (object, record) in &records {
+            self.need(object.id(), &Dependencies::of(record))?;
+            self.check_payload(object.id(), record)?;
+        }
+        self.records = records;
+        Ok(())
+    }
+
+    /// Checks that the pack or the repository has what the object `id` needs.
+    fn need(&mut self, id: ObjectId, dependencies: &Dependencies) -> Result<(), ServiceError> {
+        for (needed, kind) in dependencies.all() {
+            let found = match self.held.get(&needed) {
+                Some(&(held, _)) => held,
+                None if self.batch.depend(needed)? => {
+                    self.stored.entry(needed).or_insert((id, kind)).1
+                }
+                None => return Err(ServiceError::Missing { id, needed }),
+            };
+            if found != kind {
+                return Err(ServiceError::WrongKind { id, needed, kind });
             }
         }
-        let mut layers: Vec<Vec<_>> = iter::repeat_with(Vec::new)
-            .take(heights.values().max().map_or(1, |height| height + 1))
-            .collect();
-        for object in self.objects {
-            layers[heights.get(&object.id()).copied().unwrap_or(0)].push(object);
+        Ok(())
+    }
+
+    /// Checks that the payload `record` (`id`) carries, if any, is an attachment,
+    /// as far as the pack or the repository has it. The repository may lack a
+    /// payload, since it is a detail, except those of `core.conflict` and
+    /// `core.blocked`: reading the conflicts needs the list (see
+    /// [`Conflicts::listed`](crate::conflict::Conflicts::listed)).
+    fn check_payload(&self, id: ObjectId, record: &Object) -> Result<(), ServiceError> {
+        let Object::Statement(statement) = record else {
+            return Ok(());
+        };
+        let Some(payload) = statement.payload else {
+            return Ok(());
+        };
+        let needed = payload.into();
+        let kind = match self.held.get(&needed) {
+            Some(&(kind, _)) => Some(kind),
+            None if self.batch.depend(needed)? => self.batch.store.kind(needed)?,
+            None => None,
+        };
+        match kind {
+            None if [Kind::BLOCKED, Kind::CONFLICT].contains(&statement.kind) => {
+                Err(ServiceError::Missing { id, needed })
+            }
+            Some(kind) if kind != ObjectKind::Attachment => Err(ServiceError::WrongKind {
+                id,
+                needed,
+                kind: ObjectKind::Attachment,
+            }),
+            _ => Ok(()),
         }
-        layers
     }
 }
 
@@ -1750,6 +1754,12 @@ pub enum ServiceError {
     /// Records cannot be read or written.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// An object put is not valid, or stopped arriving.
+    #[error(transparent)]
+    Invalid(StoreError),
+    /// Records could not be compressed or put in a pack.
+    #[error(transparent)]
+    Pack(#[from] PackError),
     /// The node's key, needed to sign, cannot be loaded.
     #[error(transparent)]
     NodeKey(#[from] ConfigError),
@@ -1784,6 +1794,7 @@ impl ServiceError {
             | Self::WrongKind { .. }
             | Self::Future(_)
             | Self::Malformed { .. }
+            | Self::Invalid(_)
             | Self::Acceptance(_)
             | Self::Missing { .. } => ErrorCode::BadRequest,
             Self::Statement { source, .. } => match &**source {
@@ -1812,7 +1823,23 @@ impl ServiceError {
                 LandError::Policy(_) | LandError::Annotate(_) => ErrorCode::Internal,
             },
             Self::Store(error) => Self::store_code(error),
-            Self::NotARepository(_) | Self::Policy(_) | Self::NodeKey(_) => ErrorCode::Internal,
+            Self::NotARepository(_) | Self::Policy(_) | Self::NodeKey(_) | Self::Pack(_) => {
+                ErrorCode::Internal
+            }
+        }
+    }
+
+    /// Returns why receiving a pack failed: a bad request if an object is invalid,
+    /// or `error` itself.
+    fn receiving(error: Self) -> Self {
+        match error {
+            Self::Store(
+                error @ (StoreError::Receive(_)
+                | StoreError::Received { .. }
+                | StoreError::Corrupt(_)
+                | StoreError::Decode { .. }),
+            ) => Self::Invalid(error),
+            error => error,
         }
     }
 
@@ -1935,7 +1962,7 @@ mod tests {
         for object in [revision.encode(), statement.encode()] {
             let result = service.put_records(
                 &Caller::Owner,
-                Pack {
+                &Pack {
                     objects: vec![object],
                 },
             );
@@ -1946,7 +1973,7 @@ mod tests {
         service
             .put_records(
                 &Caller::Owner,
-                Pack {
+                &Pack {
                     objects: vec![description, payload, revision.encode(), statement.encode()],
                 },
             )
@@ -1963,7 +1990,7 @@ mod tests {
         let before = oplog.last_seq().expect("the sequence is read");
         let objects = objects.to_vec();
         service
-            .put_records(&Caller::Owner, Pack { objects })
+            .put_records(&Caller::Owner, &Pack { objects })
             .expect("`put_records` succeeds");
         let entries = oplog
             .after(before)
@@ -1993,7 +2020,7 @@ mod tests {
         let without = vec![description, revision, conflict.clone()];
         let refused = service.put_records(
             &Caller::Owner,
-            Pack {
+            &Pack {
                 objects: without.clone(),
             },
         );
@@ -2012,7 +2039,7 @@ mod tests {
             .write_all(&[payload])
             .expect("the objects are stored");
         service
-            .put_records(&Caller::Owner, Pack { objects: without })
+            .put_records(&Caller::Owner, &Pack { objects: without })
             .expect("the records are stored");
         assert!(
             repo.store
@@ -2043,14 +2070,20 @@ mod tests {
             ("stored", EntryKind::Tree, stored.id()),
         ]);
 
-        let mut snapshots = SnapshotLayers::default();
-        for object in [&root, &blob, &middle, &leaf] {
-            snapshots.add(object.clone(), &object.decode().expect("the bytes decode"));
-        }
-        assert_eq!(
-            snapshots.layers(),
-            [vec![blob], vec![leaf], vec![middle], vec![root]]
-        );
+        let repo = Repo::new("");
+        repo.store
+            .write_all(&[stored])
+            .expect("the object is stored");
+        let batch = repo.store.batch();
+        let mut put = Put::new(&batch, Timestamp(0));
+        let layers = [&blob, &leaf, &middle, &root].map(|object| {
+            let arrived = match object.decode().expect("the bytes decode") {
+                Object::Tree(tree) => Arrived::Tree(object.id(), tree),
+                _ => Arrived::Content(object.id(), ObjectKind::Blob),
+            };
+            put.take(arrived).expect("the pack has what it needs")
+        });
+        assert_eq!(layers, [0, 1, 2, 3]);
     }
 
     #[test]
@@ -2077,7 +2110,7 @@ mod tests {
 
         let refused = service.put_records(
             &Caller::Owner,
-            Pack {
+            &Pack {
                 objects: objects.to_vec(),
             },
         );
@@ -2191,7 +2224,7 @@ mod tests {
         service
             .put_records(
                 &Caller::Owner,
-                Pack {
+                &Pack {
                     objects: vec![pass],
                 },
             )

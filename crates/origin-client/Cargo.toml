@@ -9,6 +9,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+bytes.workspace = true
+http-body.workspace = true
 origin-shared.workspace = true
 reqwest.workspace = true
 serde.workspace = true

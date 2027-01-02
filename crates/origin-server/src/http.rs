@@ -5,13 +5,16 @@
 //! Callers authenticate with `Authorization: Bearer <token>` (see
 //! [`Credentials`](crate::auth::Credentials)); without it, they are anonymous.
 
+use std::fs::File;
+use std::future;
+use std::io::{self, BufReader, Read, Seek, Write};
 use std::mem;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::BoxError;
-use axum::body::{Body, Bytes};
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
@@ -30,7 +33,7 @@ use origin_shared::api::{
 };
 use origin_shared::event::Page;
 use origin_shared::landing::Pending;
-use origin_shared::pack::{Pack, PackError, Part};
+use origin_shared::pack::{Pack, Part};
 use origin_shared::{AcceptanceId, ChangeId};
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
@@ -63,11 +66,8 @@ type Repos = State<Arc<Repositories>>;
 pub struct Api;
 
 impl Api {
-    /// The largest request body accepted, which caps a single put. Clients split
-    /// larger pushes into requests of at most
-    /// [`Pack::LIMIT`](origin_shared::pack::Pack::LIMIT), so only a single object
-    /// larger than that needs a request this large.
-    const MAX_REQUEST: usize = 1 << 30;
+    /// The largest JSON body accepted. [`Pack::PUSH_LIMIT`] bounds a pack.
+    const MAX_JSON: usize = 1 << 30;
 
     /// Returns both address forms with the same handlers. Namespaced routes
     /// append `_namespaced` to the original OpenAPI operation IDs.
@@ -154,7 +154,7 @@ impl Api {
     /// Returns the router serving `repositories`.
     pub fn router(repositories: Repositories) -> axum::Router {
         axum::Router::from(Self::documented().with_state(Arc::new(repositories)))
-            .layer(DefaultBodyLimit::max(Self::MAX_REQUEST))
+            .layer(DefaultBodyLimit::max(Self::MAX_JSON))
     }
 
     /// Returns the OpenAPI document, which `docs/openapi.json` keeps a copy of.
@@ -260,6 +260,7 @@ impl Repository {
 }
 
 /// A validated repository address and the caller making the request.
+#[derive(Clone)]
 struct RepoRequest {
     repositories: Arc<Repositories>,
     repo: RepoName,
@@ -360,8 +361,8 @@ impl RepoRequest {
 pub enum HttpError {
     /// The service refused or failed.
     Service(ServiceError),
-    /// The request's pack is invalid.
-    Pack(PackError),
+    /// A request's body could not be kept.
+    Body(io::Error),
     /// The caller's credentials are invalid.
     Unauthorized(InvalidToken),
     /// axum rejected the request's path, query or body, with this status. It is the
@@ -391,7 +392,10 @@ impl IntoResponse for HttpError {
                 (ErrorCode::Internal, "internal server error".to_owned())
             }
             Self::Service(error) => (error.code(), error.to_string()),
-            Self::Pack(error) => (ErrorCode::BadRequest, format!("invalid pack: {error}")),
+            Self::Body(error) => {
+                tracing::error!(%error, "cannot keep the body of a request");
+                (ErrorCode::Internal, "internal server error".to_owned())
+            }
             Self::Identity(error) => (ErrorCode::Conflict, error.to_string()),
             Self::Forbidden(message) => (ErrorCode::Forbidden, message.to_owned()),
             Self::Unavailable(error) => {
@@ -478,6 +482,83 @@ async fn list_repos(
     .map_err(|error| HttpError::Panicked(error.to_string()))?
 }
 
+/// A request's body: in memory if it is small, or in an unnamed file of the
+/// repository.
+struct Upload {
+    file: Option<File>,
+    /// What comes after the content of `file`.
+    rest: Vec<u8>,
+}
+
+impl Upload {
+    /// How many bytes are kept in memory.
+    const BUFFER: usize = 1 << 20;
+
+    /// Waits for all of `body`, which `repo` is asked to take.
+    async fn receive(mut body: Body, repo: &RepoRequest) -> Result<Self, HttpError> {
+        let bad_request = |message| HttpError::Rejected(StatusCode::BAD_REQUEST, message);
+        let mut upload = Self {
+            file: None,
+            rest: Vec::new(),
+        };
+        let mut len = 0;
+        while let Some(frame) = future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+            let frame = frame.map_err(|error| bad_request(error.to_string()))?;
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            len += data.len() as u64;
+            if len > Pack::PUSH_LIMIT {
+                return Err(bad_request(format!(
+                    "the pack is larger than {} bytes",
+                    Pack::PUSH_LIMIT
+                )));
+            }
+            upload.rest.extend_from_slice(&data);
+            if upload.rest.len() >= Self::BUFFER {
+                upload = upload.write(repo).await?;
+            }
+        }
+        Ok(upload)
+    }
+
+    /// Moves what is in memory to the file, and creates it first if there is none.
+    async fn write(self, repo: &RepoRequest) -> Result<Self, HttpError> {
+        let Self { file, mut rest } = self;
+        let create = |entry: &Repository, _: &Caller| {
+            tempfile::tempfile_in(entry.service.store().root()).map_err(HttpError::Body)
+        };
+        let mut file = match file {
+            Some(file) => file,
+            None => repo.clone().call(Access::Read, create).await?,
+        };
+        let written = tokio::task::spawn_blocking(move || {
+            file.write_all(&rest)?;
+            rest.clear();
+            Ok(Self {
+                file: Some(file),
+                rest,
+            })
+        });
+        written
+            .await
+            .map_err(|error| HttpError::Panicked(error.to_string()))?
+            .map_err(HttpError::Body)
+    }
+
+    /// Reads the body from its start.
+    fn read(self) -> io::Result<impl Read> {
+        let start: Box<dyn Read> = match self.file {
+            Some(mut file) => {
+                file.rewind()?;
+                Box::new(BufReader::new(file))
+            }
+            None => Box::new(io::empty()),
+        };
+        Ok(start.chain(io::Cursor::new(self.rest)))
+    }
+}
+
 /// A chunk of a snapshot and what is left to send after it, or `None` at its end.
 type NextChunk = Result<Option<(Vec<u8>, Outgoing)>, StoreError>;
 
@@ -539,12 +620,12 @@ struct PackResponse {
     more: bool,
 }
 
-impl From<Part> for PackResponse {
-    fn from(Part { pack, more }: Part) -> Self {
-        Self {
-            pack: pack.encode(),
-            more,
-        }
+impl TryFrom<Part> for PackResponse {
+    type Error = ServiceError;
+
+    fn try_from(Part { pack, more }: Part) -> Result<Self, ServiceError> {
+        let pack = pack.encode()?;
+        Ok(Self { pack, more })
     }
 }
 
@@ -572,7 +653,7 @@ impl IntoResponse for PackResponse {
     responses(
         (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
-        (status = 200, description = "The records, in the order asked, each followed by its description or payload if the repository has it, as a pack: each object a 32-byte id, a little-endian u64 length and the object's encoding. At most 64 MiB, but for a record alone", content_type = "application/octet-stream", body = Binary, headers(("origin-more" = bool, description = "Present if the pack stopped short: ask again for the records after the last it holds"))),
+        (status = 200, description = "The records, in the order asked, each followed by its description or payload if the repository has it, as a pack: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. At most 64 MiB before compression, but for a record alone", content_type = "application/octet-stream", body = Binary, headers(("origin-more" = bool, description = "Present if the pack stopped short: ask again for the records after the last it holds"))),
         (status = 400, description = "An object is a blob, a tree or an attachment, which only leave by walking a snapshot or with the record carrying them", body = ApiError),
         (status = 404, description = "The repository or a record does not exist", body = ApiError)
     )
@@ -585,13 +666,12 @@ async fn fetch_records(
         entry
             .service
             .records(caller, &request.ids)
-            .map(PackResponse::from)
+            .and_then(PackResponse::try_from)
     })
     .await
 }
 
-/// Fetches the objects of a snapshot that the caller lacks, as a compressed
-/// pack. This is the only way trees and blobs leave a repository.
+/// Fetches the objects of a snapshot that the caller lacks, as a pack. This is the only way trees and blobs leave a repository.
 #[utoipa::path(
     post,
     path = "/api/v1/repos/{repo}/snapshots/fetch",
@@ -601,7 +681,7 @@ async fn fetch_records(
     responses(
         (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
-        (status = 200, description = "The trees and blobs, each tree after what it holds, as a compressed pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object", content_type = "application/octet-stream", body = Binary),
+        (status = 200, description = "The trees and blobs, each tree after what it holds, as a pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object", content_type = "application/octet-stream", body = Binary),
         (status = 404, description = "The repository or the snapshot does not exist", body = ApiError)
     )
 )]
@@ -620,14 +700,14 @@ async fn fetch_snapshot(
 
 /// Puts a batch of objects as a pack: snapshots, revisions and statements. Each
 /// may only need objects that the batch or the repository has, of the right
-/// kinds. With `expect`, puts them only if the changes it names still have the
+/// kinds. What a tree needs must come before it. With `expect`, puts them only if the changes it names still have the
 /// heads it gives when the records are published.
 #[utoipa::path(
     put,
     path = "/api/v1/repos/{repo}/records",
     operation_id = "put_records",
     params(("repo" = String, Path, description = "The repository"), PutQuery),
-    request_body(content = Binary, content_type = "application/octet-stream", description = "The objects, as a pack"),
+    request_body(content = Binary, content_type = "application/octet-stream", description = "The objects, as a pack of at most 1 GiB: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size"),
     responses(
         (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
@@ -641,10 +721,11 @@ async fn fetch_snapshot(
 async fn put_records(
     repo: RepoRequest,
     Query(query): Query<PutQuery>,
-    body: Bytes,
+    body: Body,
 ) -> Result<Json<Stored>, HttpError> {
+    let upload = Upload::receive(body, &repo).await?;
     repo.call(Access::Write, move |entry, caller| {
-        let pack = Pack::decode(&body).map_err(HttpError::Pack)?;
+        let pack = upload.read().map_err(HttpError::Body)?;
         Ok::<_, HttpError>(entry.service.push(caller, pack, &query.expect.0)?)
     })
     .await

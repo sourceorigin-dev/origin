@@ -40,6 +40,12 @@
 mod snapshot;
 
 use std::future::{self, Ready};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::{fmt, io};
+
+use bytes::Bytes;
+use http_body::{Frame, SizeHint};
 
 use origin_shared::access::Rights;
 use origin_shared::api::{
@@ -108,14 +114,15 @@ endpoints! {
         fn fetch_snapshot(request: &FetchSnapshot) -> Incoming =
             POST "snapshots/fetch", json(request) => incoming;
         /// Stores a batch of objects: snapshots, revisions and statements. Each
-        /// object may only depend on objects in the batch or in the repository.
-        fn put_records(pack: &Pack) -> Stored = PUT "records", body(pack.encode()) => json;
+        /// object may only depend on objects in the batch or in the repository, and a
+        /// tree only on objects that come before it.
+        fn put_records(pack: &Pack) -> Stored = PUT "records", body(pack.encode()?) => json;
         /// Stores a batch of objects like `put_records`, but only if each change the
         /// query names still has the heads the query expects once its revisions are
         /// published. This is a compare-and-swap: a mismatch is refused with a
         /// conflict.
-        fn push_records(pack: &Pack, query: &PutQuery) -> Stored =
-            PUT "records", query(query), body(pack.encode()) => json;
+        fn push_records(pack: Outgoing, query: &PutQuery) -> Stored =
+            PUT "records", query(query), body(reqwest::Body::wrap(pack)) => json;
         /// Returns the statements about a record, in the order the repository
         /// received them.
         fn statements(query: &StatementsQuery) -> Vec<Annotation> =
@@ -360,7 +367,7 @@ impl Response {
 
     async fn part(self) -> Result<Part, Error> {
         let more = self.0.headers().contains_key(MORE);
-        let pack = Pack::decode(&self.0.bytes().await?)?;
+        let pack = Pack::decode(&self.0.bytes().await?[..])?;
         Ok(Part { pack, more })
     }
 
@@ -373,7 +380,55 @@ impl Response {
     }
 }
 
-/// Objects the server is sending, as a compressed [`Pack`].
+/// Objects to send, as a [`Pack`] read a chunk at a time.
+pub struct Outgoing {
+    /// How many bytes are left.
+    len: u64,
+    chunks: Box<dyn Iterator<Item = io::Result<Vec<u8>>> + Send + Sync>,
+}
+
+impl Outgoing {
+    /// Sends the pack that `chunks` make up, which has `len` bytes. Each chunk is
+    /// read when the connection has room for it, on the thread polling the request.
+    pub fn new(
+        len: u64,
+        chunks: impl Iterator<Item = io::Result<Vec<u8>>> + Send + Sync + 'static,
+    ) -> Self {
+        let chunks = Box::new(chunks);
+        Self { len, chunks }
+    }
+}
+
+impl http_body::Body for Outgoing {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<io::Result<Frame<Bytes>>>> {
+        let chunk = self.chunks.next().map(|chunk| {
+            let chunk = Bytes::from(chunk?);
+            self.len = self.len.saturating_sub(chunk.len() as u64);
+            Ok(Frame::data(chunk))
+        });
+        Poll::Ready(chunk)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.len)
+    }
+}
+
+impl fmt::Debug for Outgoing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Outgoing")
+            .field("len", &self.len)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Objects the server is sending, as a [`Pack`].
 #[derive(Debug)]
 pub struct Incoming(reqwest::Response);
 
@@ -393,7 +448,7 @@ impl Incoming {
     ///
     /// Fails if the connection does, or the pack is invalid.
     pub async fn pack(self) -> Result<Pack, Error> {
-        Ok(Pack::decompress(&self.0.bytes().await?[..])?)
+        Ok(Pack::decode(&self.0.bytes().await?[..])?)
     }
 }
 

@@ -103,7 +103,7 @@ static SETUP: LazyLock<Setup> = LazyLock::new(|| {
                 objects: vec![description, revision],
             };
             service
-                .put_records(&Caller::Owner, pack)
+                .put_records(&Caller::Owner, &pack)
                 .expect("the records are stored");
             id
         })
@@ -195,7 +195,7 @@ fn land(service: &OriginService, target: &TargetName, snapshot: TreeId) -> Base 
         objects: vec![description, revision],
     };
     service
-        .put_records(&Caller::Owner, pack)
+        .put_records(&Caller::Owner, &pack)
         .expect("the records are stored");
     let request = LandRequest {
         proposal: Proposal::Change(change),
@@ -412,7 +412,7 @@ static HISTORY_SETUP: LazyLock<History> = LazyLock::new(|| {
         changes.push(change);
     }
     service
-        .put_records(&Caller::Owner, Pack { objects })
+        .put_records(&Caller::Owner, &Pack { objects })
         .expect("the records are stored");
     let (runtime, url) = serve(service, &node);
 

@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use origin_os::{Platform, StagedFile};
-use origin_shared::object::{BlobHasher, DecodeError, IdMismatch, ObjectKind};
+use origin_shared::object::{ContentHasher, DecodeError, IdMismatch, ObjectKind};
 use origin_shared::{EncodedObject, ObjectId};
 
 use super::{Batch, Compressed, Drafted, Store, StoreError};
@@ -36,7 +36,7 @@ enum Content {
 struct Stream {
     id: ObjectId,
     content: Box<dyn Read + Send>,
-    hasher: BlobHasher,
+    hasher: ContentHasher,
     buffer: Vec<u8>,
     /// The file it is read from: its own, a pack, or a draft's.
     path: PathBuf,
@@ -79,7 +79,7 @@ impl Stream {
         Self {
             id,
             content,
-            hasher: BlobHasher::default(),
+            hasher: ContentHasher::new(ObjectKind::Blob),
             buffer: vec![0; CHUNK],
             path,
             drafted: false,
@@ -208,7 +208,7 @@ impl<P: Platform> Batch<'_, P> {
             self.write(&blob)?;
             return Ok(blob.id());
         }
-        let mut hasher = BlobHasher::default();
+        let mut hasher = ContentHasher::new(ObjectKind::Blob);
         let shard = self.store.loose().join("00");
         self.write.stage_as(0, &shard, |staged| {
             Self::compress(&mut file, size, &mut hasher, staged).map_err(io_error)?;
@@ -224,10 +224,10 @@ impl<P: Platform> Batch<'_, P> {
     fn compress(
         content: &mut impl Read,
         size: u64,
-        hasher: &mut BlobHasher,
+        hasher: &mut ContentHasher,
         staged: &mut StagedFile,
     ) -> io::Result<()> {
-        let mut encoder = zstd::Encoder::new(staged, Store::<P>::COMPRESSION_LEVEL)?;
+        let mut encoder = zstd::Encoder::new(staged, EncodedObject::COMPRESSION_LEVEL)?;
         encoder.set_pledged_src_size(Some(size + 1))?;
         encoder.write_all(&[ObjectKind::Blob as u8])?;
         let mut buffer = vec![0; CHUNK];

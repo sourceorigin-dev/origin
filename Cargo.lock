@@ -1171,6 +1171,8 @@ dependencies = [
 name = "origin-client"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "http-body",
  "origin-shared",
  "reqwest",
  "serde",
@@ -1220,6 +1222,7 @@ dependencies = [
  "origin-repo",
  "origin-shared",
  "serde",
+ "tempfile",
  "thiserror",
  "tokio",
  "toml",

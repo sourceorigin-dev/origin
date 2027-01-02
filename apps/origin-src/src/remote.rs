@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::io::{self, Read};
+use std::iter;
 use std::path::{self, Path, PathBuf};
 
 use origin_client::{Client, Export};
@@ -80,11 +81,7 @@ calls! {
     fn inventory(request: &InventoryRequest) -> Vec<Inventory> =
         inventory(request), inventory(request);
     /// Puts a batch of objects.
-    fn put_records(pack: Pack) -> Stored = put_records(&pack), put_records(pack);
-    /// Puts a batch of objects, if the changes the query names still have the heads
-    /// it gives.
-    fn push(pack: Pack, query: &PutQuery) -> Stored =
-        push_records(&pack, query), push(pack, &query.expect.0);
+    fn put_records(pack: &Pack) -> Stored = put_records(pack), put_records(pack);
     /// Returns the statements about a record.
     fn statements(query: &StatementsQuery) -> Vec<Annotation> =
         statements(query), statements(query.subject);
@@ -138,6 +135,32 @@ impl Remote {
         Ok(entries.first().is_some_and(|entry| entry.id == id))
     }
 
+    /// Puts the objects of `pack`, which has `len` bytes, if the changes the query
+    /// names still have the heads it gives.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the remote cannot be reached or refuses, or an object cannot be
+    /// read.
+    pub fn push(
+        &self,
+        mut pack: Outgoing,
+        len: u64,
+        query: &PutQuery,
+    ) -> Result<Stored, RemoteError> {
+        Ok(match self {
+            Self::Http { runtime, repo } => {
+                let chunks =
+                    iter::from_fn(move || pack.next_chunk().map_err(io::Error::other).transpose());
+                let pack = origin_client::Outgoing::new(len, chunks);
+                runtime.block_on(repo.push_records(pack, query))?
+            }
+            Self::Local(service) => {
+                service.push(&Caller::Owner, Incoming::local(pack), &query.expect.0)?
+            }
+        })
+    }
+
     /// Fetches the trees and blobs of a snapshot that the request's snapshots
     /// lack.
     ///
@@ -145,18 +168,12 @@ impl Remote {
     ///
     /// Fails if the remote cannot be reached or refuses.
     pub fn snapshot(&self, request: &FetchSnapshot) -> Result<Incoming<'_>, RemoteError> {
-        let source = match self {
-            Self::Http { runtime, repo } => Source::Http {
+        Ok(match self {
+            Self::Http { runtime, repo } => Incoming::new(Source::Http {
                 runtime,
                 incoming: runtime.block_on(repo.fetch_snapshot(request))?,
-            },
-            Self::Local(service) => {
-                Source::Local(Box::new(service.snapshot(&Caller::Owner, request)?))
-            }
-        };
-        Ok(Incoming {
-            source,
-            chunk: io::Cursor::default(),
+            }),
+            Self::Local(service) => Incoming::local(service.snapshot(&Caller::Owner, request)?),
         })
     }
 
@@ -169,7 +186,7 @@ impl Remote {
     /// invalid object.
     pub fn whole_snapshot(&self, record: RecordId) -> Result<Pack, RemoteError> {
         let incoming = self.snapshot(&FetchSnapshot::whole(record))?;
-        Pack::decompress(incoming).map_err(|error| match error {
+        Pack::decode(incoming).map_err(|error| match error {
             PackError::Read(error) => error
                 .downcast()
                 .unwrap_or_else(|error| RemoteError::Pack(PackError::Read(error))),
@@ -268,7 +285,7 @@ impl Remote {
     }
 }
 
-/// Objects a remote is sending, as a compressed [`Pack`]. Reading fails with a
+/// Objects a remote is sending, as a [`Pack`]. Reading fails with a
 /// [`RemoteError`] if the remote does.
 #[derive(Debug)]
 pub struct Incoming<'r> {
@@ -284,6 +301,20 @@ enum Source<'r> {
         incoming: origin_client::Incoming,
     },
     Local(Box<Outgoing>),
+}
+
+impl<'r> Incoming<'r> {
+    fn new(source: Source<'r>) -> Self {
+        Self {
+            source,
+            chunk: io::Cursor::default(),
+        }
+    }
+
+    /// Receives `outgoing` in-process.
+    fn local(outgoing: Outgoing) -> Self {
+        Self::new(Source::Local(Box::new(outgoing)))
+    }
 }
 
 impl Source<'_> {

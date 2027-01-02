@@ -21,7 +21,7 @@ use origin_shared::api::{
 };
 use origin_shared::event::EventKind;
 use origin_shared::object::DecodeError;
-use origin_shared::pack::{Pack, Packer, Part};
+use origin_shared::pack::{Pack, Part};
 use origin_shared::{
     Acceptance, AcceptanceId, Base, ChangeId, EncodedObject, Head, Kind, Object, ObjectId,
     ObjectKind, Principal, PrincipalName, Record, RecordId, RepoPath, Revision, RevisionId, Source,
@@ -35,7 +35,7 @@ pub use crate::policy::Unverified;
 use crate::policy::{Policy, PolicyError};
 use crate::remote::{Remote, RemoteError};
 use crate::service::Dependencies;
-use crate::store::{Batch, Store, StoreError};
+use crate::store::{Arrived, Batch, Store, StoreError};
 
 /// A store, and the remote it syncs with.
 pub struct Sync<'a> {
@@ -48,9 +48,9 @@ pub struct Sync<'a> {
     user: Principal,
     /// The paths the user may write on the remote, as of the last fetch.
     writes: PathAccess,
-    /// The most bytes one request of a push holds: [`Pack::LIMIT`], except in
+    /// The most bytes one request of a push holds: [`Pack::PUSH_LIMIT`], except in
     /// tests.
-    pack_limit: usize,
+    pack_limit: u64,
 }
 
 /// A target whose chain a fetch extended.
@@ -388,13 +388,15 @@ impl Transfer {
             .collect()
     }
 
-    /// Returns the heads that the changes of `revisions`, sent in one request,
-    /// must have on the remote before it: the heads left by the earlier
+    /// Returns the heads that the changes of the revisions in `ids`, sent in one
+    /// request, must have on the remote before it: the heads left by the earlier
     /// requests. Then updates those heads as the request will.
-    fn expect(&mut self, revisions: &[ObjectId]) -> Vec<Expected> {
+    fn expect(&mut self, ids: &[ObjectId]) -> Vec<Expected> {
         let mut expect: Vec<Expected> = Vec::new();
-        for id in revisions {
-            let (change, predecessors) = &self.revisions[id];
+        for id in ids {
+            let Some((change, predecessors)) = self.revisions.get(id) else {
+                continue;
+            };
             let heads = self.heads.entry(*change).or_default();
             if !expect.iter().any(|expected| expected.change == *change) {
                 expect.push(Expected {
@@ -455,7 +457,7 @@ impl<'a> Sync<'a> {
             node: Principal::Node(node),
             user,
             writes: PathAccess::uniform(Level::Write),
-            pack_limit: Pack::LIMIT,
+            pack_limit: Pack::PUSH_LIMIT,
         }
     }
 
@@ -471,7 +473,7 @@ impl<'a> Sync<'a> {
 
     /// Returns this sync, pushing requests of at most `limit` bytes.
     #[cfg(test)]
-    fn with_pack_limit(self, limit: usize) -> Self {
+    fn with_pack_limit(self, limit: u64) -> Self {
         Self {
             pack_limit: limit,
             ..self
@@ -1406,7 +1408,10 @@ impl<'a> Sync<'a> {
             .map(|snapshot| self.store.fetching(snapshot, &batch))
             .transpose()?;
         batch
-            .receive(self.remote.snapshot(request)?)
+            .receive(self.remote.snapshot(request)?, |arrived| match arrived {
+                Arrived::Record(record) => Err(SyncError::Unasked(record.id())),
+                Arrived::Content(..) | Arrived::Tree(..) => Ok(0),
+            })
             .map_err(SyncError::receiving)?;
         batch.commit()?;
         if let Some(fetching) = fetching {
@@ -1899,60 +1904,35 @@ impl<'a> Sync<'a> {
     }
 
     /// Sends the objects of `transfer`, in order, in requests of at most
-    /// [`Pack::LIMIT`] bytes, keeping joined objects in the same request.
+    /// [`Pack::PUSH_LIMIT`] bytes, keeping joined objects in the same request.
     fn send(&self, mut transfer: Transfer) -> Result<(), SyncError> {
         let ids = mem::take(&mut transfer.ids);
-        let mut packer = Packer::new(self.pack_limit);
-        let mut together = Vec::new();
-        let mut filling = Vec::new();
-        self.store.read_each(&ids, |object| {
-            if !transfer.joined.contains(&object.id()) {
-                let objects = mem::take(&mut together);
-                self.add(&mut packer, objects, &mut filling, &mut transfer)?;
+        let joined = mem::take(&mut transfer.joined);
+        let mut lens = self.store.sent_lens(&ids)?.into_iter();
+        let mut request = Vec::new();
+        let mut len = 0;
+        for together in ids.chunk_by(|_, next| joined.contains(next)) {
+            let more: u64 = lens.by_ref().take(together.len()).sum();
+            if !request.is_empty() && len + more > self.pack_limit {
+                self.put(mem::take(&mut request), len, &mut transfer)?;
+                len = 0;
             }
-            together.push(object);
-            Ok::<_, SyncError>(true)
-        })?;
-        self.add(&mut packer, together, &mut filling, &mut transfer)?;
-        if !packer.is_empty() {
-            self.put(packer.finish(), &filling, &mut transfer)?;
+            request.extend_from_slice(together);
+            len += more;
+        }
+        if !request.is_empty() {
+            self.put(request, len, &mut transfer)?;
         }
         Ok(())
     }
 
-    /// Adds `together` to `packer`, all in one pack. If they don't fit, first
-    /// sends the full pack, whose revisions are `filling`.
-    fn add(
-        &self,
-        packer: &mut Packer,
-        together: Vec<EncodedObject>,
-        filling: &mut Vec<ObjectId>,
-        transfer: &mut Transfer,
-    ) -> Result<(), SyncError> {
-        let revisions: Vec<ObjectId> = together
-            .iter()
-            .map(EncodedObject::id)
-            .filter(|id| transfer.revisions.contains_key(id))
-            .collect();
-        if let Some(full) = packer.add_together(together) {
-            self.put(full, &mem::take(filling), transfer)?;
-        }
-        filling.extend(revisions);
-        Ok(())
-    }
-
-    /// Sends `pack`, whose revisions are `revisions`, on condition that their
-    /// changes have the heads `transfer` expects.
-    fn put(
-        &self,
-        pack: Pack,
-        revisions: &[ObjectId],
-        transfer: &mut Transfer,
-    ) -> Result<(), SyncError> {
+    /// Sends the objects `ids`, which take `len` bytes, on condition that the
+    /// changes of the revisions among them have the heads `transfer` expects.
+    fn put(&self, ids: Vec<ObjectId>, len: u64, transfer: &mut Transfer) -> Result<(), SyncError> {
         let query = PutQuery {
-            expect: List(transfer.expect(revisions)),
+            expect: List(transfer.expect(&ids)),
         };
-        self.remote.push(pack, &query)?;
+        self.remote.push(self.store.send(ids), len, &query)?;
         self.remember_published(query.expect.0.iter().map(|expected| expected.change))?;
         Ok(())
     }
@@ -2038,6 +2018,9 @@ pub enum SyncError {
     /// The remote has no such target.
     #[error("the remote has no target `{0}`")]
     UnknownTarget(TargetName),
+    /// The remote sent a record with a snapshot.
+    #[error("the remote sent record {0}, which wasn't asked for")]
+    Unasked(ObjectId),
     /// A snapshot was needed of a record that has none.
     #[error("{0} has no snapshot")]
     NoSnapshot(RecordId),
@@ -2125,16 +2108,16 @@ pub enum SyncError {
 impl SyncError {
     /// Returns why receiving objects from the remote failed: an error of the
     /// remote, or `error` itself.
-    fn receiving(error: StoreError) -> Self {
+    fn receiving(error: Self) -> Self {
         match error {
-            StoreError::Receive(source) => source
+            Self::Store(StoreError::Receive(source)) => source
                 .downcast()
                 .map_or_else(|source| StoreError::Receive(source).into(), Self::Remote),
-            StoreError::Received { id, source } => source.downcast().map_or_else(
+            Self::Store(StoreError::Received { id, source }) => source.downcast().map_or_else(
                 |source| StoreError::Received { id, source }.into(),
                 Self::Remote,
             ),
-            error => error.into(),
+            error => error,
         }
     }
 }

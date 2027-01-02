@@ -104,7 +104,7 @@ impl Hosted {
             objects: vec![content, tree, description, revision],
         };
         service
-            .put_records(&Caller::Owner, pack)
+            .put_records(&Caller::Owner, &pack)
             .expect("`put_records(&Caller::Owner, pack)` succeeds");
         id
     }

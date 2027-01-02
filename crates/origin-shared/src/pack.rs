@@ -2,17 +2,17 @@
 //!
 //! A pack is a sequence of entries, each
 //! `id:[u8; 32] len:u64 bytes:[u8; len]`, where `bytes` is the object's
-//! encoding. Decoding checks every object against its id.
+//! encoding as one zstd frame that records its size, the form in which stores
+//! keep objects. Receivers check every object against its id.
 //!
-//! Records and pushes travel in packs of at most [`Pack::LIMIT`] bytes, which a
-//! [`Packer`] fills. A response can stop short at a [`Part`]. A snapshot travels
-//! as one pack of any size, where `bytes` is a zstd frame that records its size,
-//! the form in which stores keep objects.
+//! A snapshot is one pack of any size. A push request holds up to
+//! [`Pack::PUSH_LIMIT`] bytes, and an answer with records up to [`Pack::LIMIT`],
+//! which a [`Packer`] fills: it can stop short at a [`Part`].
 
 use std::collections::HashSet;
 use std::io::{self, Read};
 
-use crate::object::{DecodeError, IdMismatch, Reader};
+use crate::object::{IdMismatch, Reader};
 use crate::{EncodedObject, ObjectId};
 
 /// A batch of objects.
@@ -26,25 +26,34 @@ impl Pack {
     /// How many bytes come before an entry's `bytes`.
     pub const HEADER_LEN: usize = ObjectId::LEN + 8;
 
-    /// The most bytes one encoded pack can hold in a request or a response. A
-    /// pack always holds at least one object, so a larger object is sent alone.
+    /// The most bytes of records, before compression, in one answer. It always
+    /// holds at least one record, so a larger one is sent alone.
     pub const LIMIT: usize = 64 << 20;
 
-    /// Returns the number of bytes `object` takes in an encoded pack.
+    /// The most bytes one request of a push can take.
+    pub const PUSH_LIMIT: u64 = 1 << 30;
+
+    /// Returns the number of bytes `object` takes in a pack, before compression.
     fn encoded_len(object: &EncodedObject) -> usize {
         Self::HEADER_LEN + object.bytes().len()
     }
 
     /// Encodes the pack as bytes.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        let len = self.objects.iter().map(Self::encoded_len).sum();
-        let mut out = Vec::with_capacity(len);
+    ///
+    /// # Errors
+    ///
+    /// Fails if an object cannot be compressed.
+    pub fn encode(&self) -> Result<Vec<u8>, PackError> {
+        let mut out = Vec::new();
         for object in &self.objects {
-            out.extend_from_slice(&Self::header(object.id(), object.bytes().len() as u64));
-            out.extend_from_slice(object.bytes());
+            let id = object.id();
+            let compressed = object
+                .compress()
+                .map_err(|source| PackError::Compress { id, source })?;
+            out.extend_from_slice(&Self::header(id, compressed.len() as u64));
+            out.extend_from_slice(&compressed);
         }
-        out
+        Ok(out)
     }
 
     /// Encodes what comes before an entry's `bytes`: the object's id, and how many
@@ -77,15 +86,16 @@ impl Pack {
         Ok(Some((id, reader.u64().map_err(truncated)?)))
     }
 
-    /// Reads a whole compressed pack into memory, and checks each object against
-    /// its id.
+    /// Reads a whole pack into memory, and checks each object against its id. An
+    /// object sent twice is kept once.
     ///
     /// # Errors
     ///
     /// Fails if `source` does, the pack is truncated, or an object is not valid zstd
     /// or does not match its id.
-    pub fn decompress(mut source: impl Read) -> Result<Self, PackError> {
+    pub fn decode(mut source: impl Read) -> Result<Self, PackError> {
         let mut objects = Vec::new();
+        let mut seen = HashSet::new();
         while let Some((id, len)) = Self::read_header(&mut source).map_err(PackError::Read)? {
             let mut compressed = Vec::new();
             source
@@ -95,25 +105,7 @@ impl Pack {
                 .map_err(PackError::Read)?;
             let bytes = EncodedObject::decompress(&compressed)
                 .map_err(|source| PackError::Decompress { id, source })?;
-            objects.push(EncodedObject::verify(id, bytes)?);
-        }
-        Ok(Self { objects })
-    }
-
-    /// Decodes a pack and checks each object against its id. An object sent
-    /// twice is kept once.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the pack is truncated or an object does not match its id.
-    pub fn decode(bytes: &[u8]) -> Result<Self, PackError> {
-        let mut reader = Reader::new(bytes);
-        let mut objects = Vec::new();
-        let mut seen = HashSet::new();
-        while reader.remaining() > 0 {
-            let id = ObjectId::from_bytes(reader.array()?);
-            let len = usize::try_from(reader.u64()?).unwrap_or(usize::MAX);
-            let object = EncodedObject::verify(id, reader.take(len)?.to_vec())?;
+            let object = EncodedObject::verify(id, bytes)?;
             if seen.insert(id) {
                 objects.push(object);
             }
@@ -122,25 +114,17 @@ impl Pack {
     }
 }
 
-/// Splits objects into packs of at most a limit ([`Pack::LIMIT`] by
-/// default), in the order they're added. Objects only depend on objects
-/// added before them, so each pack can be sent as soon as it's full.
+/// Fills a pack up to a limit, in the order objects are added.
 #[derive(Debug)]
 pub struct Packer {
     limit: usize,
     pack: Pack,
-    /// The encoded size of `pack`.
+    /// How many bytes `pack` takes before compression.
     len: usize,
 }
 
-impl Default for Packer {
-    fn default() -> Self {
-        Self::new(Pack::LIMIT)
-    }
-}
-
 impl Packer {
-    /// Creates a packer that fills packs up to `limit` bytes.
+    /// Creates a packer that fills a pack up to `limit` bytes.
     #[must_use]
     pub fn new(limit: usize) -> Self {
         Self {
@@ -150,50 +134,20 @@ impl Packer {
         }
     }
 
-    /// Returns whether the current pack has room for `objects`. An empty pack
-    /// has room for anything.
+    /// Adds `objects` if the pack has room for all of them, and returns whether it
+    /// did. An empty pack has room for anything.
     #[must_use]
-    pub fn fits<'o>(&self, objects: impl IntoIterator<Item = &'o EncodedObject>) -> bool {
-        let len: usize = objects.into_iter().map(Pack::encoded_len).sum();
-        self.pack.objects.is_empty() || self.len + len <= self.limit
-    }
-
-    /// Adds `object` to the current pack. If the pack has no room for it,
-    /// returns the full pack and starts the next one with the object.
-    #[must_use = "a full pack is returned, not kept"]
-    pub fn add(&mut self, object: EncodedObject) -> Option<Pack> {
-        self.add_together(vec![object])
-    }
-
-    /// Adds `objects` to the current pack, keeping them together. If the pack
-    /// has no room for all of them, returns the full pack and starts the next
-    /// one with them.
-    #[must_use = "a full pack is returned, not kept"]
-    pub fn add_together(&mut self, objects: Vec<EncodedObject>) -> Option<Pack> {
-        let full = (!self.fits(&objects)).then(|| {
-            self.len = 0;
-            std::mem::take(&mut self.pack)
-        });
-        self.extend(objects);
-        full
-    }
-
-    /// Adds `objects` to the current pack without checking for room. Use it for
-    /// objects that [`Packer::fits`] said there is room for.
-    pub fn extend(&mut self, objects: impl IntoIterator<Item = EncodedObject>) {
-        for object in objects {
-            self.len += Pack::encoded_len(&object);
-            self.pack.objects.push(object);
+    pub fn add(&mut self, objects: Vec<EncodedObject>) -> bool {
+        let len: usize = objects.iter().map(Pack::encoded_len).sum();
+        let fits = self.pack.objects.is_empty() || self.len + len <= self.limit;
+        if fits {
+            self.len += len;
+            self.pack.objects.extend(objects);
         }
+        fits
     }
 
-    /// Returns whether no object was added since the last full pack.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.pack.objects.is_empty()
-    }
-
-    /// Returns the current pack.
+    /// Returns the pack.
     #[must_use]
     pub fn finish(self) -> Pack {
         self.pack
@@ -214,16 +168,21 @@ pub struct Part {
 /// Bytes that are not a valid pack.
 #[derive(Debug, thiserror::Error)]
 pub enum PackError {
-    /// The pack ended in the middle of an entry.
-    #[error("cannot decode pack")]
-    Malformed(#[from] DecodeError),
     /// An object does not match its id.
     #[error(transparent)]
     Corrupt(#[from] IdMismatch),
     /// The pack could not be read to its end.
     #[error("cannot read pack")]
     Read(#[source] io::Error),
-    /// An object of a compressed pack is not valid zstd.
+    /// An object could not be compressed.
+    #[error("cannot compress object {id}")]
+    Compress {
+        /// The object.
+        id: ObjectId,
+        /// Why compressing failed.
+        source: io::Error,
+    },
+    /// An object is not valid zstd.
     #[error("cannot decompress object {id}")]
     Decompress {
         /// The object.
@@ -237,65 +196,42 @@ pub enum PackError {
 mod tests {
     use super::*;
 
-    #[test]
-    fn round_trips() {
-        let pack = Pack {
-            objects: vec![EncodedObject::blob(b"a"), EncodedObject::blob(b"")],
-        };
-        assert_eq!(
-            Pack::decode(&pack.encode()).expect("the object decodes"),
-            pack
-        );
-        assert_eq!(
-            Pack::decode(&[]).expect("the object decodes"),
-            Pack::default()
-        );
+    fn encoded(objects: Vec<EncodedObject>) -> Vec<u8> {
+        Pack { objects }.encode().expect("the objects compress")
     }
 
     #[test]
-    fn keeps_each_object_once() {
-        let blob = EncodedObject::blob(b"a");
-        let pack = Pack {
-            objects: vec![blob.clone(), blob.clone()],
-        };
-        assert_eq!(
-            Pack::decode(&pack.encode())
-                .expect("the object decodes")
-                .objects,
-            vec![blob]
-        );
+    fn packs_keep_each_object_once() {
+        let [a, empty] = [b"a".as_slice(), b""].map(EncodedObject::blob);
+        let bytes = encoded(vec![a.clone(), empty.clone(), a.clone()]);
+        let pack = Pack::decode(&bytes[..]).expect("the pack decodes");
+        assert_eq!(pack.objects, [a, empty]);
+        let nothing = Pack::decode(&[][..]).expect("the pack decodes");
+        assert_eq!(nothing, Pack::default());
     }
 
     #[test]
-    fn packers_split_in_order_within_the_limit() {
-        let large = [b'x'; 100];
-        let objects: Vec<_> = [b"a".as_slice(), b"bb", b"c", &large]
-            .map(EncodedObject::blob)
-            .to_vec();
-        let limit = 2 * Pack::encoded_len(&objects[0]) + 1;
-        let mut packer = Packer::new(limit);
-        let mut packs: Vec<Pack> = objects
-            .iter()
-            .filter_map(|object| packer.add(object.clone()))
-            .collect();
-        packs.push(packer.finish());
-        let split: Vec<usize> = packs.iter().map(|pack| pack.objects.len()).collect();
-        assert_eq!(split, [2, 1, 1], "one larger than the limit travels alone");
-        let joined: Vec<_> = packs.into_iter().flat_map(|pack| pack.objects).collect();
-        assert_eq!(joined, objects, "in order");
+    fn packers_fill_a_pack_within_the_limit() {
+        let [small, large] = [&[b'x'; 1][..], &[b'x'; 100]].map(EncodedObject::blob);
+        let mut packer = Packer::new(2 * Pack::encoded_len(&small) + 1);
+        assert!(packer.add(vec![small.clone(), small.clone()]));
+        assert!(!packer.add(vec![small.clone()]));
+        assert_eq!(packer.finish().objects.len(), 2);
+        let mut packer = Packer::new(1);
+        assert!(packer.add(vec![large]), "a large object goes alone");
     }
 
     #[test]
     fn rejects_truncated_and_corrupt_packs() {
-        let mut bytes = Pack {
-            objects: vec![EncodedObject::blob(b"content")],
+        let bytes = encoded(vec![EncodedObject::blob(b"content")]);
+        for len in [bytes.len() - 1, Pack::HEADER_LEN - 1] {
+            Pack::decode(&bytes[..len]).expect_err("the pack is truncated");
         }
-        .encode();
+        let mut other = encoded(vec![EncodedObject::blob(b"another")]);
+        other[..ObjectId::LEN].copy_from_slice(&bytes[..ObjectId::LEN]);
         assert!(matches!(
-            Pack::decode(&bytes[..bytes.len() - 1]),
-            Err(PackError::Malformed(DecodeError::Truncated))
+            Pack::decode(&other[..]),
+            Err(PackError::Corrupt(_))
         ));
-        *bytes.last_mut().expect("the pack is not empty") ^= 1;
-        assert!(matches!(Pack::decode(&bytes), Err(PackError::Corrupt(_))));
     }
 }

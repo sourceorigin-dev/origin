@@ -1172,7 +1172,7 @@ still need a divergence notice.
   sharing work and accepting it are separate steps.
   - It refuses a stale change, and compares the expected heads atomically.
   - It sends a statement together with the statements it depends on.
-  - It splits a large push into requests of at most 64 MiB.
+  - It splits a large push into requests of at most 1 GiB.
   - Every object it writes must be well formed, and everything it needs must
     be in the repository or the pack, of the right kind: a tree's entries
     (trees or blobs, as each entry says), a revision's snapshot (a tree),
@@ -1305,51 +1305,23 @@ record the remote neither has nor receives stays here, and the push reports
 it. So do the statements it supersedes, which the remote would otherwise take
 without their replacement, and the statements that need those.
 
-A snapshot is fetched in one answer, a compressed pack of any size. The sender
-streams each object's zstd frame as it is stored, without decompressing it or
-holding more than a chunk in memory. The receiver decompresses each object to
-check it against its id, and stores the frame it received. It commits them in
-one batch once the last one arrived.
+Objects travel in packs, as the zstd frame each is stored as. A pack is
+streamed in both directions: the sender reads each object as the connection has
+room for it, without decompressing it, and the receiver decompresses each to
+check it against its id, and stores the frame it received. Neither holds more
+than a chunk of a file's content in memory. The receiver commits the objects in
+one batch once the last one arrived. A server first keeps the body of a push in
+an unnamed file of the repository, if it is larger than 1 MiB, so a slow client
+holds no lock.
 
-Other transfers are bounded: a push is split into requests of at most
-`Pack::LIMIT` bytes, and an answer with records stops at that size, with the
-rest asked for again (`Part`). Each request of a push expects the heads that the
-requests before it left. A revision goes in the same request as its reserved
-statements, such as its conflicts and its abandonment, and the other
-statements about one record also share a request. So the remote never lands a
-revision whose abandonment, or a result whose replacement, is still to come.
-
-`put_records` writes the objects of a pack: snapshots, attachments, revisions
-and statements.
-- Each object must be well formed, and everything it needs must be in the
-  repository or the pack, of the right kind: a tree's entries (trees or
-  blobs, as each entry says), a revision's snapshot (a tree), description
-  (an attachment), base and dependencies, and a statement's subject and the
-  statements it supersedes or promotes. So the repository never holds a
-  record it cannot use.
-- A statement's payload may be missing, but if the repository has it, it must
-  be an attachment; the payload of a `core.conflict` or `core.blocked`, its
-  list of conflicts, must be present.
-- Records are looked up in the pack before the repository, so a pack may hold
-  a whole stack.
-- Acceptances are refused: only a target's authority writes them, by landing.
-  A statement of a reserved kind must come from whom `Policy::authorizes`
-  names, whoever puts it. A caller other than the owner may only put records
-  that are theirs, about what they see, and that change only what they may
-  write (see Permissions and credentials).
-- Blobs and trees are made durable before the records that refer to them, and
-  each tree after the trees it holds, so the repository never has a tree
-  without its contents, which a later pack may rely on. Statements are made
-  durable before the revisions they are about. Promotions come last: each is
-  checked against its original by `Store::claim`, once the original and both
-  subjects are stored.
-- It issues `core.divergent` for each change the new revisions made diverge.
-- It fails if the caller is anonymous, if an object is malformed or is an
-  acceptance, if it needs an object that neither the pack nor the repository
-  has or that is of another kind, if the caller may not put a record or
-  doesn't see what a statement is about, if the issuer of a reserved kind may
-  not issue it, if a promotion doesn't match its original (the other records
-  stay stored), or if the objects cannot be written.
+A snapshot is fetched in one pack of any size. Other transfers are bounded: a
+push is split into requests of at most `Pack::PUSH_LIMIT` bytes, and an answer
+with records stops at `Pack::LIMIT` bytes, with the rest asked for again
+(`Part`). Each request of a push expects the heads that the requests before it
+left. A revision goes in the same request as its reserved statements, such as
+its conflicts and its abandonment, and the other statements about one record
+also share a request. So the remote never lands a revision whose abandonment, or
+a result whose replacement, is still to come.
 
 ### Putting records
 
@@ -1363,8 +1335,9 @@ and statements.
   statements it supersedes or promotes. So the repository never holds a record
   it cannot use. A statement's payload may be missing, but if the repository has
   it, it must be an attachment; the payload of a `core.conflict` or
-  `core.blocked`, its list of conflicts, must be present. Records are looked up
-  in the pack before the repository, so a pack may hold a whole stack.
+  `core.blocked`, its list of conflicts, must be present. Objects are looked up
+  in the pack before the repository, so a pack may hold a whole stack. A tree
+  comes after what it needs; records come in any order.
 - Acceptances are refused: only a target's authority writes them, by landing.
   A statement of a reserved kind must come from whom the policy names
   (`Policy::authorizes`), whoever puts it. A caller other than the owner may

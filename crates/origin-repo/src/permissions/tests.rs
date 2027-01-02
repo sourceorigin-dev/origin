@@ -76,8 +76,8 @@ impl Fixture {
             .expect("the base snapshot is stored")
     }
 
-    /// Returns the objects of a snapshot of `files`, and its id, without
-    /// writing them.
+    /// Returns the objects of a snapshot of `files`, each after what it needs,
+    /// and its id, without writing them.
     fn objects(files: &[(&str, &str)]) -> (TreeId, Vec<EncodedObject>) {
         let dir = tempfile::tempdir().expect("a temporary directory is created");
         let scratch = Store::new(dir.path().join(".origin"), Native::default());
@@ -88,12 +88,13 @@ impl Fixture {
             .collect();
         scratch.write_all(&blobs).expect("the objects are stored");
         let tree = build(&scratch, files);
-        (
-            tree,
-            scratch
-                .read_all(&scratch.ids().expect("the ids are listed"))
-                .expect("the records are read"),
-        )
+        let ids: Vec<_> = scratch
+            .added(tree, &[], &[], None)
+            .expect("the objects are listed")
+            .iter()
+            .map(|placed| placed.entry.id)
+            .collect();
+        (tree, scratch.read_all(&ids).expect("the records are read"))
     }
 
     /// A revision of `change` by `author`, with `snapshot` on `base`, and its
@@ -122,7 +123,7 @@ impl Fixture {
 
     fn put(&self, caller: &Caller, objects: Vec<EncodedObject>) -> Result<(), ServiceError> {
         self.service
-            .put_records(caller, Pack { objects })
+            .put_records(caller, &Pack { objects })
             .map(|_| ())
     }
 
