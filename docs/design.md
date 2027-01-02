@@ -1905,7 +1905,10 @@ Benchmarks (`just bench`) cover:
 - the CI worker's overhead per check;
 - commands beside up to a million records, on tall stacks and about changes
   with many revisions, permission checks under many path rules, and waking
-  a long-poll behind 100 others.
+  a long-poll behind 100 others;
+- a server that 100 agents use at once: how long each waits to read, write
+  or land, up to the slowest 1%, and how many operations it handles in a
+  second.
 
 An endpoint or command without a benchmark fails CI.
 

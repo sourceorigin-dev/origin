@@ -27,12 +27,14 @@ pub enum Work {
     Items(u32),
     /// A number of bytes.
     Bytes(u32),
+    /// One operation, while this many agents each run their own.
+    Agents(u32),
 }
 
 impl Timing {
     /// The heading of the table whose rows [`Timing`] displays as.
     pub const HEADING: &str = "benchmark                                            \
-                               median        10%        90%  samples  rate";
+                               median        10%        90%        99%  samples  rate";
 
     /// Returns the time in seconds that `percent` of the samples don't exceed,
     /// or NaN without samples.
@@ -56,11 +58,12 @@ impl fmt::Display for Timing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{:<48} {:>10} {:>10} {:>10} {:>8}",
+            "{:<48} {:>10} {:>10} {:>10} {:>10} {:>8}",
             self.name,
             Seconds(self.percentile(50)).to_string(),
             Seconds(self.percentile(10)).to_string(),
             Seconds(self.percentile(90)).to_string(),
+            Seconds(self.percentile(99)).to_string(),
             self.seconds.len(),
         )?;
         match self.work {
@@ -71,6 +74,11 @@ impl fmt::Display for Timing {
             Some(Work::Bytes(bytes)) => {
                 let rate = f64::from(bytes) / self.percentile(50);
                 write!(f, "  {}B/s", Scaled(rate))
+            }
+            Some(Work::Agents(agents)) => {
+                let samples = f64::from(u32::try_from(self.seconds.len()).unwrap_or(u32::MAX));
+                let mean = self.seconds.iter().sum::<f64>() / samples;
+                write!(f, "  {}ops/s", Scaled(f64::from(agents) / mean))
             }
             None => Ok(()),
         }

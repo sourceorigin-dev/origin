@@ -9,6 +9,7 @@ mod fixtures;
 mod growth;
 mod http;
 mod land;
+mod load;
 mod object;
 mod packs;
 mod permissions;
@@ -63,6 +64,7 @@ fn main() -> ExitCode {
             worker::suite(),
             cli::suite().covering(cli::commands()),
             growth::suite(),
+            load::suite(),
         ],
         &COUNTERS,
     )

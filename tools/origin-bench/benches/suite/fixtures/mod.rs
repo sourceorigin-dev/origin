@@ -83,6 +83,16 @@ pub fn statement(subject: RevisionId, kind: &str) -> Statement {
     }
 }
 
+/// Returns a passing result of `kind` about `subject`, issued by the user
+/// `bench`, who may put it through a server.
+pub fn own_statement(subject: RevisionId, kind: &str) -> EncodedObject {
+    let statement = Statement {
+        issuer: "user:bench".parse().expect("the issuer is valid"),
+        ..statement(subject, kind)
+    };
+    statement.encode()
+}
+
 /// Returns `count` records like a busy repository receives them: every tenth
 /// is a revision, and the nine after it are statements about it. Each change
 /// gets five revisions, in turn with the other changes, and each evolves from
