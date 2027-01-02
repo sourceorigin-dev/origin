@@ -393,3 +393,43 @@ fn tokens_of_one_user_keep_their_own_rights() {
         String::from_utf8_lossy(&pushed.stderr)
     );
 }
+
+#[test]
+fn a_restricted_clone_can_resolve_its_part_of_a_change() {
+    let (server, alice) = server();
+    let other = Repo::clone(&User::new("alice"), &server.url(), &[]);
+    alice.write("src/lib.rs", "left\n");
+    alice.write("secrets/key", "private left\n");
+    let change = alice.full_change();
+    other.write("src/lib.rs", "right\n");
+    other.write("secrets/key", "private right\n");
+    other.ok(&["land"]);
+    alice.ok(&["pull"]);
+    alice.ok(&["push"]);
+    let bob = Repo::clone(&User::new("bob"), &server.url(), &[]);
+    bob.ok(&["fetch", "--change", &change]);
+    bob.ok(&["edit", &change]);
+    let report = bob.ok(&["conflicts", "--json"]);
+    assert!(
+        report.contains("left") && report.contains("right"),
+        "{report}"
+    );
+    assert!(
+        !report.contains("private") && !report.contains("key"),
+        "{report}"
+    );
+    bob.write("src/lib.rs", "resolved\n");
+    bob.ok(&["resolve", "src/lib.rs"]);
+    bob.ok(&["push"]);
+    let error = bob.fails(&["land"]);
+    assert!(
+        error.contains("unresolved") && !error.contains("key"),
+        "{error}"
+    );
+    let fresh = Repo::clone(&User::new("alice"), &server.url(), &[]);
+    fresh.ok(&["fetch", "--change", &change]);
+    fresh.ok(&["edit", &change]);
+    assert_eq!(fresh.read("src/lib.rs"), "resolved\n");
+    assert_eq!(fresh.ok(&["conflicts"]), "secrets/key\n");
+    assert!(fresh.ok(&["conflicts", "--json"]).contains("private left"));
+}

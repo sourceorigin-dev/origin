@@ -208,8 +208,18 @@ enum WorkspaceCommand {
         /// The change.
         change: String,
     },
-    /// Mark conflicted files as resolved, keeping their current content.
+    /// List unresolved paths or print their alternatives as JSON.
+    Conflicts {
+        /// Include each side, its base and the current snapshot ID.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Accept the current files or deletions as resolutions.
+    /// Use `--stdin` to replace one file.
     Resolve {
+        /// Read one regular file from stdin if the draft still matches this snapshot.
+        #[arg(long, value_name = "SNAPSHOT")]
+        stdin: Option<origin_shared::TreeId>,
         /// The files, as paths from the root of the repository.
         #[arg(required = true)]
         paths: Vec<RepoPath>,
@@ -678,7 +688,8 @@ impl WorkspaceCommand {
                 None => workspace.new_change(&description)?,
             },
             Self::Describe { description } => workspace.describe(&description)?,
-            Self::Resolve { paths } => workspace.resolve(&paths)?,
+            Self::Conflicts { json } => workspace.conflicts(json)?,
+            Self::Resolve { paths, stdin } => workspace.resolve(&paths, stdin)?,
             Self::Edit { change } => workspace.edit(&change)?,
             Self::Abandon { change, reason } => workspace.abandon(change.as_deref(), &reason)?,
             Self::Converge { change } => workspace.converge(&change)?,

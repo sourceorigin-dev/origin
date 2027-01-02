@@ -27,6 +27,7 @@ mod land;
 mod ops;
 mod registry;
 mod remote;
+mod resolve;
 
 pub use annotate::{Annotated, Payload};
 
@@ -486,16 +487,25 @@ impl Workspace {
         })
     }
 
-    /// Returns a snapshot holding a shared collection lock. Saves changed
-    /// files as a draft unless the working copy is behind its change.
-    /// Propagates snapshot and save errors.
-    fn record(&mut self) -> Result<WorkingCopy, WorkspaceError> {
+    fn accessible_snapshot(&mut self) -> Result<WorkingCopy, WorkspaceError> {
         if self.refreshes_access()? {
             self.refresh_access()?;
         } else if let Some(paths) = self.pending_access.take() {
             self.apply_paths(&paths, false)?;
         }
-        let mut working_copy = self.snapshot()?;
+        self.snapshot()
+    }
+
+    /// Returns a snapshot holding a shared collection lock. Saves changed
+    /// files as a draft unless the working copy is behind its change.
+    /// Propagates snapshot and save errors.
+    fn record(&mut self) -> Result<WorkingCopy, WorkspaceError> {
+        let mut working_copy = self.accessible_snapshot()?;
+        self.record_changes(&mut working_copy)?;
+        Ok(working_copy)
+    }
+
+    fn record_changes(&mut self, working_copy: &mut WorkingCopy) -> Result<(), WorkspaceError> {
         if working_copy.files != working_copy.revision.snapshot && working_copy.behind.is_none() {
             let revision = Revision {
                 timestamp: self.store.now(),
@@ -504,10 +514,10 @@ impl Workspace {
                 author: self.config.user(),
                 ..working_copy.revision.clone()
             };
-            working_copy.id = self.save(&mut working_copy, &revision, Vec::new(), Why::Draft)?;
+            working_copy.id = self.save(working_copy, &revision, Vec::new(), Why::Draft)?;
             working_copy.revision = revision;
         }
-        Ok(working_copy)
+        Ok(())
     }
 
     /// Returns where the working copy's change went without the working copy, whose
@@ -640,7 +650,7 @@ impl Workspace {
         }
     }
 
-    /// Saves `revision` and its attachments and conflicts under the push lock.
+    /// Saves `revision` and its attachments under the push lock.
     /// Moves to the revision and returns its ID. Commands flag divergence
     /// under the supersession lock. The move can fail, and indexing or
     /// flagging divergence can fail after the move.
@@ -1093,40 +1103,6 @@ impl Workspace {
             Why::Command,
         )?;
         println!("Working copy: {}", self.headline(&revision)?);
-        Ok(())
-    }
-
-    /// `origin resolve <path>...`: marks the conflicts of the files at `paths` as
-    /// resolved, keeping the files as they are, with a new revision of the change
-    /// that keeps the other conflicts. Paths without a conflict are skipped.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the working copy cannot be snapshotted or the revision cannot be
-    /// written.
-    pub fn resolve(&mut self, paths: &[RepoPath]) -> Result<(), WorkspaceError> {
-        let mut working_copy = self.refresh()?;
-        let resolved = working_copy.conflicts.resolve(paths);
-        if resolved.is_empty() {
-            println!("No conflict to resolve there.");
-            return Ok(());
-        }
-        let (snapshot, trees) =
-            self.store
-                .draft(working_copy.files, working_copy.files, &resolved)?;
-        self.store.write_all(&trees)?;
-        let revision = Revision {
-            timestamp: self.store.now(),
-            predecessors: vec![working_copy.id],
-            author: self.config.user(),
-            snapshot,
-            ..working_copy.revision.clone()
-        };
-        self.save(&mut working_copy, &revision, Vec::new(), Why::Command)?;
-        println!("Resolved {}", Self::list_paths(&resolved));
-        if !working_copy.conflicts.is_empty() {
-            Self::print_conflicts(&working_copy.conflicts);
-        }
         Ok(())
     }
 
