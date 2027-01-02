@@ -27,6 +27,8 @@ pub struct Served {
     pub repository: Repository,
     pub runtime: Runtime,
     pub url: RemoteUrl,
+    /// The server through the SDK, as the user `bench`.
+    pub client: Client,
     /// The repository through the SDK, as the user `bench`.
     pub sdk: Repo,
 }
@@ -100,14 +102,15 @@ impl Served {
         let address = listener.local_addr().expect("the listener has an address");
         runtime.spawn(async move { axum::serve(listener, router).await });
         let base = format!("http://{address}");
-        let sdk = Client::new(&base)
+        let client = Client::new(&base)
             .expect("the client initializes")
-            .with_token(User::TOKEN)
-            .repo("team/demo".parse().expect("the name is valid"));
+            .with_token(User::TOKEN);
+        let sdk = client.repo("team/demo".parse().expect("the name is valid"));
         let identity = runtime
             .block_on(sdk.identity())
             .expect("the server answers");
         Self {
+            client,
             sdk: sdk.pinned(identity),
             url: RemoteUrl::Http {
                 base,

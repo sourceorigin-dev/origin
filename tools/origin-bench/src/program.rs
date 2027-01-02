@@ -55,6 +55,9 @@ pub enum Error {
     /// A benchmark returned without measuring anything.
     #[error("`{0}` never called `Bench::run` or `Bench::run_with`")]
     Unmeasured(String),
+    /// Something that should have a benchmark has none.
+    #[error("no benchmark covers {}: add one named after it", .0.join(", "))]
+    Uncovered(Vec<String>),
     /// No benchmark has a name that matches.
     #[error("no benchmark matches")]
     NoMatch,
@@ -102,6 +105,13 @@ impl Options {
     }
 
     fn run(&self, suites: Vec<Suite>, counters: &[Counter]) -> Result<(), Error> {
+        let uncovered: Vec<_> = suites
+            .iter()
+            .flat_map(|suite| suite.uncovered.iter().cloned())
+            .collect();
+        if !uncovered.is_empty() {
+            return Err(Error::Uncovered(uncovered));
+        }
         let cases: Vec<_> = suites
             .into_iter()
             .flat_map(|suite| suite.cases)

@@ -56,7 +56,7 @@ fn main() -> ExitCode {
             annotations::suite(),
             permissions::suite(),
             land::suite(),
-            http::suite(),
+            http::suite().covering(http::operations()),
             sync::suite(),
             worker::suite(),
         ],

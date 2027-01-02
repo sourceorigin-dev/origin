@@ -1,12 +1,38 @@
 # What one run of each benchmark costs. `just bench-counts --update` writes this file.
+"http/create_target" = { bytes_received = 35, bytes_sent = 89, requests = 1, syncs = 15 }
+"http/events/1" = { bytes_sent = 198, requests = 1 }
+"http/events/1000" = { bytes_sent = 264415, requests = 1 }
 "http/fetch_records/1" = { bytes_received = 76, bytes_sent = 110, requests = 1 }
 "http/fetch_records/100" = { bytes_received = 6709, bytes_sent = 11090, requests = 1 }
 "http/fetch_records/1000" = { bytes_received = 67009, bytes_sent = 111890, requests = 1 }
+"http/fetch_snapshot/1000" = { bytes_received = 84, bytes_sent = 4212335, requests = 1 }
+"http/file/1048576" = { bytes_sent = 1048576, requests = 1 }
+"http/file/4096" = { bytes_sent = 4096, requests = 1 }
+"http/identity" = { bytes_sent = 66, requests = 1 }
+"http/inventory/1" = { bytes_received = 48, bytes_sent = 3503, requests = 1 }
+"http/inventory/100" = { bytes_received = 3513, bytes_sent = 350201, requests = 1 }
+"http/issue_token" = { bytes_received = 31, bytes_sent = 261, requests = 1 }
+"http/land" = { bytes_received = 70, bytes_sent = 290, requests = 1, syncs = 9 }
+"http/landings/1" = { bytes_sent = 240, requests = 1 }
+"http/landings/20" = { bytes_sent = 4781, requests = 1 }
+"http/list_repos" = { bytes_sent = 22, requests = 1 }
+"http/log/1" = { bytes_sent = 685, requests = 1 }
+"http/log/100" = { bytes_sent = 68293, requests = 1 }
 "http/long_poll_wakeup" = { bytes_received = 110, bytes_sent = 324, requests = 1, syncs = 5 }
 "http/long_poll_wakeup_from_another_process" = { bytes_sent = 315, syncs = 4 }
+"http/openapi_document" = { bytes_sent = 86748, requests = 1 }
+"http/promote" = { bytes_received = 87, bytes_sent = 631, requests = 1, syncs = 4 }
 "http/put_records/1" = { bytes_received = 110, bytes_sent = 9, requests = 1, syncs = 5 }
 "http/put_records/100" = { bytes_received = 11200, bytes_sent = 11, requests = 1, syncs = 85 }
 "http/put_records/1000" = { bytes_received = 113000, bytes_sent = 12, requests = 1, syncs = 254 }
+"http/revisions" = { bytes_sent = 2581, requests = 1 }
+"http/statements/10" = { bytes_sent = 3491, requests = 1 }
+"http/statements/100" = { bytes_sent = 34991, requests = 1 }
+"http/targets/1" = { bytes_sent = 465, requests = 1 }
+"http/targets/100" = { bytes_sent = 16199, requests = 1 }
+"http/tree/1000" = { bytes_sent = 125000, requests = 1 }
+"http/tree/20" = { bytes_sent = 2580, requests = 1 }
+"http/whoami" = { bytes_sent = 92, requests = 1 }
 "land/beside_records/10000" = { syncs = 9 }
 "land/beside_records/200000" = { syncs = 9 }
 "land/beside_records_as_a_command/10000" = { syncs = 9 }
