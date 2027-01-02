@@ -168,6 +168,11 @@ pub struct Merge {
     pub conflicts: Conflicts,
 }
 
+enum Rename {
+    Resolved(Option<TreeEntry>),
+    Disputed,
+}
+
 /// What a merge leaves at a path both sides changed in different ways.
 #[derive(Clone, Copy, Debug)]
 enum OnConflict {
@@ -180,14 +185,11 @@ enum OnConflict {
 }
 
 impl<P: Platform> Store<P> {
-    /// Merges `ours` and `theirs`, two trees made from `base`, file by file. A
-    /// path that one side changed takes that side's version. A path both sides
-    /// changed differently merges by line for regular text files. At a
-    /// conflict the merge keeps `ours`. Without
-    /// a base, every path either side has counts as changed. A withheld
-    /// directory that both sides changed is a conflict, like a file. Subtrees
-    /// with equal ids are never read, so the cost follows the size of the
-    /// changes.
+    /// Merges `ours` and `theirs` from `base`, taking one-sided changes and
+    /// combining independent edits to regular text files by line. Edits follow
+    /// unique unchanged renames in the same directory. With no base, every
+    /// path counts as changed. Conflicts keep `ours`, including withheld
+    /// directories both sides changed. Skips identical subtrees.
     ///
     /// # Errors
     ///
@@ -282,6 +284,59 @@ impl<P: Platform> Store<P> {
         Ok(merge)
     }
 
+    fn follow_renames<'a>(base: &'a Tree, sides: [&'a Tree; 2]) -> HashMap<&'a EntryName, Rename> {
+        let mut result = HashMap::new();
+        for [renamed, edited] in [sides, [sides[1], sides[0]]] {
+            let mut candidates = HashMap::new();
+            for (name, original) in base {
+                if matches!(original.kind, EntryKind::File | EntryKind::Executable)
+                    && renamed.get(name.as_str()).is_none()
+                    && edited.get(name.as_str()).is_none_or(|changed| {
+                        changed != original
+                            && matches!(changed.kind, EntryKind::File | EntryKind::Executable)
+                    })
+                {
+                    candidates.insert(original.id, (name, None));
+                }
+            }
+            if candidates.is_empty() {
+                continue;
+            }
+            for (name, original) in base {
+                if candidates
+                    .get(&original.id)
+                    .is_some_and(|(source, _)| *source != name)
+                {
+                    candidates.remove(&original.id);
+                }
+            }
+            for (name, entry) in renamed {
+                if let Some((source, destination)) = candidates.get_mut(&entry.id) {
+                    if destination.is_none()
+                        && base.get(source.as_str()) == Some(entry)
+                        && base.get(name.as_str()).is_none()
+                        && edited.get(name.as_str()).is_none()
+                    {
+                        *destination = Some(name);
+                    } else {
+                        candidates.remove(&entry.id);
+                    }
+                }
+            }
+            for (source, destination) in candidates.into_values() {
+                if let Some(destination) = destination {
+                    if let Some(&changed) = edited.get(source.as_str()) {
+                        result.insert(source, Rename::Resolved(None));
+                        result.insert(destination, Rename::Resolved(Some(changed)));
+                    } else {
+                        result.insert(destination, Rename::Disputed);
+                    }
+                }
+            }
+        }
+        result
+    }
+
     /// Merges three versions of the directory `dir`, base, ours and theirs,
     /// `None` standing for one that doesn't exist. Resolves conflicts as
     /// `on_conflict` says and records the trees it makes and the conflicts in
@@ -312,6 +367,15 @@ impl<P: Platform> Store<P> {
         names.sort_unstable();
         names.dedup();
         let withheld = self.withheld_under(dir);
+        let renames = if withheld.is_none()
+            && [&base, &ours, &theirs]
+                .iter()
+                .all(|tree| tree.conflicts().is_empty())
+        {
+            Self::follow_renames(&base, [&ours, &theirs])
+        } else {
+            HashMap::new()
+        };
         let mut merged = Tree::default();
         for name in names {
             let values = [&base, &ours, &theirs]
@@ -319,12 +383,11 @@ impl<P: Platform> Store<P> {
             let [b, l, r] = values;
             let [base, ours, theirs] = values.map(|(entry, _)| entry);
             let path = dir.join(name);
-            let selected = if l == r || b == r {
-                Some(l)
-            } else if b == l {
-                Some(r)
-            } else {
-                None
+            let selected = match renames.get(name) {
+                Some(Rename::Resolved(entry)) => Some((*entry, None)),
+                None if l == r || b == r => Some(l),
+                None if b == l => Some(r),
+                Some(Rename::Disputed) | None => None,
             };
             let entry = if let Some((entry, conflict)) = selected {
                 if let Some(conflict) = conflict {
@@ -361,7 +424,7 @@ impl<P: Platform> Store<P> {
                         }
                     }
                     if readable && base != Some(Self::UNKNOWN) && b.1.is_none() {
-                        Self::cancel(&mut terms, edited);
+                        Self::cancel(&mut terms, [l.1, r.1], edited);
                         match terms.as_slice() {
                             [single] => {
                                 if let Some(entry) = single {
@@ -411,23 +474,36 @@ impl<P: Platform> Store<P> {
         Ok(Self::finish_directory(&merged, &mut merge.objects))
     }
 
-    fn cancel(terms: &mut Vec<Option<TreeEntry>>, edited: bool) {
+    fn cancel(terms: &mut Vec<Option<TreeEntry>>, inherited: [Option<&Conflict>; 2], edited: bool) {
         let mut counts = HashMap::new();
         for (index, &entry) in terms.iter().enumerate() {
             *counts.entry(entry).or_insert(0_isize) += if index.is_multiple_of(2) { 1 } else { -1 };
         }
-        if edited && counts.values().all(|&count| count >= 0) {
-            return;
+        if counts.values().all(|&count| count >= 0) {
+            let mut bases = inherited
+                .into_iter()
+                .flatten()
+                .flat_map(|c| c.terms().iter().skip(1).step_by(2));
+            if let Some(base) =
+                bases.find(|&base| (edited || base.is_none()) && counts.get(base) == Some(&0))
+            {
+                counts.remove(base);
+            } else if edited {
+                return;
+            }
         }
         let mut remaining = [Vec::new(), Vec::new()];
         for (index, entry) in terms.drain(..).enumerate() {
-            let sign = if index.is_multiple_of(2) { 1 } else { -1 };
-            if let Some(count) = counts.get_mut(&entry)
-                && count.signum() == sign
-            {
-                remaining[index % 2].push(entry);
+            if let Some(count) = counts.get_mut(&entry) {
+                let sign = if index.is_multiple_of(2) { 1 } else { -1 };
+                if count.signum() != sign {
+                    continue;
+                }
                 *count -= sign;
+            } else if remaining[index % 2].contains(&entry) {
+                continue;
             }
+            remaining[index % 2].push(entry);
         }
         let [sides, bases] = remaining;
         let mut sides = sides.into_iter();
@@ -1225,6 +1301,87 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn exact_renames_carry_edits_only_to_an_unambiguous_destination() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let store = Store::new(dir.path().join(".origin"), Native::default());
+        store.init().expect("initialize");
+        let base = build(&store, &[("src/old", "original")]);
+        let edited = build(&store, &[("src/old", "fixed")]);
+        let renamed = build(&store, &[("src/new", "original")]);
+        let expected = build(&store, &[("src/new", "fixed")]);
+        let duplicate = build(&store, &[("src/old", "original"), ("src/copy", "original")]);
+        for (base, ours, theirs, clean) in [
+            (base, edited, renamed, true),
+            (
+                base,
+                renamed,
+                build(&store, &[("src/other", "original")]),
+                false,
+            ),
+            (base, renamed, build(&store, &[]), false),
+            (
+                base,
+                edited,
+                build(
+                    &store,
+                    &[("src/new", "original"), ("src/other", "original")],
+                ),
+                false,
+            ),
+            (duplicate, edited, renamed, false),
+            (
+                base,
+                edited,
+                build(&store, &[("src/new", "different")]),
+                false,
+            ),
+            (
+                base,
+                build(&store, &[("src/old", "fixed"), ("src/new", "taken")]),
+                renamed,
+                false,
+            ),
+        ] {
+            for (left, right) in [(ours, theirs), (theirs, ours)] {
+                let merged = store.merge(Some(base), left, right).expect("merge");
+                assert_eq!(merged.conflicts.is_empty(), clean);
+                if clean {
+                    assert_eq!(merged.tree, expected);
+                }
+            }
+        }
+
+        let deleted = build(&store, &[]);
+        let disputed = store
+            .merge_marked(Some(base), deleted, renamed)
+            .expect("disputed rename");
+        store
+            .write_all(&disputed.objects)
+            .expect("save disputed rename");
+        let later = store
+            .merge_marked(Some(renamed), disputed.tree, expected)
+            .expect("edit after rename");
+        assert!(!later.conflicts.is_empty());
+        let agreed = store
+            .merge_marked(Some(deleted), disputed.tree, renamed)
+            .expect("both sides chose the same destination");
+        assert!(agreed.conflicts.is_empty());
+        assert_eq!(agreed.tree, renamed);
+
+        let removed = store
+            .merge_marked(Some(base), edited, deleted)
+            .expect("modify against deletion");
+        store
+            .write_all(&removed.objects)
+            .expect("save deletion conflict");
+        let restored = store
+            .merge_marked(Some(deleted), removed.tree, base)
+            .expect("restore the original file");
+        assert!(restored.conflicts.is_empty());
+        assert_eq!(restored.tree, edited);
     }
 
     #[test]

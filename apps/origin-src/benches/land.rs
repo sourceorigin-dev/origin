@@ -302,3 +302,33 @@ fn concurrent_proposers(bencher: Bencher<'_, '_>, proposers: usize) {
             (repo, changes)
         });
 }
+
+#[divan::bench(args=[1,100,1000],sample_count=50)]
+fn rename_and_edit(bencher: Bencher<'_, '_>, count: usize) {
+    let repo = Repo::new("[]");
+    let [base, renamed, edited, expected] =
+        [("old", "a"), ("new", "a"), ("old", "b"), ("new", "b")].map(|(prefix, v)| {
+            let mut tree = Tree::default();
+            for n in 0..count {
+                let id = EncodedObject::blob(format!("{v}{n}").as_bytes()).id();
+                tree.insert(
+                    EntryName::new(format!("{prefix}{n}")).expect("file name"),
+                    TreeEntry {
+                        kind: EntryKind::File,
+                        id,
+                    },
+                );
+            }
+            let object = tree.encode();
+            let tree = object.id().into();
+            repo.store.write_all(&[object]).expect("write fixture");
+            tree
+        });
+    let run = || {
+        repo.store
+            .merge(Some(base), renamed, edited)
+            .expect("merge")
+    };
+    assert_eq!(run().tree, expected);
+    bencher.bench_local(run);
+}

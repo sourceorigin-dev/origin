@@ -186,6 +186,13 @@ Landing, pulling and converging combine independent edits to the same
 regular text file by line. Two edits merge independently if an
 unchanged line between them appears in neither side’s edits. Otherwise,
 the sides must agree on the combined region. Line endings count.
+If one side renames a regular file within a directory and the other
+edits it, the edit follows the rename. The old content must be unique
+in that directory, with exactly one unchanged copy at a new name free
+on the editing side. Competing destinations and a rename against a
+deletion need review even after a later edit to the destination.
+Directories with withheld entries or unresolved names skip this inference.
+
 For overlapping edits, pull and converge keep independent edits and mark
 the disputed lines. Binary files, incompatible types and missing inputs
 conflict at the file level.
@@ -198,11 +205,13 @@ conflict at the file level.
   and other workspaces. Accepting a path creates a successor revision.
   If a child kept a parent conflict unchanged, merging the parent's
   resolution into it selects the resolved version. With a clean base,
-  equal sides and bases cancel in pairs. For untouched drafts, a single
-  remaining side becomes the result and three terms merge again from
-  their original inputs. Edited drafts still need review.
-  If two people resolve the
-  same conflict differently, their choices still need review.
+  equal sides and bases cancel in pairs. When only one side would remain,
+  keep the original base and its matching side if the draft was edited
+  or the path originally had no base, as in a disputed rename.
+  For untouched drafts, a single remaining side becomes the result
+  and three terms merge again from their original inputs. Edited drafts
+  still need review. If two people resolve the same conflict differently,
+  their choices still need review.
 - The landing queue refuses a revision with unresolved paths.
 - Markers are only an editing aid. Origin never scans files for them.
 - A merge writes both versions of a text file between markers naming the
