@@ -1422,9 +1422,10 @@ the draft. It leaves out files at paths the user may not read, so one that
 can't be opened or tracked stops nothing, and the draft keeps the recorded
 entries there. Ignore files at those paths still apply if they can be read.
 Commands that only read the working copy show the draft without recording it.
-They keep its objects in memory and write none to the store, so they wait for no
-sync. Commands that build on the working copy record the draft first: if the
-files changed, they become a new revision of the change.
+They keep its trees in memory, read file contents from the working copy again
+when they need them, and write nothing to the store, so they wait for no sync.
+Commands that build on the working copy record the draft first: if the files
+changed, they become a new revision of the change.
 
 Records are written before anything refers to them: the snapshot's objects,
 then the revision, then the `workspace` file that names it. The statements a new
@@ -1726,6 +1727,9 @@ writers of the same object do no harm. Writers that crash leave temporary
 files behind, which garbage collection removes. Reads look in the loose
 objects first, then in the packs. Committing a batch also appends its new
 records to the op log.
+
+Snapshots, checkouts and diffs handle files of over 1 MiB in chunks, so their
+memory does not grow with the size of a file.
 
 ### Target chains
 

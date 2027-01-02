@@ -162,17 +162,39 @@ impl<'a, P: Durability> DurableWrite<'a, P> {
         write: impl FnOnce(&mut StagedFile) -> Result<(), E>,
     ) -> Result<(), E> {
         let path = path.into();
-        let relied_on = self.create_parents(&path)?;
-        let temp = Self::parent(&path).join(format!(
+        self.stage_as(layer, Self::parent(&path), |file| {
+            write(file).map(|()| Some(path.clone()))
+        })
+    }
+
+    /// Stages a file like [`DurableWrite::stage_in`], whose path `write` returns
+    /// once it has written the contents, or `None` to stage nothing. Writes the
+    /// temporary file in `dir`, which must be on the same file system. The path's
+    /// own directory must exist.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`DurableWrite::stage_with`].
+    pub fn stage_as<E: From<Error>>(
+        &self,
+        layer: usize,
+        dir: &Path,
+        write: impl FnOnce(&mut StagedFile) -> Result<Option<PathBuf>, E>,
+    ) -> Result<(), E> {
+        let relied_on = self.create_parents(dir)?;
+        let temp = dir.join(format!(
             "{}{}-{}",
             Self::TEMP_PREFIX,
             process::id(),
             NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
         ));
-        if let Err(error) = StagedFile::write(&temp, write) {
-            let _ = fs::remove_file(&temp);
-            return Err(error);
-        }
+        let path = match StagedFile::write(&temp, write) {
+            Ok(Some(path)) => path,
+            unstaged => {
+                let _ = fs::remove_file(&temp);
+                return unstaged.map(drop);
+            }
+        };
         let mut staged = self.staged.lock();
         let layer = staged.layer(layer);
         layer.dirs.insert(Self::parent(&path).to_owned());
@@ -197,16 +219,15 @@ impl<'a, P: Durability> DurableWrite<'a, P> {
         staged.in_place.push(path.into());
     }
 
-    /// Creates the missing parent directories of `path`, outermost first, and
+    /// Creates `dir` and its missing parents, outermost first, and
     /// syncs each one's parent right after creating it.
     ///
     /// The deepest existing directory may not be durable yet, so the directory
     /// holding it is synced too: right away, before anything is created in it,
     /// or, when nothing needs creating, returned for the commit to sync.
     /// Returns `None` when nothing is left to sync.
-    fn create_parents(&self, path: &Path) -> Result<Option<PathBuf>, Error> {
+    fn create_parents(&self, mut dir: &Path) -> Result<Option<PathBuf>, Error> {
         let mut missing = Vec::new();
-        let mut dir = Self::parent(path);
         while !dir.is_dir() {
             missing.push(dir);
             dir = Self::parent(dir);
@@ -338,22 +359,23 @@ pub struct StagedFile {
 }
 
 impl StagedFile {
-    /// Creates `temp`, fills it with `write`, and flushes the buffer.
-    fn write<E: From<Error>>(
+    /// Creates `temp`, fills it with `write`, and flushes the buffer. Returns
+    /// what `write` returns.
+    fn write<T, E: From<Error>>(
         temp: &Path,
-        write: impl FnOnce(&mut Self) -> Result<(), E>,
-    ) -> Result<(), E> {
+        write: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
         let file = File::create(temp).map_err(|source| Error::new(Op::Write, temp, source))?;
         let mut staged = Self {
             file: BufWriter::new(file),
             temp: temp.to_owned(),
         };
-        write(&mut staged)?;
+        let written = write(&mut staged)?;
         staged
             .file
             .flush()
             .map_err(|source| Error::new(Op::Write, temp, source))?;
-        Ok(())
+        Ok(written)
     }
 
     /// Appends `bytes` to the file.
@@ -365,6 +387,16 @@ impl StagedFile {
         self.file
             .write_all(bytes)
             .map_err(|source| Error::new(Op::Write, &self.temp, source))
+    }
+}
+
+impl Write for StagedFile {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.file.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
     }
 }
 

@@ -11,9 +11,8 @@
 //! `docs/design.md`; [`Store::gc`] removes the temporary files crashed writers leave.
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs;
-use std::io;
-use std::mem;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::num::NonZero;
 use std::panic;
 use std::path::{Path, PathBuf};
@@ -34,9 +33,11 @@ use crate::index::Entry;
 use crate::oplog::{Actor, Effect};
 use crate::targets;
 
+pub use blobs::BlobReader;
 pub use packs::Compaction;
 use packs::Packs;
 
+mod blobs;
 pub mod packs;
 
 /// The storage of one repository.
@@ -50,8 +51,48 @@ pub struct Store<P = Native> {
     /// The actor that the op log records as the writer.
     pub(crate) actor: Actor,
     readable: Option<Arc<PathAccess>>,
-    /// Objects read like stored ones, but only in memory (see [`Store::draft`]).
-    drafts: Arc<HashMap<ObjectId, EncodedObject>>,
+    /// Objects read like stored ones (see [`Store::draft`]).
+    drafts: Arc<HashMap<ObjectId, Drafted>>,
+}
+
+/// An object's compressed encoding.
+enum Compressed {
+    /// A loose object's file, not yet read, and its length.
+    Loose { file: File, len: u64 },
+    /// The bytes of a packed object.
+    Packed(Vec<u8>),
+}
+
+impl Compressed {
+    fn read(self) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Loose { mut file, len } => {
+                let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+                file.read_to_end(&mut bytes)?;
+                Ok(bytes)
+            }
+            Self::Packed(bytes) => Ok(bytes),
+        }
+    }
+}
+
+/// An object that is read like a stored one, but isn't stored.
+#[derive(Clone, Debug)]
+pub enum Drafted {
+    /// An object in memory.
+    Object(EncodedObject),
+    /// A blob with the content of this file, which isn't read before the blob is.
+    File(PathBuf),
+}
+
+impl Drafted {
+    /// Returns each of `objects` with its id, to add to [`Store::draft`].
+    pub fn objects(
+        objects: impl IntoIterator<Item = EncodedObject>,
+    ) -> impl Iterator<Item = (ObjectId, Self)> {
+        let objects = objects.into_iter();
+        objects.map(|object| (object.id(), Self::Object(object)))
+    }
 }
 
 impl<P: Platform> Store<P> {
@@ -103,25 +144,10 @@ impl<P: Platform> Store<P> {
         }
     }
 
-    /// Adds `objects` to the store's drafts: objects it reads like stored ones,
-    /// but keeps only in memory until [`Store::write_drafts`]. Nothing written
-    /// may refer to a draft before then.
-    pub fn draft(&mut self, objects: impl IntoIterator<Item = EncodedObject>) {
-        Arc::make_mut(&mut self.drafts)
-            .extend(objects.into_iter().map(|object| (object.id(), object)));
-    }
-
-    /// Writes the drafts like [`Store::write_all`] and forgets them.
-    ///
-    /// # Errors
-    ///
-    /// Fails like [`Store::write_all`]. The drafts are forgotten even then.
-    pub fn write_drafts(&mut self) -> Result<(), StoreError> {
-        let drafts = Arc::unwrap_or_clone(mem::take(&mut self.drafts));
-        if !drafts.is_empty() {
-            self.write_all(&drafts.into_values().collect::<Vec<_>>())?;
-        }
-        Ok(())
+    /// Adds `objects` to the store's drafts, which it reads like stored objects
+    /// but never writes. Nothing written may refer to a draft.
+    pub fn draft(&mut self, objects: impl IntoIterator<Item = (ObjectId, Drafted)>) {
+        Arc::make_mut(&mut self.drafts).extend(objects);
     }
 
     /// The paths this repository may read from its remote's snapshots, or
@@ -546,26 +572,61 @@ impl<P: Platform> Store<P> {
     ///
     /// Fails if the object cannot be read or is corrupt.
     pub fn try_read(&self, id: ObjectId) -> Result<Option<EncodedObject>, StoreError> {
-        if let Some(draft) = self.drafts.get(&id) {
-            return Ok(Some(draft.clone()));
+        match self.drafts.get(&id) {
+            Some(Drafted::Object(object)) => return Ok(Some(object.clone())),
+            Some(Drafted::File(path)) => {
+                let blob = File::open(path)
+                    .and_then(|file| {
+                        let size = usize::try_from(file.metadata()?.len()).unwrap_or(0);
+                        EncodedObject::read_blob(file, size)
+                    })
+                    .map_err(|source| StoreError::io(path, source))?;
+                return if blob.id() == id {
+                    Ok(Some(blob))
+                } else {
+                    Err(StoreError::Edited(path.clone()))
+                };
+            }
+            None => {}
         }
+        let Some((compressed, path)) = self.open_compressed(id)? else {
+            return Ok(None);
+        };
+        let compressed = compressed
+            .read()
+            .map_err(|source| StoreError::io(&path, source))?;
+        Self::decode(id, &compressed, path).map(Some)
+    }
+
+    /// Returns an object's compressed encoding and the file it is in, or `None`
+    /// if the store doesn't have it.
+    fn open_compressed(&self, id: ObjectId) -> Result<Option<(Compressed, PathBuf)>, StoreError> {
         let path = self.path(id);
-        let (compressed, path) = match fs::read(&path) {
-            Ok(compressed) => (compressed, path),
+        match File::open(&path).and_then(|file| Ok((file.metadata()?.len(), file))) {
+            Ok((len, file)) => Ok(Some((Compressed::Loose { file, len }, path))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let Some((pack, location)) = self.find_packed(id)? else {
                     return Ok(None);
                 };
-                (pack.read(&self.platform, location)?, pack.path().to_owned())
+                let compressed = pack.read(&self.platform, location)?;
+                Ok(Some((
+                    Compressed::Packed(compressed),
+                    pack.path().to_owned(),
+                )))
             }
-            Err(source) => return Err(StoreError::io(&path, source)),
-        };
-        let bytes = Self::decompress(&compressed).map_err(|source| StoreError::Decompress {
+            Err(source) => Err(StoreError::io(&path, source)),
+        }
+    }
+
+    /// Decompresses the object `id`, read from `path`, and checks it against its
+    /// id.
+    fn decode(id: ObjectId, compressed: &[u8], path: PathBuf) -> Result<EncodedObject, StoreError> {
+        let bytes = Self::decompress(compressed).map_err(|source| StoreError::Decompress {
             id,
             path,
             source,
         })?;
-        Ok(Some(EncodedObject::verify(id, bytes)?))
+        Ok(EncodedObject::verify(id, bytes)?)
     }
 
     /// The largest size, as recorded in a zstd frame, that is decompressed in
@@ -913,6 +974,9 @@ pub enum StoreError {
     /// system.
     #[error(transparent)]
     Unwritable(#[from] WritableError),
+    /// A file of the working copy changed since it was snapshotted.
+    #[error("{} changed while origin was reading it", .0.display())]
+    Edited(PathBuf),
     /// An object's content does not match its id.
     #[error(transparent)]
     Corrupt(#[from] IdMismatch),

@@ -73,7 +73,12 @@ pub enum ObjectKind {
 }
 
 impl ObjectKind {
-    fn from_byte(byte: u8) -> Result<Self, DecodeError> {
+    /// Returns the kind of an encoding whose first byte is `byte`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if no kind has that byte.
+    pub fn from_byte(byte: u8) -> Result<Self, DecodeError> {
         match byte {
             1 => Ok(Self::Blob),
             2 => Ok(Self::Tree),
@@ -183,6 +188,41 @@ impl Object {
             _ => return true,
         };
         authored.0 <= now.0.saturating_add(5 * 60 * 1000)
+    }
+}
+
+/// Hashes a blob's content into its id, a chunk at a time.
+#[derive(Clone, Debug)]
+pub struct BlobHasher(blake3::Hasher);
+
+impl Default for BlobHasher {
+    /// Starts with no content.
+    fn default() -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&[ObjectKind::Blob as u8]);
+        Self(hasher)
+    }
+}
+
+impl BlobHasher {
+    /// Adds the next bytes of the content.
+    pub fn update(&mut self, content: &[u8]) {
+        self.0.update(content);
+    }
+
+    /// Adds what is left of `content`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if reading fails.
+    pub fn read(&mut self, content: impl Read) -> io::Result<()> {
+        self.0.update_reader(content).map(drop)
+    }
+
+    /// Returns the id of a blob holding the content added so far.
+    #[must_use]
+    pub fn id(&self) -> ObjectId {
+        ObjectId::from_bytes(*self.0.finalize().as_bytes())
     }
 }
 
