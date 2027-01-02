@@ -2,18 +2,12 @@
 //!
 //! A pack is a sequence of entries, each
 //! `id:[u8; 32] len:u64 bytes:[u8; len]`, where `bytes` is the object's
-//! encoding. Decoding checks every object against its id, so a pack from an
-//! untrusted peer is safe to read.
+//! encoding. Decoding checks every object against its id.
 //!
-//! Records, and everything a push sends, travel in packs of limited size. A
-//! [`Packer`] splits objects, in order, into packs of at most [`Pack::LIMIT`]
-//! bytes, so a push can take several requests. A response with records can stop
-//! short at a [`Part`], and the client asks again for the rest.
-//!
-//! A snapshot travels as one compressed pack of any size, where the `bytes` of
-//! each entry are the object's encoding as one zstd frame that records its size.
-//! Stores keep objects in that form, so they send and receive them as they are,
-//! without holding the pack in memory.
+//! Records and pushes travel in packs of at most [`Pack::LIMIT`] bytes, which a
+//! [`Packer`] fills. A response can stop short at a [`Part`]. A snapshot travels
+//! as one pack of any size, where `bytes` is a zstd frame that records its size,
+//! the form in which stores keep objects.
 
 use std::collections::HashSet;
 use std::io::{self, Read};
