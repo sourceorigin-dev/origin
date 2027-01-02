@@ -1,4 +1,6 @@
+use std::env;
 use std::hint::black_box;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::counts::Counts;
@@ -151,10 +153,16 @@ impl<'a> Bench<'a> {
         });
     }
 
+    /// Waits until the system has written to the temporary directory's disk
+    /// what the setup left in memory. Returns at once without the `sync`
+    /// command.
+    fn flush() {
+        drop(Command::new("sync").arg("-f").arg(env::temp_dir()).status());
+    }
+
     /// Measures `run`, which runs the operation the given number of times. The
     /// first run only warms up.
     fn measure(&mut self, mut run: impl FnMut(&mut dyn Probe, u32)) {
-        let started = Instant::now();
         let mut sample = |runs| {
             let mut clock = Clock::default();
             run(&mut clock, runs);
@@ -163,6 +171,8 @@ impl<'a> Bench<'a> {
         sample(1);
         match &mut self.measure {
             Measure::Time(budget, seconds) => {
+                Self::flush();
+                let started = Instant::now();
                 let mut runs = 1;
                 while sample(runs) < Self::SHORTEST_SAMPLE && started.elapsed() < *budget / 2 {
                     runs *= 2;
