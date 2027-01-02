@@ -102,9 +102,9 @@ endpoints! {
         /// holds the records up to the last one it includes.
         fn fetch_records(request: &FetchRecords) -> Part =
             POST "records/fetch", json(request) => part;
-        /// Fetches the trees and blobs of a record's snapshot, parents first,
-        /// skipping those that one of the request's `have` snapshots holds at the
-        /// same path, and withholding content the caller may not read.
+        /// Fetches the trees and blobs of a record's snapshot, each tree after what
+        /// it holds, skipping those that one of the request's `have` snapshots holds
+        /// at the same path, and withholding content the caller may not read.
         fn fetch_snapshot(request: &FetchSnapshot) -> Incoming =
             POST "snapshots/fetch", json(request) => incoming;
         /// Stores a batch of objects: snapshots, revisions and statements. Each

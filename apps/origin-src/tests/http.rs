@@ -776,7 +776,7 @@ async fn fetches_snapshots_by_walking_them() {
         .pack()
         .await
         .expect("the objects arrive");
-    assert_eq!(whole.objects, [tree.clone(), a.clone(), b.clone()]);
+    assert_eq!(whole.objects, [a.clone(), b.clone(), tree.clone()]);
     let only_b = repo
         .fetch_snapshot(&snapshot(vec![], &["b.txt"]))
         .await
@@ -784,7 +784,7 @@ async fn fetches_snapshots_by_walking_them() {
         .pack()
         .await
         .expect("the objects arrive");
-    assert_eq!(only_b.objects, [tree.clone(), b.clone()]);
+    assert_eq!(only_b.objects, [b.clone(), tree.clone()]);
     let edited = Made::revision(
         change(3),
         main_tip(repo).await,
@@ -807,8 +807,8 @@ async fn fetches_snapshots_by_walking_them() {
         .expect("the objects arrive");
     assert_eq!(
         changed.objects,
-        [edited.objects[2].clone(), edited.objects[1].clone()],
-        "the new tree and the edited file"
+        [edited.objects[1].clone(), edited.objects[2].clone()],
+        "the edited file and the new tree"
     );
     let subtree = FetchSnapshot {
         of: RecordId::Snapshot(tree.id().into()),
@@ -1546,8 +1546,8 @@ async fn reads_only_what_the_caller_may() {
     let ids: Vec<_> = walked.objects.iter().map(EncodedObject::id).collect();
     let hunter2 = EncodedObject::blob(b"hunter2").id();
     assert!(!ids.contains(&hunter2), "the secret's content is withheld");
-    assert_eq!(ids.len(), 2, "the root and README.md, not `secrets`'s tree");
-    let root: Tree = walked.objects[0].decode_as().expect("the tree decodes");
+    assert_eq!(ids.len(), 2, "README.md and the root, not `secrets`'s tree");
+    let root: Tree = walked.objects[1].decode_as().expect("the tree decodes");
     assert!(root.get("secrets").is_some());
 
     let records = anonymous

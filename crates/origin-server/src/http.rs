@@ -601,7 +601,7 @@ async fn fetch_records(
     responses(
         (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
-        (status = 200, description = "The trees and blobs, parents before children, as a compressed pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object", content_type = "application/octet-stream", body = Binary),
+        (status = 200, description = "The trees and blobs, each tree after what it holds, as a compressed pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object", content_type = "application/octet-stream", body = Binary),
         (status = 404, description = "The repository or the snapshot does not exist", body = ApiError)
     )
 )]

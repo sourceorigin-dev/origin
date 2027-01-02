@@ -766,9 +766,9 @@ impl<P: Platform> Store<P> {
     }
 
     /// Returns the objects of `snapshot` that none of the snapshots `have` holds
-    /// at the same path, parents before children: what someone holding `have`
-    /// lacks. With `paths`, only the objects under them, and the trees leading
-    /// to them. With `access`, only what it allows reading, and the trees
+    /// at the same path, each tree after what it holds: what someone holding
+    /// `have` lacks. With `paths`, only the objects under them, and the trees
+    /// leading to them. With `access`, only what it allows reading, and the trees
     /// leading to it; the rest keeps its tree entries, but its content is left
     /// out. Subtrees that a `have` holds unchanged are skipped without being
     /// read, so the cost follows the size of the change. Each object appears
@@ -878,15 +878,6 @@ impl Walk<'_> {
         if have.contains(&tree) {
             return Ok(self);
         }
-        if self.seen.insert(tree.into()) {
-            self.added.push(Placed {
-                path: dir.clone(),
-                entry: TreeEntry {
-                    kind: EntryKind::Tree,
-                    id: tree.into(),
-                },
-            });
-        }
         let have: Vec<Tree> = have
             .iter()
             .map(|&id| store.get(id))
@@ -913,6 +904,15 @@ impl Walk<'_> {
                 None if self.seen.insert(entry.id) => self.added.push(Placed { path, entry }),
                 None => {}
             }
+        }
+        if self.seen.insert(tree.into()) {
+            self.added.push(Placed {
+                path: dir.clone(),
+                entry: TreeEntry {
+                    kind: EntryKind::Tree,
+                    id: tree.into(),
+                },
+            });
         }
         Ok(self)
     }
@@ -1010,7 +1010,7 @@ mod tests {
                     .added(new, &[old], &[], None)
                     .expect("the paths are added")
             ),
-            ["/", "docs", "docs/copy", "edit", "edit/b", "file"],
+            ["docs/copy", "docs", "edit/b", "edit", "file", "/"],
             "`file/now-dir` has the content of `docs/copy`, listed first"
         );
         assert_eq!(
@@ -1049,8 +1049,8 @@ mod tests {
                     .added(new, &[], &only("edit/b"), None)
                     .expect("the paths are added")
             ),
-            ["/", "edit", "edit/b"],
-            "the trees on the way, then the path"
+            ["edit/b", "edit", "/"],
+            "the path, then the trees on the way"
         );
         assert_eq!(
             paths(

@@ -440,10 +440,10 @@ impl OriginService {
     }
 
     /// Sends the objects of the snapshot of the record the request names that the
-    /// caller lacks, parents before children, as a compressed pack. The caller lacks
-    /// an object if none of the snapshots it has holds it at the same path. Only the
-    /// paths the request asks for are included (see [`Store::added`]). The content
-    /// of paths the caller may not read is withheld.
+    /// caller lacks, each tree after what it holds, as a compressed pack. The caller
+    /// lacks an object if none of the snapshots it has holds it at the same path.
+    /// Only the paths the request asks for are included (see [`Store::added`]). The
+    /// content of paths the caller may not read is withheld.
     ///
     /// # Errors
     ///
