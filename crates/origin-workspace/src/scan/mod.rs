@@ -15,8 +15,9 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use origin_os::Platform;
-use origin_repo::store::{Store, StoreError};
+use origin_repo::store::{Batch, Drafted, Store, StoreError};
 use origin_repo::tree::Snapshots;
+use origin_shared::object::BlobHasher;
 use origin_shared::{
     EncodedObject, EntryKind, EntryName, InvalidName, ObjectId, Record, RepoPath, Tree, TreeEntry,
     TreeId,
@@ -62,16 +63,17 @@ struct Examined {
     id: ObjectId,
     /// The file's blob, if the file had to be read because the cache could
     /// not vouch for it.
-    blob: Option<EncodedObject>,
+    read: Option<Drafted>,
 }
 
 /// The snapshot of a working copy's files, not yet stored.
 pub struct Draft {
     /// The root tree.
     pub root: TreeId,
-    /// The trees, and the blobs of the files that were read, which the store
-    /// may not have yet.
-    pub objects: Vec<EncodedObject>,
+    /// The trees, which the store may not have yet.
+    pub trees: Vec<EncodedObject>,
+    /// The blobs of the files that were read, unless they were written.
+    pub blobs: Vec<(ObjectId, Drafted)>,
     /// The stat cache to use next, if it changed.
     pub cache: Option<StatCache>,
 }
@@ -171,7 +173,7 @@ impl<'a, P: Platform> Scanner<'a, P> {
     ) -> Result<Vec<(RepoPath, TreeEntry)>, ScanError> {
         let files = self.walk(base)?.files;
         let entries = Self::par_map(&files, |file| {
-            let Examined { stat, id, .. } = Self::examine(file, cache)?;
+            let Examined { stat, id, .. } = Self::examine(file, cache, None)?;
             Ok::<_, ScanError>(TreeEntry {
                 kind: stat.kind,
                 id,
@@ -185,34 +187,46 @@ impl<'a, P: Platform> Scanner<'a, P> {
     }
 
     /// Returns the snapshot of the same files as [`Self::paths`], reading those
-    /// `cache` can't vouch for. Writes nothing.
+    /// `cache` can't vouch for. Writes their blobs in `batch`, if given, and
+    /// nothing else.
     ///
     /// # Errors
     ///
     /// Fails if the working copy or a required tree in `base` cannot be read,
-    /// or a file name cannot be tracked.
-    pub fn draft(&self, base: Option<TreeId>, cache: &StatCache) -> Result<Draft, ScanError> {
+    /// a file name cannot be tracked, or a blob cannot be written.
+    pub fn draft(
+        &self,
+        base: Option<TreeId>,
+        cache: &StatCache,
+        batch: Option<&Batch<'_, P>>,
+    ) -> Result<Draft, ScanError> {
         let scanned_at = Self::now_nanos();
         let Walk {
             dirs,
             depths,
             files,
         } = self.walk(base)?;
-        let mut examined = Self::par_map(&files, |file| Self::examine(file, cache))?;
+        let mut examined = Self::par_map(&files, |file| Self::examine(file, cache, batch))?;
         let unchanged =
-            files.len() == cache.files.len() && examined.iter().all(|file| file.blob.is_none());
+            files.len() == cache.files.len() && examined.iter().all(|file| file.read.is_none());
         if let Some(root) = cache.root.filter(|_| unchanged) {
             return Ok(Draft {
                 root,
-                objects: Vec::new(),
+                trees: Vec::new(),
+                blobs: Vec::new(),
                 cache: None,
             });
         }
 
-        let mut objects: Vec<EncodedObject> = examined
-            .iter_mut()
-            .filter_map(|file| file.blob.take())
-            .collect();
+        let blobs = if batch.is_none() {
+            examined
+                .iter_mut()
+                .filter_map(|file| Some((file.id, file.read.take()?)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut objects = Vec::new();
         let mut trees = vec![None; dirs.len()];
         for depth in depths.into_iter().rev() {
             let built = Self::par_map(&dirs[depth.clone()], |dir| {
@@ -245,7 +259,8 @@ impl<'a, P: Platform> Scanner<'a, P> {
         };
         Ok(Draft {
             root,
-            objects,
+            trees: objects,
+            blobs,
             cache: Some(next),
         })
     }
@@ -302,7 +317,12 @@ impl<'a, P: Platform> Scanner<'a, P> {
     }
 
     /// Stats a file, and reads and hashes it unless the cache vouches for it.
-    fn examine(file: &FoundFile, cache: &StatCache) -> Result<Examined, ScanError> {
+    /// Writes the blob of a file it read in `batch`, if given.
+    fn examine(
+        file: &FoundFile,
+        cache: &StatCache,
+        batch: Option<&Batch<'_, P>>,
+    ) -> Result<Examined, ScanError> {
         let io_error = |source| ScanError::Io {
             path: file.absolute.clone(),
             source,
@@ -312,21 +332,32 @@ impl<'a, P: Platform> Scanner<'a, P> {
             return Ok(Examined {
                 stat,
                 id,
-                blob: None,
+                read: None,
             });
         }
-        let blob = if stat.kind == EntryKind::Symlink {
+        let (id, read) = if stat.kind == EntryKind::Symlink {
             let target = fs::read_link(&file.absolute).map_err(io_error)?;
-            EncodedObject::blob(target.as_os_str().as_bytes())
+            let blob = EncodedObject::blob(target.as_os_str().as_bytes());
+            if let Some(batch) = batch {
+                batch.write(&blob)?;
+            }
+            (blob.id(), Drafted::Object(blob))
         } else {
-            let size = usize::try_from(stat.size).unwrap_or(0);
-            EncodedObject::read_blob(File::open(&file.absolute).map_err(io_error)?, size)
-                .map_err(io_error)?
+            let id = if let Some(batch) = batch {
+                batch.write_file(&file.absolute, stat.size)?
+            } else {
+                let mut hasher = BlobHasher::default();
+                File::open(&file.absolute)
+                    .and_then(|content| hasher.read(content))
+                    .map_err(io_error)?;
+                hasher.id()
+            };
+            (id, Drafted::File(file.absolute.clone()))
         };
         Ok(Examined {
             stat,
-            id: blob.id(),
-            blob: Some(blob),
+            id,
+            read: Some(read),
         })
     }
 
@@ -375,7 +406,7 @@ impl<'a, P: Platform> Scanner<'a, P> {
             path: path.clone(),
             absolute: absolute.to_owned(),
         };
-        let examined = Self::examine(&file, &StatCache::default())?;
+        let examined = Self::examine(&file, &StatCache::default(), None)?;
         Ok(examined.id == entry.id && examined.stat.kind == entry.kind)
     }
 

@@ -12,8 +12,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::panic;
@@ -481,7 +481,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
     /// Fails if the working copy or a required tree in `base` cannot be read, or
     /// a file name cannot be tracked.
     pub fn draft(&self, base: Option<TreeId>, cache: &StatCache) -> Result<Draft, SnapshotError> {
-        Ok(self.scanner().draft(base, cache)?)
+        Ok(self.scanner().draft(base, cache, None)?)
     }
 
     /// Snapshots a working copy with no tracked files. Returns the root tree and
@@ -510,10 +510,10 @@ impl<'a, P: Platform> Worktree<'a, P> {
         base: Option<TreeId>,
         cache: &StatCache,
     ) -> Result<(TreeId, Option<StatCache>), SnapshotError> {
-        let draft = self.draft(base, cache)?;
-        if !draft.objects.is_empty() {
-            self.store.write_all(&draft.objects)?;
-        }
+        let batch = self.store.batch();
+        let draft = self.scanner().draft(base, cache, Some(&batch))?;
+        batch.stage_all(&draft.trees)?;
+        batch.commit()?;
         Ok((draft.root, draft.cache))
     }
 
@@ -850,18 +850,21 @@ impl<'a, P: Platform> Worktree<'a, P> {
                 None => Self::remove(path)?,
             }
         }
-        let blob = self.store.read(entry.id)?;
-        let content = blob.blob_content().map_err(|source| StoreError::Decode {
-            id: entry.id,
-            source,
-        })?;
-        match entry.kind {
-            EntryKind::Symlink => symlink(OsStr::from_bytes(content), path).map_err(io_error),
-            EntryKind::Executable => fs::write(path, content)
-                .and_then(|()| Self::set_kind(path, entry.kind))
-                .map_err(io_error),
-            EntryKind::File | EntryKind::Tree => fs::write(path, content).map_err(io_error),
+        if entry.kind == EntryKind::Symlink {
+            let target = self.store.try_blob(entry.id)?;
+            let target = target.ok_or(StoreError::NotFound(entry.id))?;
+            return symlink(OsStr::from_bytes(&target), path).map_err(io_error);
         }
+        let blob = self.store.open_blob(entry.id)?;
+        let mut blob = blob.ok_or(StoreError::NotFound(entry.id))?;
+        let mut file = File::create(path).map_err(io_error)?;
+        while let Some(chunk) = blob.next_chunk()? {
+            file.write_all(chunk).map_err(io_error)?;
+        }
+        if entry.kind == EntryKind::Executable {
+            Self::set_kind(path, entry.kind).map_err(io_error)?;
+        }
+        Ok(())
     }
 
     /// Makes a regular file executable, or not.

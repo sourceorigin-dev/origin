@@ -49,11 +49,11 @@ pub fn exit_quietly_on_broken_pipe() {
     }));
 }
 
-/// The unified diff of one changed file.
+/// The unified diff of one changed file. A side that is binary is `None`.
 pub struct FileDiff<'a> {
     change: &'a FileChange,
-    old: Vec<u8>,
-    new: Vec<u8>,
+    old: Option<String>,
+    new: Option<String>,
 }
 
 impl<'a> FileDiff<'a> {
@@ -63,30 +63,31 @@ impl<'a> FileDiff<'a> {
     ///
     /// Fails if either side cannot be read or is not a blob.
     pub fn new(store: &Store<impl Platform>, change: &'a FileChange) -> Result<Self, StoreError> {
-        let content = |entry: Option<TreeEntry>| -> Result<Vec<u8>, StoreError> {
-            let Some(entry) = entry else {
-                return Ok(Vec::new());
-            };
-            let blob = store.read(entry.id)?;
-            let content = blob.blob_content().map_err(|source| StoreError::Decode {
-                id: entry.id,
-                source,
-            })?;
-            Ok(content.to_vec())
-        };
         Ok(Self {
             change,
-            old: content(change.old)?,
-            new: content(change.new)?,
+            old: Self::text(store, change.old)?,
+            new: Self::text(store, change.new)?,
         })
     }
 
-    /// Returns the content as text, or `None` if it is binary: not valid
-    /// UTF-8, or containing a NUL byte.
-    fn text(content: &[u8]) -> Option<&str> {
-        str::from_utf8(content)
-            .ok()
-            .filter(|text| !text.contains('\0'))
+    /// Returns the content of `entry` as text, or `None` if it is binary: not
+    /// valid UTF-8, or containing a NUL byte. Stops reading at the first NUL.
+    fn text(
+        store: &Store<impl Platform>,
+        entry: Option<TreeEntry>,
+    ) -> Result<Option<String>, StoreError> {
+        let mut content = Vec::new();
+        if let Some(entry) = entry {
+            let blob = store.open_blob(entry.id)?;
+            let mut blob = blob.ok_or(StoreError::NotFound(entry.id))?;
+            while let Some(chunk) = blob.next_chunk()? {
+                if chunk.contains(&0) {
+                    return Ok(None);
+                }
+                content.extend_from_slice(chunk);
+            }
+        }
+        Ok(String::from_utf8(content).ok())
     }
 }
 
@@ -106,10 +107,11 @@ impl fmt::Display for FileDiff<'_> {
         {
             writeln!(f, "{path}: {old} -> {new}")?;
         }
-        if self.old == self.new {
+        let id = |entry: Option<TreeEntry>| entry.map(|entry| entry.id);
+        if id(self.change.old) == id(self.change.new) {
             return Ok(());
         }
-        let (Some(old), Some(new)) = (Self::text(&self.old), Self::text(&self.new)) else {
+        let (Some(old), Some(new)) = (&self.old, &self.new) else {
             return writeln!(f, "Binary file {path} differs");
         };
         write!(
@@ -124,12 +126,31 @@ impl fmt::Display for FileDiff<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
+    use origin_os::Native;
+    use origin_shared::{EncodedObject, EntryKind};
+
     use super::*;
 
     #[test]
     fn text_is_utf8_without_nul() {
-        assert_eq!(FileDiff::text("héllo\n".as_bytes()), Some("héllo\n"));
-        assert_eq!(FileDiff::text(b"\x89PNG\r\n\x1a\n"), None);
-        assert_eq!(FileDiff::text(b"a\0b"), None);
+        let dir = tempfile::tempdir().expect("a temporary directory is created");
+        let store = Store::new(dir.path().join(".origin"), Native::default());
+        store.init().expect("the store is created");
+        let text = |content: &[u8]| {
+            let blob = EncodedObject::blob(content);
+            store
+                .write_all(slice::from_ref(&blob))
+                .expect("the blob is written");
+            let entry = TreeEntry {
+                kind: EntryKind::File,
+                id: blob.id(),
+            };
+            FileDiff::text(&store, Some(entry)).expect("the blob reads")
+        };
+        assert_eq!(text("héllo\n".as_bytes()).as_deref(), Some("héllo\n"));
+        assert_eq!(text(b"\x89PNG\r\n\x1a\n"), None);
+        assert_eq!(text(b"a\0b"), None);
     }
 }

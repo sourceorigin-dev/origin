@@ -60,7 +60,7 @@ use crate::policy::{Policy, PolicyError};
 use crate::queue::{LandError, Queue};
 use crate::remote::{Remote, RemoteError, RemoteUrl};
 use crate::service::{Caller, Node, OriginService, ServiceError};
-use crate::store::{Store, StoreError};
+use crate::store::{Drafted, Store, StoreError};
 use crate::sync::SyncError;
 use crate::tree::FileChange;
 use crate::worktree::{CloneSource, SnapshotError, StatCache, Worktree};
@@ -432,7 +432,7 @@ impl Workspace {
     /// was already saved, leaves out the files that differ from the recorded
     /// revision.
     fn snapshot(&mut self) -> Result<WorkingCopy, WorkspaceError> {
-        let (mut working_copy, replaced) = self.scan()?;
+        let (mut working_copy, replaced) = self.scan(false)?;
         if let Some(replaced) = replaced {
             let cache = &mut working_copy.cache;
             if cache.root != replaced.root {
@@ -456,21 +456,31 @@ impl Workspace {
     }
 
     /// Returns a snapshot holding a shared collection lock, and the saved stat
-    /// cache if the snapshot's differs. Adds the objects the store may lack to
-    /// the store's drafts, and writes nothing.
-    fn scan(&mut self) -> Result<(WorkingCopy, Option<StatCache>), WorkspaceError> {
+    /// cache if the snapshot's differs. Writes the objects the store lacks if
+    /// `write` is set, and otherwise adds them to the store's drafts.
+    fn scan(&mut self, write: bool) -> Result<(WorkingCopy, Option<StatCache>), WorkspaceError> {
         let held = self.store.hold_objects()?;
         let revision: Revision = self.store.get(self.revision)?;
         let loaded = StatCache::load(&self.meta(Self::STATE));
-        let draft =
-            Worktree::new(&self.root, &self.store).draft(Some(revision.snapshot), &loaded)?;
-        self.store.draft(draft.objects);
-        let (cache, replaced) = match draft.cache {
+        let worktree = Worktree::new(&self.root, &self.store);
+        let (root, cache) = if write {
+            worktree.snapshot_from(Some(revision.snapshot), &loaded)?
+        } else {
+            let draft = worktree.draft(Some(revision.snapshot), &loaded)?;
+            self.store.draft(draft.blobs);
+            self.store.draft(Drafted::objects(draft.trees));
+            (draft.root, draft.cache)
+        };
+        let (cache, replaced) = match cache {
             Some(cache) => (cache, Some(loaded)),
             None => (loaded, None),
         };
-        let (files, trees) = self.store.keep_withheld(draft.root, revision.snapshot)?;
-        self.store.draft(trees);
+        let (files, trees) = self.store.keep_withheld(root, revision.snapshot)?;
+        if write {
+            self.store.write_all(&trees)?;
+        } else {
+            self.store.draft(Drafted::objects(trees));
+        }
         let mut index = Index::open(&self.store)?;
         let behind = self.behind(&index, self.revision, &revision)?;
         let mut conflicts = self.conflicts(&mut index, self.revision, &revision)?;
@@ -499,8 +509,7 @@ impl Workspace {
         } else if let Some(paths) = self.pending_access.take() {
             self.apply_paths(&paths, false)?;
         }
-        let (mut working_copy, replaced) = self.scan()?;
-        self.store.write_drafts()?;
+        let (mut working_copy, replaced) = self.scan(true)?;
         if replaced.is_some() {
             self.save_cache(&working_copy.cache)?;
         }
