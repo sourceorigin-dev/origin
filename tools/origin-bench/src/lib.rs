@@ -1,6 +1,7 @@
 //! The framework that runs origin's benchmarks, which are in
 //! `benches/suite`. `just bench` times them, and `just bench-counts` checks
 //! what each costs, such as its syncs, against `counts.toml`.
+//! `just bench-compare` times them against another revision's.
 //!
 //! A benchmark is a function that takes a [`Bench`] and calls
 //! [`Bench::run`] or [`Bench::run_with`] once with the operation to
@@ -29,12 +30,14 @@
 //! them. The compiler warns about a benchmark missing from its module's list.
 
 mod bench;
+mod compare;
 mod counts;
 mod program;
 mod report;
 mod suite;
 
 pub use bench::Bench;
+pub use compare::{Comparison, Verdict};
 pub use counts::Counter;
 pub use program::{Error, run};
 pub use report::{Report, Timing, Work};

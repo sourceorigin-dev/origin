@@ -25,6 +25,7 @@ repository = "https://github.com/sourceorigin-dev/origin"
 
 [workspace.dependencies]
 # Internal
+origin-bench = { version = "0.1.0", path = "tools/origin-bench" }
 origin-client = { version = "0.1.0", path = "crates/origin-client" }
 origin-os = { version = "0.1.0", path = "crates/origin-os" }
 origin-repo = { version = "0.1.0", path = "crates/origin-repo" }

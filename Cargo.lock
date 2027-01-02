@@ -2681,7 +2681,9 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "origin-bench",
  "origin-src",
+ "serde_json",
  "sourceorigin-standard",
 ]
 

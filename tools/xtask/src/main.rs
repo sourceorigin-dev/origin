@@ -4,6 +4,9 @@
 //!   same working tree with hyperfine, locally and syncing with a server,
 //!   and writes `docs/benchmarks.md`. The tree is a synthetic fixture of N
 //!   files, or a copy of PATH.
+//! - `bench-compare [--base REV] [--rounds N] [ARG]...`: times the benchmarks
+//!   of `tools/origin-bench` against those of REV, `origin/main` by default.
+//!   Passes each ARG on to them, such as a name.
 //! - `edit DIR COUNT`: appends a line to COUNT files spread across DIR. The
 //!   benchmarks use it to change files between runs.
 //! - `standard [ARGS]`: the engineering standard's rules and commands;
@@ -11,6 +14,7 @@
 //! - `check-changed [BASE]`: CI's quick checks, for only what changed since
 //!   the merge base with BASE, `origin/main` by default ([`check_changed`]).
 
+mod bench_compare;
 mod check_changed;
 
 use std::fmt::Write as _;
@@ -26,11 +30,14 @@ use origin_src::fixture::FixtureTree;
 use sourceorigin_standard::check_changed::DEFAULT_BASE;
 use sourceorigin_standard::{CommandExt, Workspace, rules, workspace};
 
+use bench_compare::BenchCompare;
+
 fn main() -> Result<ExitCode> {
     let workspace = workspace!();
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         Some("bench-git") => BenchGit::parse(args)?.run(workspace)?,
+        Some("bench-compare") => BenchCompare::parse(args)?.run(&workspace)?,
         Some("edit") => {
             let (Some(dir), Some(count)) = (args.next(), args.next()) else {
                 bail!("usage: cargo xtask edit DIR COUNT");
@@ -47,7 +54,7 @@ fn main() -> Result<ExitCode> {
             return Ok(check_changed::CI.run(workspace.root(), base)?);
         }
         _ => bail!(
-            "usage: cargo xtask <bench-git [--files N] [--tree PATH] | edit DIR COUNT | standard [ARGS] | check-changed [BASE]>"
+            "usage: cargo xtask <bench-git [--files N] [--tree PATH] | bench-compare [--base REV] [--rounds N] [ARG]... | edit DIR COUNT | standard [ARGS] | check-changed [BASE]>"
         ),
     }
     Ok(ExitCode::SUCCESS)
