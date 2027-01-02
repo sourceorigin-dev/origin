@@ -1846,6 +1846,40 @@ mod tests {
         .encode()
     }
 
+    /// The next commit trusts the stat cache, so a file named there without its
+    /// blob in the store would be missing from it.
+    #[test]
+    fn a_read_only_snapshot_caches_only_stored_files() {
+        let root = tempfile::tempdir().expect("a temporary directory is created");
+        let config = tempfile::tempdir().expect("a temporary directory is created");
+        let config = UserConfig::new(
+            config.path().to_owned(),
+            "ada".parse().expect("the text parses"),
+        );
+        let mut workspace = Workspace::init(root.path(), config, &Actor::new("test"))
+            .expect("the repository initializes");
+        for name in ["kept", "edited"] {
+            fs::write(root.path().join(name), name).expect("the file is written");
+        }
+        workspace.new_change("").expect("the files are recorded");
+        fs::write(root.path().join("edited"), "again").expect("the file is written");
+        fs::write(root.path().join("added"), "new").expect("the file is written");
+
+        workspace.snapshot().expect("the files are snapshotted");
+
+        let cache = StatCache::load(&workspace.meta(Workspace::STATE));
+        assert_eq!(cache.files.keys().collect::<Vec<_>>(), ["kept"]);
+        let store = Store::new(workspace.store.root(), Native::default());
+        for id in cache
+            .files
+            .values()
+            .map(|&(_, id)| id)
+            .chain(cache.root.map(Into::into))
+        {
+            assert!(store.contains(id).expect("the store is read"));
+        }
+    }
+
     /// A write's later layers hold revisions too: here `e` follows `d`, which the
     /// queue rebased as `q` before the write, so publishing `e` would make the
     /// change diverge.
