@@ -14,6 +14,8 @@ enum Call {
     /// A batch sync, with how many of its files existed when it ran: staged
     /// files not yet renamed, or files written in place.
     Batch(usize),
+    /// A batch sync of directories.
+    Dirs(Vec<PathBuf>),
 }
 
 impl Recorder {
@@ -37,8 +39,12 @@ impl Durability for Recorder {
             let source = io::Error::other("batch failed");
             return Err(Error::new(Op::Sync, Path::new("batch"), source));
         }
-        let unpublished = files.into_iter().filter(|temp| temp.exists()).count();
-        self.record(Call::Batch(unpublished));
+        let paths: Vec<_> = files.into_iter().map(Path::to_owned).collect();
+        self.record(if paths.iter().any(|path| path.is_dir()) {
+            Call::Dirs(paths)
+        } else {
+            Call::Batch(paths.iter().filter(|path| path.exists()).count())
+        });
         Ok(())
     }
 }
@@ -101,9 +107,7 @@ fn syncs_the_batch_before_publishing_and_each_directory_once() {
         recorder.take(),
         [
             Call::Batch(3),
-            Call::Dir(root.to_owned()),
-            Call::Dir(root.join("a")),
-            Call::Dir(root.join("b/c")),
+            Call::Dirs(vec![root.to_owned(), root.join("a"), root.join("b/c")]),
         ],
         "the whole batch is synced before any file is renamed, then each \
              changed directory once, and the one holding `a`, which it found"
@@ -168,9 +172,11 @@ fn writes_into_a_directory_another_made_sync_what_holds_it() {
         recorder.take(),
         [
             Call::Batch(2),
-            Call::Dir(root.to_owned()),
-            Call::Dir(root.join("new")),
-            Call::Dir(root.join("new/sub")),
+            Call::Dirs(vec![
+                root.to_owned(),
+                root.join("new"),
+                root.join("new/sub"),
+            ]),
         ],
         "or with the batch"
     );
@@ -190,14 +196,14 @@ fn syncs_the_directories_of_files_relied_on() {
         recorder.take(),
         [
             Call::Batch(1),
-            Call::Dir(
+            Call::Dirs(vec![
                 root.path()
                     .parent()
                     .expect("the path has a parent")
-                    .to_owned()
-            ),
-            Call::Dir(root.path().to_owned()),
-            Call::Dir(root.path().join("other")),
+                    .to_owned(),
+                root.path().to_owned(),
+                root.path().join("other"),
+            ]),
         ]
     );
 }
@@ -242,10 +248,8 @@ fn layers_are_published_in_order() {
         recorder.take(),
         [
             Call::Batch(2),
-            Call::Dir(root.to_owned()),
-            Call::Dir(root.join("a")),
-            Call::Dir(root.to_owned()),
-            Call::Dir(root.join("b")),
+            Call::Dirs(vec![root.to_owned(), root.join("a")]),
+            Call::Dirs(vec![root.to_owned(), root.join("b")]),
         ],
         "the batch is synced once, then each layer's directories"
     );
@@ -282,13 +286,13 @@ fn files_written_in_place_are_synced_with_the_batch() {
         recorder.take(),
         [
             Call::Batch(2),
-            Call::Dir(
+            Call::Dirs(vec![
                 root.path()
                     .parent()
                     .expect("the path has a parent")
-                    .to_owned()
-            ),
-            Call::Dir(root.path().to_owned())
+                    .to_owned(),
+                root.path().to_owned(),
+            ])
         ],
         "the log is synced in the batch, and its directory isn't"
     );

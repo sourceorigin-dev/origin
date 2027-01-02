@@ -422,7 +422,7 @@ fn a_failed_compaction_loses_nothing() {
         .write_all(&second)
         .expect("`write_all(&second)` succeeds");
 
-    store.platform.crash_after(1);
+    store.platform.crash_after(2);
     assert!(store.compact().is_err());
     let fresh = Store::new(&store.root, Native::default());
     assert_readable(&fresh, &first);
