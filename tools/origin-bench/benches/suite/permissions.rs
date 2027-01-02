@@ -14,6 +14,7 @@ use crate::fixtures::{Repository, snapshot};
 suite!("permissions":
     walk[Who::Owner, Who::NoRules, Who::Rules],
     walk_ids[Who::Owner, Who::Rules],
+    walk_under_rules[1, 100, 1_000],
     land_one_edit[Who::Owner, Who::NoRules, Who::Rules],
 );
 
@@ -62,6 +63,31 @@ impl Who {
 /// Walks the whole snapshot of `main`'s tip, as a clone fetches it.
 fn walk(bench: &mut Bench<'_>, who: Who) {
     let (caller, repository) = who.setup();
+    let tip = repository.tip(&TargetName::MAIN);
+    let request = FetchSnapshot::whole(RecordId::Acceptance(tip));
+    bench.run(|| {
+        repository
+            .service
+            .snapshot(&caller, &request)
+            .expect("the snapshot is taken")
+    });
+}
+
+/// Walks the snapshot under a policy with a rule for each of `count` of its
+/// 1,000 directories.
+fn walk_under_rules(bench: &mut Bench<'_>, count: u32) {
+    let rules: Vec<_> = (0..count)
+        .map(|n| {
+            let path = format!("dir{}/sub{}", n / 32, n % 32);
+            format!("[[paths]]\npath = \"{path}\"\ngrants = {{ all = \"read\" }}\n")
+        })
+        .collect();
+    let repository = Repository::with_policy(&rules.concat());
+    repository.land_snapshot(snapshot(repository.store(), FixtureTree::LARGE));
+    let caller = Caller::Principal {
+        principal: "user:bench".parse().expect("the name is valid"),
+        scope: None,
+    };
     let tip = repository.tip(&TargetName::MAIN);
     let request = FetchSnapshot::whole(RecordId::Acceptance(tip));
     bench.run(|| {

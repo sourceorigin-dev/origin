@@ -26,7 +26,7 @@ suite!("store":
     remove_stale_temps,
     read[4 * KIB, MIB],
     append,
-    open_index[20_000],
+    open_index[1_000, 10_000, 100_000; 1_000_000],
     rebuild_index[20_000],
     read_events[10_000],
     poll_events[10_000],
