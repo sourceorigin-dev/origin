@@ -459,8 +459,7 @@ impl OriginService {
             self.snapshot_of(&mut Reader::new(&self.store, &rights.paths), request.of)?;
         let mut have = Vec::new();
         for &id in &request.have {
-            let object = self.store.try_read(id.into())?;
-            if object.is_some_and(|object| object.kind().ok() == Some(ObjectKind::Tree)) {
+            if self.store.kind(id.into())? == Some(ObjectKind::Tree) {
                 have.push(id);
             }
         }
@@ -702,10 +701,7 @@ impl OriginService {
             }
             Self::check_payload(id, &record, |id| match held.get(&id) {
                 Some(&kind) => Ok(kind),
-                None if dependencies.depend(id)? => Ok(self
-                    .store
-                    .try_read(id)?
-                    .and_then(|object| object.kind().ok())),
+                None if dependencies.depend(id)? => self.store.kind(id),
                 None => Ok(None),
             })?;
             match record {
@@ -829,7 +825,7 @@ impl OriginService {
     }
 
     /// Checks that each object of `stored`, which the repository has, is of the
-    /// kind the pack object needing it expects. Reads them on every core.
+    /// kind the pack object needing it expects, using every core.
     fn check_kinds(
         &self,
         stored: &HashMap<ObjectId, (ObjectId, ObjectKind)>,
@@ -837,8 +833,7 @@ impl OriginService {
         let stored: Vec<_> = stored.iter().collect();
         let checked = Store::<Native>::on_every_core(&stored, |chunk| {
             for &(&needed, &(id, kind)) in chunk {
-                let object = self.store.read(needed)?;
-                if object.kind().ok() != Some(kind) {
+                if self.store.kind(needed)? != Some(kind) {
                     return Err(ServiceError::WrongKind { id, needed, kind });
                 }
             }
