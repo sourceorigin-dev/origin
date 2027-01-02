@@ -103,9 +103,9 @@ impl<P: Platform> Store<P> {
         }
     }
 
-    /// Adds `objects` to the store's drafts, which it reads like objects it has
-    /// but keeps only in memory, until [`Store::write_drafts`] writes them.
-    /// Nothing written may refer to a draft before that.
+    /// Adds `objects` to the store's drafts: objects it reads like stored ones,
+    /// but keeps only in memory until [`Store::write_drafts`]. Nothing written
+    /// may refer to a draft before then.
     pub fn draft(&mut self, objects: impl IntoIterator<Item = EncodedObject>) {
         Arc::make_mut(&mut self.drafts)
             .extend(objects.into_iter().map(|object| (object.id(), object)));
@@ -115,7 +115,7 @@ impl<P: Platform> Store<P> {
     ///
     /// # Errors
     ///
-    /// Fails like [`Store::write_all`].
+    /// Fails like [`Store::write_all`]. The drafts are forgotten even then.
     pub fn write_drafts(&mut self) -> Result<(), StoreError> {
         let drafts = Arc::unwrap_or_clone(mem::take(&mut self.drafts));
         if !drafts.is_empty() {

@@ -427,9 +427,9 @@ impl Workspace {
         })
     }
 
-    /// Snapshots the working copy for commands that only read it. The draft's
-    /// objects stay in memory, so the stat cache leaves out the files edited
-    /// since the recorded revision, which the next snapshot reads again.
+    /// Returns a snapshot holding a shared collection lock, without recording it
+    /// or writing its objects. Saves the stat cache, if it changed, without the
+    /// files that differ from the recorded revision.
     fn snapshot(&mut self) -> Result<WorkingCopy, WorkspaceError> {
         let (working_copy, replaced) = self.scan()?;
         if let Some(replaced) = replaced {
@@ -455,8 +455,9 @@ impl Workspace {
             .map_err(|source| WorkspaceError::io(&path, source))
     }
 
-    /// Finds the working copy's files, adding the objects the store may lack to
-    /// its drafts. Also returns the saved stat cache, if the new one replaces it.
+    /// Returns a snapshot holding a shared collection lock, and the saved stat
+    /// cache if the snapshot's differs. Adds the objects the store may lack to
+    /// the store's drafts, and writes nothing.
     fn scan(&mut self) -> Result<(WorkingCopy, Option<StatCache>), WorkspaceError> {
         let held = self.store.hold_objects()?;
         let revision: Revision = self.store.get(self.revision)?;
