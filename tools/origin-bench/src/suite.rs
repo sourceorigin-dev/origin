@@ -6,6 +6,8 @@ use crate::Bench;
 pub struct Suite {
     name: &'static str,
     pub(crate) cases: Vec<Case>,
+    /// What should have a benchmark and doesn't.
+    pub(crate) uncovered: Vec<String>,
 }
 
 /// A benchmark with one of its arguments.
@@ -24,7 +26,26 @@ impl Suite {
         Self {
             name,
             cases: Vec::new(),
+            uncovered: Vec::new(),
         }
+    }
+
+    /// Requires a benchmark named after each of `subjects`, such as each
+    /// endpoint of a server. Nothing runs while one is missing.
+    #[must_use]
+    pub fn covering(mut self, subjects: impl IntoIterator<Item = String>) -> Self {
+        let uncovered = subjects
+            .into_iter()
+            .map(|subject| format!("{}/{subject}", self.name))
+            .filter(|name| {
+                let covers = |case: &Case| {
+                    let rest = case.name.strip_prefix(name.as_str());
+                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                };
+                !self.cases.iter().any(covers)
+            });
+        self.uncovered = uncovered.collect();
+        self
     }
 
     /// Adds a benchmark that takes no argument.
