@@ -42,7 +42,7 @@ pub use crate::permissions::Caller;
 use crate::permissions::{Batch, Forbidden, PutError, Reader, Writer};
 use crate::policy::{Policy, PolicyError, Unverified};
 use crate::queue::{LandError, Queue, Waiting};
-use crate::store::{Store, StoreError};
+use crate::store::{Outgoing, Store, StoreError};
 use crate::tree::Snapshots;
 
 /// A node: its name, and the key it signs acceptances and tokens with as the
@@ -103,7 +103,8 @@ pub struct OriginService {
     policy: Mutex<Option<(AcceptanceId, Arc<Policy>)>>,
     identity: OnceLock<AcceptanceId>,
     wakeup: Wakeup,
-    /// The most bytes a fetch's answer holds: [`Pack::LIMIT`], except in tests.
+    /// The most bytes an answer with records holds: [`Pack::LIMIT`], except in
+    /// tests.
     pack_limit: usize,
 }
 
@@ -438,19 +439,21 @@ impl OriginService {
         Ok(snapshot)
     }
 
-    /// Returns the objects of the snapshot of the record the request names that the
-    /// caller lacks, as a pack, parents before children. The caller lacks an object
-    /// if none of the snapshots it has holds it at the same path. Only the paths
-    /// the request asks for are included, and the first `skip` objects are left out
-    /// (see [`Store::added`]). The content of paths the caller may not read is
-    /// withheld. The pack stops short at [`Pack::LIMIT`]: to get the rest, ask
-    /// again, skipping what came.
+    /// Sends the objects of the snapshot of the record the request names that the
+    /// caller lacks, parents before children, as a compressed pack. The caller lacks
+    /// an object if none of the snapshots it has holds it at the same path. Only the
+    /// paths the request asks for are included (see [`Store::added`]). The content
+    /// of paths the caller may not read is withheld.
     ///
     /// # Errors
     ///
     /// Fails if the record isn't a revision or an acceptance the caller sees, or
     /// the repository cannot read its snapshot.
-    pub fn snapshot(&self, caller: &Caller, request: &FetchSnapshot) -> Result<Part, ServiceError> {
+    pub fn snapshot(
+        &self,
+        caller: &Caller,
+        request: &FetchSnapshot,
+    ) -> Result<Outgoing, ServiceError> {
         let rights = self.rights(caller)?;
         let snapshot =
             self.snapshot_of(&mut Reader::new(&self.store, &rights.paths), request.of)?;
@@ -467,25 +470,8 @@ impl OriginService {
             &request.paths,
             self.filter(&rights, request.of)?,
         )?;
-        let skip = usize::try_from(request.skip).unwrap_or(usize::MAX);
-        let ids: Vec<ObjectId> = added
-            .iter()
-            .skip(skip)
-            .map(|placed| placed.entry.id)
-            .collect();
-        let mut packer = Packer::new(self.pack_limit);
-        let mut more = false;
-        self.store.read_each(&ids, |object| {
-            more = !packer.fits([&object]);
-            if !more {
-                packer.extend([object]);
-            }
-            Ok::<_, StoreError>(!more)
-        })?;
-        Ok(Part {
-            pack: packer.finish(),
-            more,
-        })
+        let ids = added.into_iter().map(|placed| placed.entry.id).collect();
+        Ok(self.store.send(ids))
     }
 
     /// Returns what a walk of the snapshot of `record` withholds from a caller with

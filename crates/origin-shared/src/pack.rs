@@ -5,12 +5,18 @@
 //! encoding. Decoding checks every object against its id, so a pack from an
 //! untrusted peer is safe to read.
 //!
-//! Transfers are limited in size. A [`Packer`] splits objects, in order,
-//! into packs of at most [`Pack::LIMIT`] bytes, so a push can take several
-//! requests. A fetch response can stop short at a [`Part`], and the client
-//! asks again for the rest.
+//! Records, and everything a push sends, travel in packs of limited size. A
+//! [`Packer`] splits objects, in order, into packs of at most [`Pack::LIMIT`]
+//! bytes, so a push can take several requests. A response with records can stop
+//! short at a [`Part`], and the client asks again for the rest.
+//!
+//! A snapshot travels as one compressed pack of any size, where the `bytes` of
+//! each entry are the object's encoding as one zstd frame that records its size.
+//! Stores keep objects in that form, so they send and receive them as they are,
+//! without holding the pack in memory.
 
 use std::collections::HashSet;
+use std::io::{self, Read};
 
 use crate::object::{DecodeError, IdMismatch, Reader};
 use crate::{EncodedObject, ObjectId};
@@ -23,7 +29,8 @@ pub struct Pack {
 }
 
 impl Pack {
-    const HEADER_LEN: usize = ObjectId::LEN + 8;
+    /// How many bytes come before an entry's `bytes`.
+    pub const HEADER_LEN: usize = ObjectId::LEN + 8;
 
     /// The most bytes one encoded pack can hold in a request or a response. A
     /// pack always holds at least one object, so a larger object is sent alone.
@@ -40,11 +47,63 @@ impl Pack {
         let len = self.objects.iter().map(Self::encoded_len).sum();
         let mut out = Vec::with_capacity(len);
         for object in &self.objects {
-            out.extend_from_slice(object.id().as_bytes());
-            out.extend_from_slice(&(object.bytes().len() as u64).to_le_bytes());
+            out.extend_from_slice(&Self::header(object.id(), object.bytes().len() as u64));
             out.extend_from_slice(object.bytes());
         }
         out
+    }
+
+    /// Encodes what comes before an entry's `bytes`: the object's id, and how many
+    /// bytes there are.
+    #[must_use]
+    pub fn header(id: ObjectId, len: u64) -> [u8; Self::HEADER_LEN] {
+        let mut header = [0; Self::HEADER_LEN];
+        header[..ObjectId::LEN].copy_from_slice(id.as_bytes());
+        header[ObjectId::LEN..].copy_from_slice(&len.to_le_bytes());
+        header
+    }
+
+    /// Reads the id and length of the next entry of a pack, or `None` at the
+    /// pack's end. Read the entry's bytes from `source` before the next header.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `source` does, or ends in the middle of the header.
+    pub fn read_header(source: &mut impl Read) -> io::Result<Option<(ObjectId, u64)>> {
+        let mut header = Vec::with_capacity(Self::HEADER_LEN);
+        source
+            .take(Self::HEADER_LEN as u64)
+            .read_to_end(&mut header)?;
+        if header.is_empty() {
+            return Ok(None);
+        }
+        let mut reader = Reader::new(&header);
+        let truncated = |_| io::Error::from(io::ErrorKind::UnexpectedEof);
+        let id = ObjectId::from_bytes(reader.array().map_err(truncated)?);
+        Ok(Some((id, reader.u64().map_err(truncated)?)))
+    }
+
+    /// Reads a whole compressed pack into memory, and checks each object against
+    /// its id.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `source` does, the pack is truncated, or an object is not valid zstd
+    /// or does not match its id.
+    pub fn decompress(mut source: impl Read) -> Result<Self, PackError> {
+        let mut objects = Vec::new();
+        while let Some((id, len)) = Self::read_header(&mut source).map_err(PackError::Read)? {
+            let mut compressed = Vec::new();
+            source
+                .by_ref()
+                .take(len)
+                .read_to_end(&mut compressed)
+                .map_err(PackError::Read)?;
+            let bytes = EncodedObject::decompress(&compressed)
+                .map_err(|source| PackError::Decompress { id, source })?;
+            objects.push(EncodedObject::verify(id, bytes)?);
+        }
+        Ok(Self { objects })
     }
 
     /// Decodes a pack and checks each object against its id. An object sent
@@ -147,10 +206,9 @@ impl Packer {
     }
 }
 
-/// A fetch's answer. It may stop short of everything requested, to stay
+/// The records a fetch asked for. It may stop short of all of them, to stay
 /// within [`Pack::LIMIT`]. Then `more` is set, and asking again for the rest
-/// returns the next part (see [`FetchRecords`](crate::api::FetchRecords) and
-/// [`FetchSnapshot`](crate::api::FetchSnapshot)).
+/// returns the next part (see [`FetchRecords`](crate::api::FetchRecords)).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Part {
     /// The objects of this part.
@@ -168,6 +226,17 @@ pub enum PackError {
     /// An object does not match its id.
     #[error(transparent)]
     Corrupt(#[from] IdMismatch),
+    /// The pack could not be read to its end.
+    #[error("cannot read pack")]
+    Read(#[source] io::Error),
+    /// An object of a compressed pack is not valid zstd.
+    #[error("cannot decompress object {id}")]
+    Decompress {
+        /// The object.
+        id: ObjectId,
+        /// Why decompressing failed.
+        source: io::Error,
+    },
 }
 
 #[cfg(test)]

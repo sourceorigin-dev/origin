@@ -162,13 +162,15 @@ fn walk(bencher: Bencher<'_, '_>, who: Who) {
         of: RecordId::Acceptance(tip(service)),
         have: Vec::new(),
         paths: Vec::new(),
-        skip: 0,
     };
     let caller = who.caller();
     bencher.bench(|| {
-        service
+        let mut outgoing = service
             .snapshot(&caller, &request)
-            .expect("the snapshot is taken")
+            .expect("the snapshot is taken");
+        while let Some(chunk) = outgoing.next_chunk().expect("the objects are read") {
+            divan::black_box(chunk);
+        }
     });
 }
 

@@ -17,7 +17,7 @@ const CHUNK: usize = 128 * 1024;
 
 /// The most bytes of a blob, compressed or not, that are read or written at
 /// once instead of in chunks, which is faster.
-const WHOLE_MAX: u64 = 1 << 20;
+pub(super) const WHOLE_MAX: u64 = 1 << 20;
 
 /// A blob's content, read a chunk at a time.
 #[derive(Debug)]

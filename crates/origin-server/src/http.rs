@@ -5,14 +5,21 @@
 //! Callers authenticate with `Authorization: Bearer <token>` (see
 //! [`Credentials`](crate::auth::Credentials)); without it, they are anonymous.
 
+use std::mem;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
-use axum::body::Bytes;
+use axum::BoxError;
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use http_body::Frame;
+use origin_repo::ErrorChain;
+use origin_repo::store::{Outgoing, StoreError};
 use origin_shared::Head;
 use origin_shared::access::{InvalidToken, Level, PathAccess, Rights};
 use origin_shared::api::{
@@ -26,6 +33,7 @@ use origin_shared::landing::Pending;
 use origin_shared::pack::{Pack, PackError, Part};
 use origin_shared::{AcceptanceId, ChangeId};
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinHandle;
 use utoipa::openapi::path::Parameter;
 use utoipa::openapi::{Content, Ref};
 use utoipa::{OpenApi, PartialSchema};
@@ -470,6 +478,59 @@ async fn list_repos(
     .map_err(|error| HttpError::Panicked(error.to_string()))?
 }
 
+/// A chunk of a snapshot and what is left to send after it, or `None` at its end.
+type NextChunk = Result<Option<(Vec<u8>, Outgoing)>, StoreError>;
+
+/// The body of a response with a snapshot. Reads the objects on the blocking
+/// thread pool, a chunk each time the client has room for more.
+enum SnapshotBody {
+    Idle(Outgoing),
+    Reading(JoinHandle<NextChunk>),
+    Finished,
+}
+
+impl http_body::Body for SnapshotBody {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let mut reading = match mem::replace(&mut *self, Self::Finished) {
+            Self::Idle(mut outgoing) => tokio::task::spawn_blocking(move || {
+                let chunk = outgoing.next_chunk()?;
+                Ok(chunk.map(|chunk| (chunk, outgoing)))
+            }),
+            Self::Reading(reading) => reading,
+            Self::Finished => return Poll::Ready(None),
+        };
+        let Poll::Ready(read) = Pin::new(&mut reading).poll(cx) else {
+            *self = Self::Reading(reading);
+            return Poll::Pending;
+        };
+        Poll::Ready(match read {
+            Ok(Ok(None)) => None,
+            Ok(Ok(Some((chunk, outgoing)))) => {
+                *self = Self::Idle(outgoing);
+                Some(Ok(Frame::data(chunk.into())))
+            }
+            Ok(Err(error)) => {
+                tracing::error!(error = %ErrorChain(&error), "cannot send a snapshot");
+                Some(Err(error.into()))
+            }
+            Err(error) => Some(Err(error.into())),
+        })
+    }
+}
+
+impl IntoResponse for SnapshotBody {
+    fn into_response(self) -> Response {
+        let content_type = [(header::CONTENT_TYPE, "application/octet-stream")];
+        (content_type, Body::new(self)).into_response()
+    }
+}
+
 /// One part of a fetch, as a response: its encoded pack, with the [`MORE`]
 /// header if it stopped short. It is built inside the call, so the pack is
 /// encoded on the blocking thread pool.
@@ -529,8 +590,8 @@ async fn fetch_records(
     .await
 }
 
-/// Fetches the objects of a snapshot that the caller lacks, as a pack. This is
-/// the only way trees and blobs leave a repository.
+/// Fetches the objects of a snapshot that the caller lacks, as a compressed
+/// pack. This is the only way trees and blobs leave a repository.
 #[utoipa::path(
     post,
     path = "/api/v1/repos/{repo}/snapshots/fetch",
@@ -540,19 +601,19 @@ async fn fetch_records(
     responses(
         (status = 401, description = "The token is invalid or expired", body = ApiError),
         (status = 503, description = "The host is temporarily unavailable", body = ApiError),
-        (status = 200, description = "The trees and blobs, parents before children, as a pack, of at most 64 MiB, but for an object alone", content_type = "application/octet-stream", body = Binary, headers(("origin-more" = bool, description = "Present if the pack stopped short: ask again, skipping the objects it holds"))),
+        (status = 200, description = "The trees and blobs, parents before children, as a compressed pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object", content_type = "application/octet-stream", body = Binary),
         (status = 404, description = "The repository or the snapshot does not exist", body = ApiError)
     )
 )]
 async fn fetch_snapshot(
     repo: RepoRequest,
     Json(request): Json<FetchSnapshot>,
-) -> Result<PackResponse, HttpError> {
+) -> Result<SnapshotBody, HttpError> {
     repo.call(Access::Read, move |entry, caller| {
         entry
             .service
             .snapshot(caller, &request)
-            .map(PackResponse::from)
+            .map(SnapshotBody::Idle)
     })
     .await
 }
