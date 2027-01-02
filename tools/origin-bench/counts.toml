@@ -1,0 +1,10 @@
+# What one run of each benchmark costs. `just bench-counts --update` writes this file.
+"platform/batched/1" = { syncs = 3 }
+"platform/batched/128" = { syncs = 3 }
+"platform/batched/16" = { syncs = 3 }
+"platform/batched_parallel/128" = { syncs = 3 }
+"platform/batched_parallel/16" = { syncs = 3 }
+"platform/batched_sharded/128" = { syncs = 34 }
+"platform/one_at_a_time/1" = { syncs = 3 }
+"platform/one_at_a_time/128" = { syncs = 384 }
+"platform/one_at_a_time/16" = { syncs = 48 }

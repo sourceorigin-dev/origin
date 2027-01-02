@@ -7,7 +7,9 @@ use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
-use crate::{CloneFile, Durability, Error, FileLock, FileSystem, FsKind, Op, Processes, ReadAt};
+use crate::{
+    CloneFile, Durability, Error, FileLock, FileSystem, FsKind, Op, Processes, ReadAt, Syncs,
+};
 
 /// The macOS implementation of [`Platform`](crate::Platform).
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,12 +53,14 @@ impl Durability for MacOs {
         let mut last = None;
         for path in files {
             let file = File::open(path).map_err(|source| Error::new(Op::Open, path, source))?;
+            Syncs::count();
             rustix::fs::fsync(&file).map_err(|errno| Error::new(Op::Sync, path, errno.into()))?;
             last = Some((file, path));
         }
         let Some((file, path)) = last else {
             return Ok(());
         };
+        Syncs::count();
         rustix::fs::fcntl_fullfsync(&file).map_err(|errno| Error::new(Op::Sync, path, errno.into()))
     }
 }

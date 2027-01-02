@@ -14,7 +14,7 @@ pub(crate) struct Case {
     pub(crate) name: String,
     /// Whether only `--full` runs it.
     pub(crate) full: bool,
-    pub(crate) run: Box<dyn Fn(&mut Bench)>,
+    pub(crate) run: Box<dyn Fn(&mut Bench<'_>)>,
 }
 
 impl Suite {
@@ -28,7 +28,7 @@ impl Suite {
     }
 
     /// Adds a benchmark that takes no argument.
-    pub fn add(&mut self, name: &str, run: fn(&mut Bench)) {
+    pub fn add(&mut self, name: &str, run: fn(&mut Bench<'_>)) {
         self.cases.push(Case {
             name: format!("{}/{name}", self.name),
             full: false,
@@ -43,7 +43,7 @@ impl Suite {
         name: &str,
         arg: A,
         full: bool,
-        run: fn(&mut Bench, A),
+        run: fn(&mut Bench<'_>, A),
     ) {
         self.cases.push(Case {
             name: format!("{}/{name}/{arg:?}", self.name),

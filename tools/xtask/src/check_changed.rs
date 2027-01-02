@@ -32,6 +32,10 @@ pub const CI: Ci = Ci {
             command: &["just", "msrv"],
             run: Run::InCi("installs the minimum supported Rust and builds again with it"),
         },
+        Recipe {
+            command: &["just", "bench-counts"],
+            run: Run::InCi("builds again with optimizations, then runs every benchmark"),
+        },
     ],
 };
 

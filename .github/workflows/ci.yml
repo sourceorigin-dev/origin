@@ -121,6 +121,25 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: just msrv
 
+  # What each benchmark costs, such as its syncs, which doesn't depend on the
+  # machine as timings do.
+  bench:
+    name: bench
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
+        with:
+          tool: just
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: bench
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just bench-counts
+
   # The engineering standard's rules read more than the Rust sources, so they
   # run on every change.
   standard:
@@ -141,11 +160,11 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [changes, checks, rust, msrv, standard]
+    needs: [changes, checks, rust, msrv, bench, standard]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: checks, rust, msrv
+          allowed-skips: checks, rust, msrv, bench
           jobs: ${{ toJSON(needs) }}

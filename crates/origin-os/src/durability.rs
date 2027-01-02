@@ -13,6 +13,27 @@ use parking_lot::Mutex;
 
 use crate::{Error, Op};
 
+/// How many syncs this process issued.
+#[derive(Debug)]
+pub struct Syncs;
+
+/// The number [`Syncs::issued`] returns.
+static SYNCS: AtomicU64 = AtomicU64::new(0);
+
+impl Syncs {
+    /// Returns how many times this process has asked the system to sync a
+    /// file, a directory or a file system, through the native platform.
+    #[must_use]
+    pub fn issued() -> u64 {
+        SYNCS.load(Ordering::Relaxed)
+    }
+
+    /// Counts one more sync.
+    pub(crate) fn count() {
+        SYNCS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Flushes written data to stable storage, so it survives a crash or a
 /// power loss.
 ///
@@ -26,6 +47,7 @@ pub trait Durability {
     ///
     /// Fails if the file system reports a write error.
     fn sync_file(&self, file: &File) -> io::Result<()> {
+        Syncs::count();
         file.sync_data()
     }
 
@@ -37,7 +59,9 @@ pub trait Durability {
     /// Fails if the directory cannot be opened or the file system reports a
     /// write error.
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
-        File::open(dir)?.sync_all()
+        let dir = File::open(dir)?;
+        Syncs::count();
+        dir.sync_all()
     }
 
     /// Flushes the contents of many files at once, more cheaply than

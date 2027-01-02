@@ -66,7 +66,7 @@ impl fmt::Display for Timing {
         match self.work {
             Some(Work::Items(items)) => {
                 let rate = f64::from(items) / self.percentile(50);
-                write!(f, "  {} items/s", Scaled(rate))
+                write!(f, "  {}items/s", Scaled(rate))
             }
             Some(Work::Bytes(bytes)) => {
                 let rate = f64::from(bytes) / self.percentile(50);

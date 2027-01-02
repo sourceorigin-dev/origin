@@ -72,6 +72,12 @@ serve *ARGS:
 bench *ARGS:
     @cargo bench --locked --package origin-bench -- {{ARGS}}
 
+# Checks what each benchmark costs, such as its syncs, against
+# tools/origin-bench/counts.toml. `--update` writes what it finds there.
+# Works in memory where it can, as the disk changes no count.
+bench-counts *ARGS:
+    @TMPDIR={{ if path_exists("/dev/shm") == "true" { "/dev/shm" } else { env("TMPDIR", "/tmp") } }} cargo bench --locked --package origin-bench -- --measure counts {{ARGS}}
+
 # The benchmarks not yet moved to tools/origin-bench. ARGS are divan's.
 bench-divan *ARGS:
     @cargo bench --locked --workspace --exclude origin-bench --bench '*' -- {{ARGS}}

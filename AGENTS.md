@@ -58,6 +58,9 @@ benchmark, and its numbers in the pull request.
 
 - `just bench [NAME]...`: times the benchmarks of `tools/origin-bench`, such
   as `object/`. `just bench --help` lists its options.
+- `just bench-counts`: checks what each benchmark costs, such as its syncs,
+  against `tools/origin-bench/counts.toml`, as CI does. A change that moves a
+  count runs it with `--update` and explains the new one.
 - `just bench-divan`: the divan benchmarks not yet moved there (store writes,
   snapshots, input digests and promotion, landing, permission checks,
   reading events, the server's request latency and long-poll wakeups,

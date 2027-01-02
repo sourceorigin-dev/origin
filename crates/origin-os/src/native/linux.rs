@@ -10,7 +10,9 @@ use std::panic;
 use std::path::Path;
 use std::thread;
 
-use crate::{CloneFile, Durability, Error, FileLock, FileSystem, FsKind, Op, Processes, ReadAt};
+use crate::{
+    CloneFile, Durability, Error, FileLock, FileSystem, FsKind, Op, Processes, ReadAt, Syncs,
+};
 
 /// The Linux implementation of [`Platform`](crate::Platform).
 #[derive(Clone, Copy, Debug, Default)]
@@ -79,6 +81,7 @@ impl Durability for Linux {
         };
         if others.len() >= Self::SYNC_EACH {
             return Self::sync_path(one, |file| {
+                Syncs::count();
                 rustix::fs::syncfs(file).map_err(io::Error::from)
             });
         }
