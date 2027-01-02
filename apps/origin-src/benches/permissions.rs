@@ -139,7 +139,7 @@ fn put(service: &OriginService, snapshot: TreeId) -> ChangeId {
         objects: vec![description, revision.encode()],
     };
     service
-        .put_records(&Caller::Owner, pack)
+        .put_records(&Caller::Owner, &pack)
         .expect("the records are stored");
     revision.change
 }

@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use origin_os::Platform;
 use origin_repo::store::{Batch, Drafted, Store, StoreError};
 use origin_repo::tree::Snapshots;
-use origin_shared::object::BlobHasher;
+use origin_shared::object::{ContentHasher, ObjectKind};
 use origin_shared::{
     EncodedObject, EntryKind, EntryName, InvalidName, ObjectId, Record, RepoPath, Tree, TreeEntry,
     TreeId,
@@ -346,7 +346,7 @@ impl<'a, P: Platform> Scanner<'a, P> {
             let id = if let Some(batch) = batch {
                 batch.write_file(&file.absolute, stat.size)?
             } else {
-                let mut hasher = BlobHasher::default();
+                let mut hasher = ContentHasher::new(ObjectKind::Blob);
                 File::open(&file.absolute)
                     .and_then(|content| hasher.read(content))
                     .map_err(io_error)?;

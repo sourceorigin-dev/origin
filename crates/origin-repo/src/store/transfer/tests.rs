@@ -1,5 +1,3 @@
-use std::io::Cursor;
-
 use origin_shared::{EntryKind, EntryName, Record, Tree, TreeEntry};
 
 use super::super::tests::store;
@@ -30,10 +28,11 @@ fn sent(store: &Store, ids: Vec<ObjectId>) -> Vec<u8> {
     pack
 }
 
-fn receive(store: &Store, pack: &[u8]) -> Result<(), StoreError> {
+fn receive(store: &Store, pack: &[u8]) -> Result<usize, StoreError> {
     let batch = store.batch();
-    batch.receive(Cursor::new(pack))?;
-    batch.commit()
+    let new = batch.receive(pack, |_| Ok::<_, StoreError>(0))?;
+    batch.commit()?;
+    Ok(new)
 }
 
 #[test]
@@ -57,7 +56,8 @@ fn objects_of_every_size_arrive() {
     let pack = sent(&from, objects.iter().map(EncodedObject::id).collect());
 
     let (_dir, to) = store();
-    receive(&to, &pack).expect("the objects arrive");
+    let new = receive(&to, &pack).expect("the objects arrive");
+    assert_eq!(new, objects.len());
     for object in &objects {
         assert_eq!(
             to.read(object.id()).expect("the object arrived"),
@@ -66,7 +66,8 @@ fn objects_of_every_size_arrive() {
             object.bytes().len()
         );
     }
-    receive(&to, &pack).expect("they can be sent again");
+    let new = receive(&to, &pack).expect("they can be sent again");
+    assert_eq!(new, 0);
 }
 
 #[test]
@@ -99,6 +100,11 @@ fn invalid_objects_are_refused() {
                 !to.contains(blob.id()).expect("the store answers"),
                 "{case}"
             );
+            let (_dir, holder) = store();
+            holder
+                .write_all(std::slice::from_ref(&blob))
+                .expect("the blob is written");
+            receive(&holder, &pack).expect_err("holding the object proves nothing");
         }
     }
 }

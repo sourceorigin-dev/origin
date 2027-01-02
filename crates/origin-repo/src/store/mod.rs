@@ -37,7 +37,7 @@ use crate::targets;
 pub use blobs::BlobReader;
 pub use packs::Compaction;
 use packs::{PackWriter, Packs};
-pub use transfer::Outgoing;
+pub use transfer::{Arrived, Outgoing};
 
 mod blobs;
 pub mod packs;
@@ -100,10 +100,6 @@ impl Drafted {
 
 impl<P: Platform> Store<P> {
     const LAYOUT: &[u8] = b"1\n";
-
-    /// The zstd compression level. It is low because higher levels shrink
-    /// source code little and slow down every snapshot.
-    const COMPRESSION_LEVEL: i32 = 1;
 
     /// How old a temporary file must be before [`Store::remove_stale_temps`]
     /// removes it. Writes finish with their own files long before that.
@@ -798,7 +794,7 @@ impl<P: Platform> Store<P> {
 /// since each write compresses its object (see [`Store::write_all`]).
 #[derive(Debug)]
 pub struct Batch<'a, P> {
-    store: &'a Store<P>,
+    pub(crate) store: &'a Store<P>,
     write: DurableWrite<'a, P>,
     /// What the index keeps of each new record staged, to append to the op
     /// log.
@@ -820,29 +816,6 @@ struct Small {
     packable: usize,
     /// The pack holding the others, if there are many.
     pack: Option<PackWriter>,
-}
-
-/// What a batch needs to know of an object to stage it.
-struct Checked {
-    kind: ObjectKind,
-    /// What the op log keeps of it, if it is a record.
-    entry: Option<Entry>,
-}
-
-impl Checked {
-    /// Fails if `object` is of no known kind, or a record that doesn't decode.
-    fn of(object: &EncodedObject) -> Result<Self, StoreError> {
-        let checked = object.kind().and_then(|kind| {
-            Ok(Self {
-                kind,
-                entry: Entry::of(object)?,
-            })
-        });
-        checked.map_err(|source| StoreError::Decode {
-            id: object.id(),
-            source,
-        })
-    }
 }
 
 /// An object to store loose.
@@ -885,9 +858,13 @@ impl<P: Platform> Batch<'_, P> {
         if self.held(id)? {
             return Ok(false);
         }
-        let compressed = zstd::bulk::compress(object.bytes(), Store::<P>::COMPRESSION_LEVEL)
+        let decode = |source| StoreError::Decode { id, source };
+        let kind = object.kind().map_err(decode)?;
+        let entry = Entry::of(object).map_err(decode)?;
+        let compressed = object
+            .compress()
             .map_err(|source| StoreError::io(&self.store.path(id), source))?;
-        self.stage(layer, Checked::of(object)?, id, &compressed)
+        self.stage(layer, id, kind, entry, &compressed)
     }
 
     /// Returns whether the store has `id`, so the batch needn't write it. If it
@@ -896,16 +873,17 @@ impl<P: Platform> Batch<'_, P> {
         self.hold(&self.store.path(id), || self.packed(id))
     }
 
-    /// Stages the object `id` in `layer`, given its compressed encoding, and
-    /// returns whether the batch had yet to stage it.
+    /// Stages the object `id` in `layer`, given what the op log keeps of it, if it
+    /// is a record, and its compressed encoding. Returns whether the batch had yet
+    /// to stage it.
     fn stage(
         &self,
         layer: usize,
-        object: Checked,
         id: ObjectId,
+        kind: ObjectKind,
+        entry: Option<Entry>,
         compressed: &[u8],
     ) -> Result<bool, StoreError> {
-        let Checked { kind, entry } = object;
         let record = entry.is_some();
         if !record && compressed.len() as u64 > Store::<P>::PACKED_MAX && kind != ObjectKind::Tree {
             self.write.stage(self.store.path(id), compressed)?;

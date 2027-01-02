@@ -12,12 +12,13 @@ use origin_server::server::{RepoCatalog, RepoState, Repository};
 use origin_server::{HostError, HostFuture};
 use origin_shared::access::Token;
 use std::collections::BTreeMap;
+use std::iter;
 use std::slice;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
-use origin_client::{Client, Error, Repo, SnapshotError};
+use origin_client::{Client, Error, Outgoing, Repo, SnapshotError};
 use origin_shared::api::{
     ApiError, BrowseQuery, ErrorCode, EventsQuery, Expected, FetchRecords, FetchSnapshot,
     InventoryRequest, LandRequest, List, LogQuery, NewTarget, PromoteRequest, PutQuery, RepoName,
@@ -228,6 +229,11 @@ impl Made {
         Pack {
             objects: self.objects.clone(),
         }
+    }
+
+    fn outgoing(&self) -> Outgoing {
+        let pack = self.pack().encode().expect("the pack is encoded");
+        Outgoing::new(pack.len() as u64, iter::once(Ok(pack)))
     }
 }
 
@@ -664,17 +670,17 @@ async fn pushes_compare_and_swap_the_heads_they_saw() {
         }]),
     };
     let first = Made::revision(change(1), base, Vec::new(), &[("a", "first")]);
-    repo.push_records(&first.pack(), &expect(&[]))
+    repo.push_records(first.outgoing(), &expect(&[]))
         .await
         .expect("the server answers");
 
     let left = Made::revision(change(1), base, vec![first.id], &[("a", "left")]);
     let right = Made::revision(change(1), base, vec![first.id], &[("a", "right")]);
-    repo.push_records(&left.pack(), &expect(&[first.id]))
+    repo.push_records(left.outgoing(), &expect(&[first.id]))
         .await
         .expect("the server answers");
     let error = repo
-        .push_records(&right.pack(), &expect(&[first.id]))
+        .push_records(right.outgoing(), &expect(&[first.id]))
         .await
         .expect_err("the request is refused");
     assert_eq!(code(error), ErrorCode::Conflict);
@@ -685,7 +691,7 @@ async fn pushes_compare_and_swap_the_heads_they_saw() {
         repo.inventory(&request).await.expect("the server answers")[0].heads,
         [left.id]
     );
-    repo.push_records(&right.pack(), &expect(&[left.id]))
+    repo.push_records(right.outgoing(), &expect(&[left.id]))
         .await
         .expect("the server answers");
 }

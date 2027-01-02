@@ -201,7 +201,7 @@ impl Hosted {
         let id = revision.id().into();
         let objects = vec![checks, lib, src, root, description, revision];
         self.service
-            .put_records(&Caller::Owner, Pack { objects })
+            .put_records(&Caller::Owner, &Pack { objects })
             .expect("the records are put");
         (change, id)
     }

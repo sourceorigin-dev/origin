@@ -191,20 +191,19 @@ impl Object {
     }
 }
 
-/// Hashes a blob's content into its id, a chunk at a time.
+/// Hashes an object's content into its id, a chunk at a time.
 #[derive(Clone, Debug)]
-pub struct BlobHasher(blake3::Hasher);
+pub struct ContentHasher(blake3::Hasher);
 
-impl Default for BlobHasher {
-    /// Starts with no content.
-    fn default() -> Self {
+impl ContentHasher {
+    /// Starts an object of `kind` with no content.
+    #[must_use]
+    pub fn new(kind: ObjectKind) -> Self {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(&[ObjectKind::Blob as u8]);
+        hasher.update(&[kind as u8]);
         Self(hasher)
     }
-}
 
-impl BlobHasher {
     /// Adds the next bytes of the content.
     pub fn update(&mut self, content: &[u8]) {
         self.0.update(content);
@@ -219,7 +218,7 @@ impl BlobHasher {
         self.0.update_reader(content).map(drop)
     }
 
-    /// Returns the id of a blob holding the content added so far.
+    /// Returns the id of the object holding the content added so far.
     #[must_use]
     pub fn id(&self) -> ObjectId {
         ObjectId::from_bytes(*self.0.finalize().as_bytes())
@@ -297,6 +296,19 @@ impl EncodedObject {
     /// one allocation. Larger frames stream, since a corrupt frame can claim
     /// any size.
     const ONE_SHOT_MAX: u64 = 64 << 20;
+
+    /// The zstd compression level. It is low because higher levels shrink
+    /// source code little and slow down every snapshot.
+    pub const COMPRESSION_LEVEL: i32 = 1;
+
+    /// Compresses the encoding into one zstd frame that records its size.
+    ///
+    /// # Errors
+    ///
+    /// Fails if zstd does.
+    pub fn compress(&self) -> io::Result<Vec<u8>> {
+        zstd::bulk::compress(&self.bytes, Self::COMPRESSION_LEVEL)
+    }
 
     /// Returns the size that a zstd frame records, given its first bytes.
     ///

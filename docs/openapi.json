@@ -1051,7 +1051,7 @@
     },
     "/api/v1/repos/{namespace}/{repo}/records": {
       "put": {
-        "summary": "Puts a batch of objects as a pack: snapshots, revisions and statements. Each\nmay only need objects that the batch or the repository has, of the right\nkinds. With `expect`, puts them only if the changes it names still have the\nheads it gives when the records are published.",
+        "summary": "Puts a batch of objects as a pack: snapshots, revisions and statements. Each\nmay only need objects that the batch or the repository has, of the right\nkinds. What a tree needs must come before it. With `expect`, puts them only if the changes it names still have the\nheads it gives when the records are published.",
         "operationId": "put_records_namespaced",
         "parameters": [
           {
@@ -1082,7 +1082,7 @@
           }
         ],
         "requestBody": {
-          "description": "The objects, as a pack",
+          "description": "The objects, as a pack of at most 1 GiB: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size",
           "content": {
             "application/octet-stream": {
               "schema": {
@@ -1201,7 +1201,7 @@
         },
         "responses": {
           "200": {
-            "description": "The records, in the order asked, each followed by its description or payload if the repository has it, as a pack: each object a 32-byte id, a little-endian u64 length and the object's encoding. At most 64 MiB, but for a record alone",
+            "description": "The records, in the order asked, each followed by its description or payload if the repository has it, as a pack: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. At most 64 MiB before compression, but for a record alone",
             "headers": {
               "origin-more": {
                 "schema": {
@@ -1273,7 +1273,7 @@
     },
     "/api/v1/repos/{namespace}/{repo}/snapshots/fetch": {
       "post": {
-        "summary": "Fetches the objects of a snapshot that the caller lacks, as a compressed\npack. This is the only way trees and blobs leave a repository.",
+        "summary": "Fetches the objects of a snapshot that the caller lacks, as a pack. This is the only way trees and blobs leave a repository.",
         "operationId": "fetch_snapshot_namespaced",
         "parameters": [
           {
@@ -1306,7 +1306,7 @@
         },
         "responses": {
           "200": {
-            "description": "The trees and blobs, each tree after what it holds, as a compressed pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object",
+            "description": "The trees and blobs, each tree after what it holds, as a pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -2882,7 +2882,7 @@
     },
     "/api/v1/repos/{repo}/records": {
       "put": {
-        "summary": "Puts a batch of objects as a pack: snapshots, revisions and statements. Each\nmay only need objects that the batch or the repository has, of the right\nkinds. With `expect`, puts them only if the changes it names still have the\nheads it gives when the records are published.",
+        "summary": "Puts a batch of objects as a pack: snapshots, revisions and statements. Each\nmay only need objects that the batch or the repository has, of the right\nkinds. What a tree needs must come before it. With `expect`, puts them only if the changes it names still have the\nheads it gives when the records are published.",
         "operationId": "put_records",
         "parameters": [
           {
@@ -2905,7 +2905,7 @@
           }
         ],
         "requestBody": {
-          "description": "The objects, as a pack",
+          "description": "The objects, as a pack of at most 1 GiB: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size",
           "content": {
             "application/octet-stream": {
               "schema": {
@@ -3016,7 +3016,7 @@
         },
         "responses": {
           "200": {
-            "description": "The records, in the order asked, each followed by its description or payload if the repository has it, as a pack: each object a 32-byte id, a little-endian u64 length and the object's encoding. At most 64 MiB, but for a record alone",
+            "description": "The records, in the order asked, each followed by its description or payload if the repository has it, as a pack: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. At most 64 MiB before compression, but for a record alone",
             "headers": {
               "origin-more": {
                 "schema": {
@@ -3088,7 +3088,7 @@
     },
     "/api/v1/repos/{repo}/snapshots/fetch": {
       "post": {
-        "summary": "Fetches the objects of a snapshot that the caller lacks, as a compressed\npack. This is the only way trees and blobs leave a repository.",
+        "summary": "Fetches the objects of a snapshot that the caller lacks, as a pack. This is the only way trees and blobs leave a repository.",
         "operationId": "fetch_snapshot",
         "parameters": [
           {
@@ -3113,7 +3113,7 @@
         },
         "responses": {
           "200": {
-            "description": "The trees and blobs, each tree after what it holds, as a compressed pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object",
+            "description": "The trees and blobs, each tree after what it holds, as a pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object",
             "content": {
               "application/octet-stream": {
                 "schema": {
