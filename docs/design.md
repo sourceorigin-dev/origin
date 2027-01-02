@@ -186,6 +186,22 @@ Landing, pulling and converging combine independent edits to the same
 regular text file by line. Two edits merge independently if an
 unchanged line between them appears in neither side’s edits. Otherwise,
 the sides must agree on the combined region. Line endings count.
+
+If one side only reorders lines and exactly two edits change the line
+count, Origin treats the whole stretch between them as one edit.
+An edit inside that stretch needs review. Elsewhere in that file, only
+a unique nonblank line can separate edits. Moving only blank lines leaves
+intervening edits independent. Origin never relocates an edit to follow a
+moved block.
+
+Identical edits usually apply once. If both sides delete the same
+command and insert it in different places, applying the deletion once
+and both insertions would run the command twice. Origin compares shared
+deletions with independent insertions and shared insertions with
+independent deletions before grouping nearby edits. If a shared edit
+could hide a move, it leaves the whole file for review. Repeated lines
+such as closing braces can also trigger this check.
+
 If one side renames a regular file within a directory and the other
 edits it, the edit follows the rename. The old content must be unique
 in that directory, with exactly one unchanged copy at a new name free
