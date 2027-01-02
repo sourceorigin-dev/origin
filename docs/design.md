@@ -1893,16 +1893,18 @@ origin <plugin> ...                 # runs origin-<plugin>, e.g. `origin ci run`
   rewrites it.
 
 Benchmarks (`just bench`) cover:
-- store writes and pack lookups;
+- every HTTP endpoint, and how fast a write wakes a long-poll;
+- every `origin` command, run as a process in a 5,000-file repository;
+- encoding, hashing and verifying objects, store writes and pack lookups;
 - snapshots, checkouts and workspace creation on a 20,000-file tree;
 - input digests and promotion;
 - landing, including concurrent proposers and target-onto-target landings;
 - permission checks;
-- reading events;
-- server request latency and long-poll wakeups;
 - clone, push and fetch over HTTP, including a fetch that brings nothing from
   a long history;
 - the CI worker's overhead per check.
+
+An endpoint or command without a benchmark fails CI.
 
 CI checks what a run of each benchmark costs against
 `tools/origin-bench/counts.toml` (`just bench-counts`). A sync waits for the

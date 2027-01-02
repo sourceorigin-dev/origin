@@ -4,6 +4,7 @@
 #![expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
 
 mod annotations;
+mod cli;
 mod fixtures;
 mod http;
 mod land;
@@ -59,6 +60,7 @@ fn main() -> ExitCode {
             http::suite().covering(http::operations()),
             sync::suite(),
             worker::suite(),
+            cli::suite().covering(cli::commands()),
         ],
         &COUNTERS,
     )
