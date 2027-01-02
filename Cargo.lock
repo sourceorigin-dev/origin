@@ -1154,6 +1154,7 @@ dependencies = [
  "clap",
  "origin-os",
  "origin-shared",
+ "origin-src",
  "serde",
  "serde_json",
  "tempfile",

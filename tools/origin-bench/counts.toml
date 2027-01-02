@@ -1,4 +1,5 @@
 # What one run of each benchmark costs. `just bench-counts --update` writes this file.
+"packs/compact/10000" = { syncs = 7 }
 "platform/batched/1" = { syncs = 3 }
 "platform/batched/128" = { syncs = 3 }
 "platform/batched/16" = { syncs = 3 }
@@ -8,3 +9,15 @@
 "platform/one_at_a_time/1" = { syncs = 3 }
 "platform/one_at_a_time/128" = { syncs = 384 }
 "platform/one_at_a_time/16" = { syncs = 48 }
+"store/append" = { syncs = 9 }
+"store/rebuild_index/20000" = { syncs = 3 }
+"store/write_batch/1000" = { syncs = 251 }
+"store/write_batch/20000" = { syncs = 258 }
+"store/write_existing/1" = { syncs = 1 }
+"store/write_existing/1000" = { syncs = 249 }
+"store/write_existing/20000" = { syncs = 256 }
+"store/write_records/1" = { syncs = 4 }
+"store/write_records/1000" = { syncs = 253 }
+"store/write_records/20000" = { syncs = 258 }
+"store/write_unbatched/1048576" = { syncs = 3 }
+"store/write_unbatched/4096" = { syncs = 3 }
