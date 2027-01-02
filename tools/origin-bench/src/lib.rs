@@ -5,7 +5,8 @@
 //!
 //! A benchmark is a function that takes a [`Bench`] and calls
 //! [`Bench::run`] or [`Bench::run_with`] once with the operation to
-//! measure. [`suite!`] lists the benchmarks of a module, each with the
+//! measure, or [`Bench::run_at_once`] with one for each of several agents
+//! that work at the same time. [`suite!`] lists the benchmarks of a module, each with the
 //! arguments to run it with:
 //!
 //! ```

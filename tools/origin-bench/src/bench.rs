@@ -2,12 +2,13 @@ use std::env;
 use std::hint::black_box;
 use std::process::Command;
 use std::time::{Duration, Instant};
+use std::{panic, thread};
 
 use crate::counts::Counts;
 use crate::{Counter, Timing, Work};
 
 /// What a benchmark measures its operation with. Each benchmark calls
-/// [`Bench::run`] or [`Bench::run_with`] once.
+/// [`Bench::run`], [`Bench::run_with`] or [`Bench::run_at_once`] once.
 pub struct Bench<'a> {
     measure: Measure<'a>,
     work: Option<Work>,
@@ -149,6 +150,44 @@ impl<'a> Bench<'a> {
             for _ in 0..runs {
                 let mut input = setup();
                 probe.around(&mut || drop(black_box(op(&mut input))));
+            }
+        });
+    }
+
+    /// Measures the operations of `agents` threads, which each run their own
+    /// over and over at the same time. `agent` returns the operation of one.
+    /// Each run is a sample. When counting, runs nothing and reports no
+    /// counts.
+    pub fn run_at_once<F: FnMut()>(&mut self, agents: u32, agent: impl Fn(u32) -> F + Sync) {
+        self.work = Some(Work::Agents(agents));
+        let (budget, seconds) = match &mut self.measure {
+            Measure::Time(budget, seconds) => (*budget, seconds),
+            Measure::Count(_, counts) => {
+                *counts = Some(Counts::new());
+                return;
+            }
+        };
+        let agent = &agent;
+        let run = move |n| {
+            let mut op = agent(n);
+            op();
+            let started = Instant::now();
+            let mut seconds = Vec::new();
+            while seconds.is_empty() || started.elapsed() < budget {
+                let mut clock = Clock::default();
+                clock.around(&mut op);
+                seconds.push(clock.0.as_secs_f64());
+            }
+            seconds
+        };
+        Self::flush();
+        thread::scope(|scope| {
+            let agents: Vec<_> = (0..agents).map(|n| scope.spawn(move || run(n))).collect();
+            for agent in agents {
+                match agent.join() {
+                    Ok(samples) => seconds.extend(samples),
+                    Err(panic) => panic::resume_unwind(panic),
+                }
             }
         });
     }

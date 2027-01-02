@@ -154,7 +154,7 @@ impl Repository {
 
     /// Makes a new change with `snapshot`, made on `base`, and the objects that
     /// hold it.
-    fn change(&self, base: Base, snapshot: TreeId) -> (Change, [EncodedObject; 2]) {
+    pub fn change(&self, base: Base, snapshot: TreeId) -> (Change, [EncodedObject; 2]) {
         let description = EncodedObject::attachment(b"bench");
         let id = change_id(self.changes.fetch_add(1, Ordering::Relaxed));
         let revision = Revision {

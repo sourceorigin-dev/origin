@@ -59,7 +59,8 @@ to a hot path (hashing, storage, snapshots, transfer) should come with a
 benchmark, and its numbers in the pull request.
 
 - `just bench [NAME]...`: times the benchmarks of `tools/origin-bench`, such
-  as `object/`. `just bench --help` lists its options.
+  as `object/`. `just bench --help` lists its options. `load/` has up to 100
+  agents use one server at once.
 - `just bench-counts`: checks what each benchmark costs, such as its syncs,
   against `tools/origin-bench/counts.toml`, as CI does. A change that moves a
   count runs it with `--update` and explains the new one.

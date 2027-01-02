@@ -17,7 +17,9 @@ use origin_shared::{
 };
 use serde::Deserialize;
 
-use crate::fixtures::{Repository, Served, change_id, content, records, snapshot, statement};
+use crate::fixtures::{
+    Repository, Served, change_id, content, own_statement, records, snapshot, statement,
+};
 
 suite!("http":
     openapi_document,
@@ -101,7 +103,7 @@ fn issue_token(bench: &mut Bench<'_>) {
 
 /// Serves a repository with one revision, and returns it, for statements to be
 /// about.
-fn serve() -> (Served, RevisionId) {
+pub fn serve() -> (Served, RevisionId) {
     let repository = Repository::new();
     let revision = records(1);
     repository
@@ -119,13 +121,7 @@ fn packs(subject: RevisionId, count: u32) -> impl FnMut() -> Pack {
         let numbers = next..next + count;
         next += count;
         let objects = numbers
-            .map(|n| {
-                let statement = Statement {
-                    issuer: "user:bench".parse().expect("the issuer is valid"),
-                    ..statement(subject, &format!("bench.k{n}"))
-                };
-                statement.encode()
-            })
+            .map(|n| own_statement(subject, &format!("bench.k{n}")))
             .collect();
         Pack { objects }
     }
@@ -421,11 +417,7 @@ fn long_poll_wakeup_behind(bench: &mut Bench<'_>, idle: u32) {
     let (served, revision) = serve();
     let idle: Vec<_> = (0..idle).map(|_| served.poll("idle.*")).collect();
     wake(bench, &served, packs(revision, 1));
-    let end = Statement {
-        issuer: "user:bench".parse().expect("the issuer is valid"),
-        ..statement(revision, "idle.end")
-    };
-    let objects = vec![end.encode()];
+    let objects = vec![own_statement(revision, "idle.end")];
     served.answer(served.sdk.put_records(&Pack { objects }));
     for poll in idle {
         served.runtime.block_on(poll).expect("the poll ends");

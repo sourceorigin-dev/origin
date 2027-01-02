@@ -53,7 +53,7 @@ enum Measure {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A benchmark returned without measuring anything.
-    #[error("`{0}` never called `Bench::run` or `Bench::run_with`")]
+    #[error("`{0}` never called a `run` method of `Bench`")]
     Unmeasured(String),
     /// Something that should have a benchmark has none.
     #[error("no benchmark covers {}: add one named after it", .0.join(", "))]
