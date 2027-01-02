@@ -1548,7 +1548,7 @@ Code that differs between platforms lives behind traits in
 
 | Trait | Linux | macOS |
 |---|---|---|
-| `Durability` | `fdatasync` per file and `fsync` per directory, in parallel; one `syncfs` for a batch of over 1,024 | `fsync` per file and directory, then one `F_FULLFSYNC` |
+| `Durability` | `fdatasync` per file and `fsync` per directory, in parallel; one `syncfs` for a batch of over 100 | `fsync` per file and directory, then one `F_FULLFSYNC` |
 | `FileLock` | `flock` | `flock` |
 | `CloneFile` | `FICLONE` | `clonefile` |
 | `FileSystem` | `statfs` magic numbers | `statfs` type names |

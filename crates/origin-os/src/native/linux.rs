@@ -20,7 +20,7 @@ pub struct Linux;
 impl Linux {
     /// The most paths a batch syncs individually. A larger batch uses a single
     /// `syncfs`.
-    const SYNC_EACH: usize = 1024;
+    const SYNC_EACH: usize = 100;
 
     /// The most threads syncing one batch.
     const SYNC_THREADS: usize = 64;
