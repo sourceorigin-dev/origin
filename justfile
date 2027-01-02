@@ -83,10 +83,6 @@ bench-counts *ARGS:
 bench-compare *ARGS:
     @cargo xtask bench-compare {{ARGS}}
 
-# The benchmarks not yet moved to tools/origin-bench. ARGS are divan's.
-bench-divan *ARGS:
-    @cargo bench --locked --workspace --exclude origin-bench --bench '*' -- {{ARGS}}
-
 # Times origin against git with hyperfine, which must be installed, and
 # rewrites docs/benchmarks.md.
 # Pass `--tree PATH` to benchmark a copy of a real working tree.

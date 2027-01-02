@@ -64,11 +64,6 @@ benchmark, and its numbers in the pull request.
 - `just bench-compare [NAME]...`: times them against `origin/main`, or
   `--base REV`, in turn, and says which changed. Give its table in a pull
   request that changes a hot path.
-- `just bench-divan`: the divan benchmarks not yet moved there (store writes,
-  snapshots, input digests and promotion, landing, permission checks,
-  reading events, the server's request latency and long-poll wakeups,
-  syncing a 20,000-file tree over HTTP, a fetch that brings nothing from a
-  long history or clones it, and the CI worker's overhead per check).
 - `just bench-git`: times origin against git on a 20,000-file tree with
   hyperfine, and rewrites `docs/benchmarks.md`.
 

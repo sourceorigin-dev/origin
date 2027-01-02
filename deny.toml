@@ -5,7 +5,7 @@ unmaintained = "workspace"
 multiple-versions = "warn"
 wildcards = "deny"
 skip = [
-  { crate = "syn@2.0.119", reason = "divan-macros and tracing-attributes have not moved to syn 3 yet" },
+  { crate = "syn@2.0.119", reason = "tracing-attributes and other macro crates have not moved to syn 3 yet" },
 ]
 
 [licenses]

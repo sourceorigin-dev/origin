@@ -35,6 +35,7 @@ mod counts;
 mod program;
 mod report;
 mod suite;
+mod tree;
 
 pub use bench::Bench;
 pub use compare::{Comparison, Verdict};
@@ -42,6 +43,7 @@ pub use counts::Counter;
 pub use program::{Error, run};
 pub use report::{Report, Timing, Work};
 pub use suite::Suite;
+pub use tree::FixtureTree;
 
 /// The bytes of a kibibyte.
 pub const KIB: u32 = 1024;

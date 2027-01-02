@@ -2,19 +2,21 @@
 //! those of a busy repository.
 
 mod repository;
+mod served;
 mod store;
 mod user;
 
+use origin_bench::FixtureTree;
 use origin_os::Platform;
 use origin_shared::{
     Base, ChangeId, EncodedObject, Kind, Record, RecordId, Revision, RevisionId, Statement,
     Timestamp, Tree, TreeId, Verdict,
 };
-use origin_src::fixture::FixtureTree;
 use origin_src::store::Store;
 use origin_src::worktree::{StatCache, Worktree};
 
 pub use repository::{Change, Repository};
+pub use served::{Served, Traffic};
 pub use store::{TempStore, Without};
 pub use user::User;
 

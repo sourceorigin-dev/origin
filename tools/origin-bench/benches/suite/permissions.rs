@@ -4,10 +4,9 @@
 //! and as a user whom path rules withhold one directory from and keep from
 //! writing another.
 
-use origin_bench::{Bench, suite};
+use origin_bench::{Bench, FixtureTree, suite};
 use origin_shared::api::FetchSnapshot;
 use origin_shared::{Base, RecordId, TargetName};
-use origin_src::fixture::FixtureTree;
 use origin_src::service::Caller;
 
 use crate::fixtures::{Repository, snapshot};

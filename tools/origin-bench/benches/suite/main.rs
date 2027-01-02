@@ -5,24 +5,42 @@
 
 mod annotations;
 mod fixtures;
+mod http;
+mod land;
 mod object;
 mod packs;
 mod permissions;
 mod platform;
 mod store;
+mod sync;
+mod worker;
 mod worktree;
 
 use std::process::ExitCode;
 
 use origin_bench::Counter;
 
-use fixtures::User;
+use fixtures::{Traffic, User};
 
 /// What `just bench-counts` counts.
-const COUNTERS: [Counter; 1] = [Counter {
-    name: "syncs",
-    read: User::syncs,
-}];
+const COUNTERS: [Counter; 4] = [
+    Counter {
+        name: "syncs",
+        read: User::syncs,
+    },
+    Counter {
+        name: "requests",
+        read: Traffic::requests,
+    },
+    Counter {
+        name: "bytes_received",
+        read: Traffic::received,
+    },
+    Counter {
+        name: "bytes_sent",
+        read: Traffic::sent,
+    },
+];
 
 fn main() -> ExitCode {
     if let Some(code) = User::run_as_origin() {
@@ -37,6 +55,10 @@ fn main() -> ExitCode {
             worktree::suite(),
             annotations::suite(),
             permissions::suite(),
+            land::suite(),
+            http::suite(),
+            sync::suite(),
+            worker::suite(),
         ],
         &COUNTERS,
     )

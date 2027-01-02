@@ -1,4 +1,24 @@
 # What one run of each benchmark costs. `just bench-counts --update` writes this file.
+"http/fetch_records/1" = { bytes_received = 76, bytes_sent = 110, requests = 1 }
+"http/fetch_records/100" = { bytes_received = 6709, bytes_sent = 11090, requests = 1 }
+"http/fetch_records/1000" = { bytes_received = 67009, bytes_sent = 111890, requests = 1 }
+"http/long_poll_wakeup" = { bytes_received = 110, bytes_sent = 324, requests = 1, syncs = 5 }
+"http/long_poll_wakeup_from_another_process" = { bytes_sent = 315, syncs = 4 }
+"http/put_records/1" = { bytes_received = 110, bytes_sent = 9, requests = 1, syncs = 5 }
+"http/put_records/100" = { bytes_received = 11200, bytes_sent = 11, requests = 1, syncs = 85 }
+"http/put_records/1000" = { bytes_received = 113000, bytes_sent = 12, requests = 1, syncs = 254 }
+"land/beside_records/10000" = { syncs = 9 }
+"land/beside_records/200000" = { syncs = 9 }
+"land/beside_records_as_a_command/10000" = { syncs = 9 }
+"land/beside_records_as_a_command/200000" = { syncs = 9 }
+"land/concurrent_proposers/1" = { syncs = 95 }
+"land/concurrent_proposers/2" = { syncs = 191 }
+"land/concurrent_proposers/4" = { syncs = 383 }
+"land/concurrent_proposers/8" = { syncs = 766 }
+"land/on_tip" = { syncs = 9 }
+"land/rebased" = { syncs = 12 }
+"land/target_after_histories/100" = { syncs = 13 }
+"land/with_requirement" = { syncs = 9 }
 "packs/compact/10000" = { syncs = 7 }
 "permissions/land_one_edit/NoRules" = { syncs = 9 }
 "permissions/land_one_edit/Owner" = { syncs = 9 }
@@ -24,6 +44,17 @@
 "store/write_records/20000" = { syncs = 258 }
 "store/write_unbatched/1048576" = { syncs = 3 }
 "store/write_unbatched/4096" = { syncs = 3 }
+"sync/clone_chains/100" = { bytes_received = 470, bytes_sent = 5561, requests = 8, syncs = 66 }
+"sync/clone_snapshot/20000" = { bytes_received = 181, bytes_sent = 84279412, requests = 2, syncs = 259 }
+"sync/fetch_edited/1" = { bytes_received = 158, bytes_sent = 3563, requests = 2, syncs = 6 }
+"sync/fetch_edited/100" = { bytes_received = 158, bytes_sent = 136012, requests = 2, syncs = 105 }
+"sync/fetch_unchanged/10000" = { bytes_sent = 361, requests = 2 }
+"sync/fetch_unchanged_without_cursor/10000" = { bytes_received = 350013, bytes_sent = 2860362, requests = 3, syncs = 256 }
+"sync/push_edited/1" = { bytes_received = 3771, bytes_sent = 847, requests = 4, syncs = 86 }
+"sync/push_edited/100" = { bytes_received = 136220, bytes_sent = 849, requests = 4, syncs = 384 }
+"worker/answer_request" = { bytes_received = 674, bytes_sent = 2093, requests = 10, syncs = 15 }
+"worker/check" = { bytes_received = 522, bytes_sent = 819, requests = 6, syncs = 5 }
+"worker/covered_check" = { bytes_received = 239, bytes_sent = 1033, requests = 4 }
 "worktree/check_out_cloned/20000" = { syncs = 2 }
 "worktree/check_out_copied/20000" = { syncs = 2 }
 "worktree/check_out_from_store/20000" = { syncs = 2 }

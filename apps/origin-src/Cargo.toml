@@ -12,10 +12,6 @@ repository.workspace = true
 name = "origin"
 path = "src/main.rs"
 
-[features]
-# Synthetic working trees for benchmarks. Never part of a release build.
-fixture = []
-
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
@@ -37,27 +33,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-divan.workspace = true
 origin-repo = { workspace = true, features = ["test-support"] }
-# The benchmarks build their working trees with the fixtures. Without a
-# version, so that Cargo leaves it out of the published crate.
-origin-src = { path = ".", features = ["fixture"] }
 # Requests the SDK never sends, to test how the server refuses them.
 reqwest.workspace = true
 tempfile.workspace = true
-
-[[bench]]
-name = "land"
-harness = false
-
-[[bench]]
-name = "server"
-harness = false
-
-[[bench]]
-name = "sync"
-harness = false
-required-features = ["fixture"]
 
 [lints]
 workspace = true
