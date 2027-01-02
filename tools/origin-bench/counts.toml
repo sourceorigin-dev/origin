@@ -1,4 +1,39 @@
 # What one run of each benchmark costs. `just bench-counts --update` writes this file.
+"cli/abandon" = { syncs = 275 }
+"cli/annotate" = { syncs = 4 }
+"cli/clone" = { bytes_received = 368, bytes_sent = 21069818, requests = 11, syncs = 354 }
+"cli/converge" = { syncs = 282 }
+"cli/describe" = { syncs = 15 }
+"cli/diff/1" = { syncs = 256 }
+"cli/diff/100" = { syncs = 256 }
+"cli/edit" = { syncs = 265 }
+"cli/export" = { bytes_received = 160, bytes_sent = 21067779, requests = 5 }
+"cli/fetch" = { bytes_received = 124, bytes_sent = 2450, requests = 6, syncs = 19 }
+"cli/fetch_unchanged" = { bytes_sent = 453, requests = 3 }
+"cli/gc" = { syncs = 7 }
+"cli/index_rebuild" = { syncs = 3 }
+"cli/init" = { syncs = 59 }
+"cli/land" = { syncs = 278 }
+"cli/land_on_remote" = { bytes_received = 7284, bytes_sent = 3338, requests = 8, syncs = 358 }
+"cli/login" = { bytes_sent = 92, requests = 1 }
+"cli/new" = { syncs = 13 }
+"cli/permissions" = { bytes_sent = 92, requests = 1 }
+"cli/promote" = { syncs = 260 }
+"cli/pull" = { bytes_received = 351, bytes_sent = 5022, requests = 7, syncs = 294 }
+"cli/push" = { bytes_received = 6984, bytes_sent = 1114, requests = 3, syncs = 320 }
+"cli/record/1" = { syncs = 270 }
+"cli/record/100" = { syncs = 270 }
+"cli/repo_create" = { syncs = 50 }
+"cli/resolve" = { syncs = 268 }
+"cli/show" = { syncs = 256 }
+"cli/status_edited/1" = { syncs = 258 }
+"cli/status_edited/100" = { syncs = 258 }
+"cli/target_new" = { syncs = 15 }
+"cli/token_issue" = { bytes_received = 31, bytes_sent = 261, requests = 1 }
+"cli/undo" = { syncs = 4 }
+"cli/whoami" = { bytes_sent = 92, requests = 1 }
+"cli/workspace_new" = { syncs = 22 }
+"cli/workspace_rm" = { syncs = 257 }
 "http/create_target" = { bytes_received = 35, bytes_sent = 89, requests = 1, syncs = 15 }
 "http/events/1" = { bytes_sent = 198, requests = 1 }
 "http/events/1000" = { bytes_sent = 264415, requests = 1 }

@@ -49,6 +49,8 @@ review bots read and write at the same time, written in Rust.
 Every server feature lives in `OriginService`; transports like HTTP only
 translate requests. A new HTTP endpoint also takes a line in the SDK's
 `endpoints!` macro, and `just openapi` to update `docs/openapi.json`.
+`just bench-counts` fails until a new endpoint or `origin` command has a
+benchmark named after it, in `http.rs` or `cli.rs` of `tools/origin-bench`.
 
 ## Testing & Benchmarks
 

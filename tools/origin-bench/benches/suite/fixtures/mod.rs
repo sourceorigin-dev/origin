@@ -1,6 +1,7 @@
 //! What several suites set up: stores, repositories, users, and records like
 //! those of a busy repository.
 
+mod project;
 mod repository;
 mod served;
 mod store;
@@ -15,6 +16,7 @@ use origin_shared::{
 use origin_src::store::Store;
 use origin_src::worktree::{StatCache, Worktree};
 
+pub use project::Project;
 pub use repository::{Change, Repository};
 pub use served::{Served, Traffic};
 pub use store::{TempStore, Without};
