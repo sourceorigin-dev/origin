@@ -35,6 +35,16 @@ fn store(dir: &tempfile::TempDir) -> Store {
     store
 }
 
+/// Returns `cache` as if its files had last changed long before its scan, as
+/// in a working copy that isn't being edited. Otherwise every file written by
+/// the benchmark's setup would be hashed again.
+fn settled(cache: Option<StatCache>) -> StatCache {
+    StatCache {
+        scanned_at: i64::MAX,
+        ..cache.expect("the scan makes a cache")
+    }
+}
+
 /// A fixture working copy with a store inside it.
 fn working_copy() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().expect("`tempfile::tempdir()` succeeds");
@@ -100,7 +110,7 @@ fn unchanged(bencher: Bencher<'_, '_>, build_output: bool) {
     let (base, cache) = worktree
         .snapshot(&StatCache::default())
         .expect("`snapshot(&StatCache::default())` succeeds");
-    let cache = cache.expect("`cache` yields a value");
+    let cache = settled(cache);
     if build_output {
         FixtureTree::LARGE
             .write(&dir.path().join("target"))
@@ -128,7 +138,7 @@ fn unchanged_with_path_rules(bencher: Bencher<'_, '_>) {
     let (base, cache) = worktree
         .snapshot(&StatCache::default())
         .expect("the working copy is snapshotted");
-    let cache = cache.expect("the first snapshot makes a cache");
+    let cache = settled(cache);
     bencher.bench_local(|| {
         worktree
             .snapshot_from(Some(base), &cache)
@@ -144,7 +154,7 @@ fn edited_100(bencher: Bencher<'_, '_>) {
     let (_, cache) = worktree
         .snapshot(&StatCache::default())
         .expect("`snapshot(&StatCache::default())` succeeds");
-    let cache = cache.expect("`cache` yields a value");
+    let cache = settled(cache);
     let version = AtomicU64::new(1);
     bencher
         .counter(ItemsCount::new(TREE.files))
