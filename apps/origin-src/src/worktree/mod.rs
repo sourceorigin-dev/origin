@@ -25,7 +25,7 @@ use std::thread;
 use origin_os::{CloneError, CloneFile, Platform};
 use origin_shared::access::Level;
 use origin_shared::{EntryKind, EntryName, ObjectId, RepoPath, Tree, TreeEntry, TreeId};
-use origin_workspace::scan::{ScanError, Scanner, Stat};
+use origin_workspace::scan::{Draft, ScanError, Scanner, Stat};
 
 pub use origin_workspace::scan::StatCache;
 
@@ -474,6 +474,16 @@ impl<'a, P: Platform> Worktree<'a, P> {
         Ok(None)
     }
 
+    /// Finds the snapshot [`Self::snapshot_from`] would take, and writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the working copy or a required tree in `base` cannot be read, or
+    /// a file name cannot be tracked.
+    pub fn draft(&self, base: Option<TreeId>, cache: &StatCache) -> Result<Draft, SnapshotError> {
+        Ok(self.scanner().draft(base, cache)?)
+    }
+
     /// Snapshots a working copy with no tracked files. Returns the root tree and
     /// the updated stat cache if it changed.
     ///
@@ -500,7 +510,7 @@ impl<'a, P: Platform> Worktree<'a, P> {
         base: Option<TreeId>,
         cache: &StatCache,
     ) -> Result<(TreeId, Option<StatCache>), SnapshotError> {
-        let draft = self.scanner().draft(base, cache)?;
+        let draft = self.draft(base, cache)?;
         if !draft.objects.is_empty() {
             self.store.write_all(&draft.objects)?;
         }

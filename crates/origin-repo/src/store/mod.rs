@@ -10,9 +10,10 @@
 //! [`index`](crate::index) catches up from. See "Loose objects" in
 //! `docs/design.md`; [`Store::gc`] removes the temporary files crashed writers leave.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
+use std::mem;
 use std::num::NonZero;
 use std::panic;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,8 @@ pub struct Store<P = Native> {
     /// The actor that the op log records as the writer.
     pub(crate) actor: Actor,
     readable: Option<Arc<PathAccess>>,
+    /// Objects read like stored ones, but only in memory (see [`Store::draft`]).
+    drafts: Arc<HashMap<ObjectId, EncodedObject>>,
 }
 
 impl<P: Platform> Store<P> {
@@ -72,6 +75,7 @@ impl<P: Platform> Store<P> {
             packs: Arc::default(),
             actor: Actor::default(),
             readable: None,
+            drafts: Arc::default(),
         }
     }
 
@@ -97,6 +101,27 @@ impl<P: Platform> Store<P> {
             readable: (!readable.reads_all()).then(|| Arc::new(readable)),
             ..self
         }
+    }
+
+    /// Adds `objects` to the store's drafts, which it reads like objects it has
+    /// but keeps only in memory, until [`Store::write_drafts`] writes them.
+    /// Nothing written may refer to a draft before that.
+    pub fn draft(&mut self, objects: impl IntoIterator<Item = EncodedObject>) {
+        Arc::make_mut(&mut self.drafts)
+            .extend(objects.into_iter().map(|object| (object.id(), object)));
+    }
+
+    /// Writes the drafts like [`Store::write_all`] and forgets them.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Store::write_all`].
+    pub fn write_drafts(&mut self) -> Result<(), StoreError> {
+        let drafts = Arc::unwrap_or_clone(mem::take(&mut self.drafts));
+        if !drafts.is_empty() {
+            self.write_all(&drafts.into_values().collect::<Vec<_>>())?;
+        }
+        Ok(())
     }
 
     /// The paths this repository may read from its remote's snapshots, or
@@ -380,13 +405,15 @@ impl<P: Platform> Store<P> {
         Ok(ids)
     }
 
-    /// Whether the store has the object.
+    /// Whether the store has the object, or a draft of it.
     ///
     /// # Errors
     ///
     /// Fails if the packs cannot be loaded.
     pub fn contains(&self, id: ObjectId) -> Result<bool, StoreError> {
-        Ok(self.path(id).exists() || self.find_packed(id)?.is_some())
+        Ok(self.drafts.contains_key(&id)
+            || self.path(id).exists()
+            || self.find_packed(id)?.is_some())
     }
 
     /// Returns those of `ids` that the store has, in order.
@@ -519,6 +546,9 @@ impl<P: Platform> Store<P> {
     ///
     /// Fails if the object cannot be read or is corrupt.
     pub fn try_read(&self, id: ObjectId) -> Result<Option<EncodedObject>, StoreError> {
+        if let Some(draft) = self.drafts.get(&id) {
+            return Ok(Some(draft.clone()));
+        }
         let path = self.path(id);
         let (compressed, path) = match fs::read(&path) {
             Ok(compressed) => (compressed, path),

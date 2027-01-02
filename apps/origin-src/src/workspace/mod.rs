@@ -427,35 +427,56 @@ impl Workspace {
         })
     }
 
-    /// Snapshots the working copy into a draft without recording it, for
-    /// commands that only read the working copy.
+    /// Snapshots the working copy for commands that only read it. The draft's
+    /// objects stay in memory, so the stat cache leaves out the files edited
+    /// since the recorded revision, which the next snapshot reads again.
     fn snapshot(&mut self) -> Result<WorkingCopy, WorkspaceError> {
+        let (working_copy, replaced) = self.scan()?;
+        if let Some(replaced) = replaced {
+            let recorded = working_copy.revision.snapshot;
+            let edits = self.store.diff(recorded, working_copy.files)?;
+            let mut cache = working_copy.cache.clone();
+            cache.root = cache
+                .root
+                .filter(|root| *root == recorded || replaced.root == Some(*root));
+            for edit in &edits {
+                cache.files.remove(edit.path.as_str());
+            }
+            self.save_cache(&cache)?;
+        }
+        Ok(working_copy)
+    }
+
+    /// Saves the stat cache. Every object it names must be durable.
+    fn save_cache(&self, cache: &StatCache) -> Result<(), WorkspaceError> {
+        let path = self.meta(Self::STATE);
+        cache
+            .save(&path)
+            .map_err(|source| WorkspaceError::io(&path, source))
+    }
+
+    /// Finds the working copy's files, adding the objects the store may lack to
+    /// its drafts. Also returns the saved stat cache, if the new one replaces it.
+    fn scan(&mut self) -> Result<(WorkingCopy, Option<StatCache>), WorkspaceError> {
         let held = self.store.hold_objects()?;
         let revision: Revision = self.store.get(self.revision)?;
-        let path = self.meta(Self::STATE);
-        let loaded = StatCache::load(&path);
-        let (found, cache) = Worktree::new(&self.root, &self.store)
-            .snapshot_from(Some(revision.snapshot), &loaded)?;
-        let cache = match cache {
-            Some(cache) => {
-                cache
-                    .save(&path)
-                    .map_err(|source| WorkspaceError::io(&path, source))?;
-                cache
-            }
-            None => loaded,
+        let loaded = StatCache::load(&self.meta(Self::STATE));
+        let draft =
+            Worktree::new(&self.root, &self.store).draft(Some(revision.snapshot), &loaded)?;
+        self.store.draft(draft.objects);
+        let (cache, replaced) = match draft.cache {
+            Some(cache) => (cache, Some(loaded)),
+            None => (loaded, None),
         };
-        let (files, trees) = self.store.keep_withheld(found, revision.snapshot)?;
-        if !trees.is_empty() {
-            self.store.write_all(&trees)?;
-        }
+        let (files, trees) = self.store.keep_withheld(draft.root, revision.snapshot)?;
+        self.store.draft(trees);
         let mut index = Index::open(&self.store)?;
         let behind = self.behind(&index, self.revision, &revision)?;
         let mut conflicts = self.conflicts(&mut index, self.revision, &revision)?;
         if behind.is_none() {
             conflicts = conflicts.remaining(&self.store, files)?;
         }
-        Ok(WorkingCopy {
+        let working_copy = WorkingCopy {
             id: self.revision,
             revision,
             conflicts,
@@ -464,7 +485,8 @@ impl Workspace {
             cache,
             behind,
             _held: held,
-        })
+        };
+        Ok((working_copy, replaced))
     }
 
     /// Returns a snapshot holding a shared collection lock. Saves changed
@@ -476,7 +498,11 @@ impl Workspace {
         } else if let Some(paths) = self.pending_access.take() {
             self.apply_paths(&paths, false)?;
         }
-        let mut working_copy = self.snapshot()?;
+        let (mut working_copy, replaced) = self.scan()?;
+        self.store.write_drafts()?;
+        if replaced.is_some() {
+            self.save_cache(&working_copy.cache)?;
+        }
         if working_copy.files != working_copy.revision.snapshot && working_copy.behind.is_none() {
             let revision = Revision {
                 timestamp: self.store.now(),
