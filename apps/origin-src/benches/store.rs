@@ -21,6 +21,7 @@ use origin_shared::{
     Statement, TargetName, Tree, TreeId, Verdict,
 };
 use origin_src::events::Events;
+use origin_src::fixture::FixtureTree;
 use origin_src::index::Index;
 use origin_src::store::Store;
 
@@ -31,12 +32,13 @@ fn main() {
 /// Returns `len` bytes of source-code-like content, distinct for each
 /// `seed`, which compresses like real files do.
 fn content(len: usize, seed: usize) -> Vec<u8> {
-    format!("fn item_{seed}() -> usize {{ {seed} }}\n")
-        .into_bytes()
-        .into_iter()
-        .cycle()
-        .take(len)
-        .collect()
+    let tree = FixtureTree {
+        file_size: len,
+        ..FixtureTree::LARGE
+    };
+    let mut content = tree.content(seed, 0).into_bytes();
+    content.truncate(len);
+    content
 }
 
 /// An initialized store in a new temporary directory.

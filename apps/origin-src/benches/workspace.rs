@@ -11,8 +11,6 @@
 use std::io;
 use std::path::Path;
 use std::sync::LazyLock;
-use std::thread;
-use std::time::Duration;
 
 use divan::Bencher;
 use divan::counter::ItemsCount;
@@ -32,8 +30,8 @@ fn main() {
 
 const TREE: FixtureTree = FixtureTree::LARGE;
 
-/// The main working copy: the fixture, with a snapshot taken after its files
-/// settled, so its stat cache covers every file.
+/// The main working copy: the fixture, with a stat cache that vouches for
+/// every file, as if they had last changed long before the snapshot.
 struct Main {
     dir: tempfile::TempDir,
     cache: StatCache,
@@ -51,8 +49,6 @@ static MAIN: LazyLock<Main> = LazyLock::new(|| {
     store
         .write_all(std::slice::from_ref(&empty))
         .expect("`write_all(std::slice::from_ref(&empty))` succeeds");
-    // wall-clock: the stat cache only vouches for files that changed well before the scan.
-    thread::sleep(Duration::from_millis(2_100));
     let (root, cache) = Worktree::new(dir.path(), &store)
         .snapshot(&StatCache::default())
         .expect("`snapshot(&StatCache::default())` succeeds");
@@ -61,7 +57,10 @@ static MAIN: LazyLock<Main> = LazyLock::new(|| {
         .expect("`diff(TreeId::from(empty.id()), root)` succeeds");
     Main {
         dir,
-        cache: cache.expect("`cache` yields a value"),
+        cache: StatCache {
+            scanned_at: i64::MAX,
+            ..cache.expect("the scan makes a cache")
+        },
         changes,
     }
 });
