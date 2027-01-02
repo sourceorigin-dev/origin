@@ -156,12 +156,11 @@ impl<'a, P: Platform> Annotations<'a, P> {
         payload: Option<EncodedObject>,
     ) -> Result<StatementId, StoreError> {
         let _held = self.store.hold_objects()?;
-        if let Some(payload) = payload {
-            self.store.write_all(&[payload])?;
-        }
         let encoded = statement.encode();
-        self.store.write_all(std::slice::from_ref(&encoded))?;
-        Ok(encoded.id().into())
+        let id = encoded.id().into();
+        self.store
+            .write_layers(&[Vec::from_iter(payload), vec![encoded]])?;
+        Ok(id)
     }
 
     /// Returns the first statement that supersedes `statement`, whose id is

@@ -1015,11 +1015,7 @@ impl OriginService {
             } else {
                 Vec::new()
             };
-            for layer in [statements, revisions] {
-                if !layer.is_empty() {
-                    new += self.store.write_all(&layer)?;
-                }
-            }
+            new += self.store.write_layers(&[statements, revisions])?;
             new += self.put_promotions(promotions)?;
         }
         if !changes.is_empty() {
@@ -1988,21 +1984,17 @@ mod tests {
             .after(before)
             .expect("`after(before)` succeeds")
             .entries;
-        let written = |record: RecordId| {
-            let written = |entry: &&crate::oplog::Entry| match &entry.effect {
-                crate::oplog::Effect::Wrote(written) => {
-                    written.iter().any(|entry| entry.record() == record)
-                }
-                _ => false,
-            };
-            entries
-                .iter()
-                .find(written)
-                .expect("`find(written)` yields a value")
-                .seq
-        };
+        let records: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match &entry.effect {
+                crate::oplog::Effect::Wrote(written) => Some(written),
+                _ => None,
+            })
+            .flatten()
+            .map(crate::index::Entry::record)
+            .collect();
         let conflict = RecordId::Statement(conflict.id().into());
-        assert!(written(conflict) < written(subject));
+        assert_eq!(records, [conflict, subject]);
     }
 
     #[test]

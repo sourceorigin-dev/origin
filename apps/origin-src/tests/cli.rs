@@ -359,6 +359,7 @@ fn binary_conflicts_resolve_only_when_accepted() {
 #[test]
 fn a_revision_is_published_only_after_its_conflicts() {
     use origin_shared::RecordId;
+    use origin_src::index::Entry;
     use origin_src::oplog::Effect;
 
     let repo = Repo::new();
@@ -385,14 +386,11 @@ fn a_revision_is_published_only_after_its_conflicts() {
     let records: Vec<_> = entries
         .iter()
         .filter_map(|entry| match &entry.effect {
-            Effect::Wrote(records) if !records.is_empty() => {
-                let [record] = records.as_slice() else {
-                    panic!("expected separate publication of the conflict and revision");
-                };
-                Some(record.record())
-            }
+            Effect::Wrote(records) => Some(records),
             _ => None,
         })
+        .flatten()
+        .map(Entry::record)
         .collect();
     let [RecordId::Statement(conflict), RecordId::Revision(revision)] = records[..] else {
         panic!("expected conflicts before the revision, found {records:?}");
