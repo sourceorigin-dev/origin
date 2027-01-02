@@ -1148,6 +1148,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "origin-bench"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "origin-shared",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "origin-ci"
 version = "0.1.0"
 dependencies = [
@@ -1232,7 +1243,6 @@ name = "origin-shared"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "divan",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "serde",

@@ -9,6 +9,7 @@ members = [
   "crates/origin-server",
   "crates/origin-shared",
   "crates/origin-workspace",
+  "tools/origin-bench",
   "tools/xtask",
 ]
 

@@ -67,10 +67,14 @@ openapi:
 serve *ARGS:
     @cargo run --locked --package origin-src --bin origin -- serve {{ARGS}}
 
-# Micro-benchmarks of the hot paths (hashing, storage, snapshots). ARGS are
-# divan's: a filter, or options such as `--sample-count 5`.
+# Times the benchmarks of tools/origin-bench. ARGS are names to run, such as
+# `object/`, and options, which `just bench --help` lists.
 bench *ARGS:
-    @cargo bench --locked --workspace --bench '*' -- {{ARGS}}
+    @cargo bench --locked --package origin-bench -- {{ARGS}}
+
+# The benchmarks not yet moved to tools/origin-bench. ARGS are divan's.
+bench-divan *ARGS:
+    @cargo bench --locked --workspace --exclude origin-bench --bench '*' -- {{ARGS}}
 
 # Times origin against git with hyperfine, which must be installed, and
 # rewrites docs/benchmarks.md.
