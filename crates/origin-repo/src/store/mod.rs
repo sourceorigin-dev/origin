@@ -982,7 +982,8 @@ pub(crate) mod tests {
         (dir, store)
     }
 
-    /// A platform that records each sync, in order, then performs it.
+    /// A platform that records each sync, in order, then performs it. It
+    /// records the directories of a batch one by one.
     #[derive(Default)]
     pub(crate) struct Recorder(pub(crate) Mutex<Vec<Synced>>);
 
@@ -1005,9 +1006,15 @@ pub(crate) mod tests {
         }
 
         fn sync_batch<'f>(&self, files: impl IntoIterator<Item = &'f Path>) -> Result<(), Error> {
-            let files: Vec<_> = files.into_iter().collect();
-            self.0.lock().push(Synced::Batch(files.len()));
-            Native::default().sync_batch(files)
+            let paths: Vec<_> = files.into_iter().collect();
+            let dirs = paths.iter().filter(|path| path.is_dir());
+            let dirs: Vec<_> = dirs.map(|dir| Synced::Dir(dir.to_path_buf())).collect();
+            if dirs.is_empty() || dirs.len() < paths.len() {
+                let files = paths.len() - dirs.len();
+                self.0.lock().push(Synced::Batch(files));
+            }
+            self.0.lock().extend(dirs);
+            Native::default().sync_batch(paths)
         }
     }
 
@@ -1049,10 +1056,7 @@ pub(crate) mod tests {
             .parent()
             .expect("`parent()` yields a value")
             .to_owned();
-        assert_eq!(
-            store.platform.0.into_inner(),
-            [Synced::Batch(0), Synced::Dir(shard)]
-        );
+        assert_eq!(store.platform.0.into_inner(), [Synced::Dir(shard)]);
     }
 
     #[test]
@@ -1083,10 +1087,7 @@ pub(crate) mod tests {
             .parent()
             .expect("`parent()` yields a value")
             .to_owned();
-        assert_eq!(
-            store.platform.0.into_inner(),
-            [Synced::Batch(0), Synced::Dir(shard)]
-        );
+        assert_eq!(store.platform.0.into_inner(), [Synced::Dir(shard)]);
     }
 
     #[test]

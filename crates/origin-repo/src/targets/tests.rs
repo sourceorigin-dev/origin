@@ -397,7 +397,6 @@ fn repairs_sync_the_log_before_publishing_it() {
     assert_eq!(
         store.platform.0.into_inner(),
         [
-            Synced::Batch(0),
             Synced::Dir(dir.path().join(".origin/objects/loose").join(shard)),
             Synced::File,
             Synced::Batch(2),

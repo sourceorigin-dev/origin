@@ -245,10 +245,7 @@ fn rewriting_a_packed_object_syncs_the_manifest() {
         0
     );
     let packs = store.packs_dir();
-    assert_eq!(
-        store.platform.0.into_inner(),
-        [Synced::Batch(0), Synced::Dir(packs)]
-    );
+    assert_eq!(store.platform.0.into_inner(), [Synced::Dir(packs)]);
 }
 
 #[test]
@@ -422,7 +419,7 @@ fn a_failed_compaction_loses_nothing() {
         .write_all(&second)
         .expect("`write_all(&second)` succeeds");
 
-    store.platform.crash_after(1);
+    store.platform.crash_after(2);
     assert!(store.compact().is_err());
     let fresh = Store::new(&store.root, Native::default());
     assert_readable(&fresh, &first);

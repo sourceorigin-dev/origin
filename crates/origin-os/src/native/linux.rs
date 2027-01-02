@@ -1,13 +1,14 @@
-//! The Linux platform: `fdatasync` and `fsync`, `syncfs` for large batches,
-//! `flock`, clones with the `FICLONE` ioctl (Btrfs, XFS, bcachefs), `pread`,
-//! file system types from their `statfs` magic number, and the files a
-//! process group holds, read from `/proc`.
+//! The Linux platform: `fdatasync` and `fsync`, `syncfs` for very large
+//! batches, `flock`, clones with the `FICLONE` ioctl (Btrfs, XFS, bcachefs),
+//! `pread`, file system types from their `statfs` magic number, and the files
+//! a process group holds, read from `/proc`.
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::panic;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use crate::{CloneFile, Durability, Error, FileLock, FileSystem, FsKind, Op, Processes, ReadAt};
@@ -17,9 +18,12 @@ use crate::{CloneFile, Durability, Error, FileLock, FileSystem, FsKind, Op, Proc
 pub struct Linux;
 
 impl Linux {
-    /// The most files a batch syncs one by one. A larger batch uses a single
+    /// The most paths a batch syncs individually. A larger batch uses a single
     /// `syncfs`.
-    const SYNC_EACH: usize = 2;
+    const SYNC_EACH: usize = 100;
+
+    /// The most threads syncing one batch.
+    const SYNC_THREADS: usize = 64;
 
     /// The `ENOTTY` error code: the file system has no clone ioctl at all.
     const ENOTTY: i32 = 25;
@@ -43,6 +47,17 @@ impl Linux {
         (0x4750_4653, "GPFS"),
     ];
 
+    /// Syncs one path of a batch: a file's contents, or a directory's entries.
+    fn sync_one(&self, path: &Path) -> Result<(), Error> {
+        Self::sync_path(path, |file| {
+            if file.metadata()?.is_dir() {
+                file.sync_all()
+            } else {
+                self.sync_file(file)
+            }
+        })
+    }
+
     /// Opens `path` and syncs it with `sync`.
     fn sync_path(path: &Path, sync: impl FnOnce(&File) -> io::Result<()>) -> Result<(), Error> {
         let file = File::open(path).map_err(|source| Error::new(Op::Open, path, source))?;
@@ -64,38 +79,37 @@ impl Linux {
 }
 
 impl Durability for Linux {
-    /// Syncs a batch of up to two files by syncing each file, in parallel.
-    /// Syncs a larger batch with one `syncfs` of the file system holding the
-    /// first file, which costs about as much as two `fdatasync`s however many
-    /// files there are.
-    ///
-    /// `syncfs` also waits for other processes' unwritten data on that file
-    /// system, which is why small batches, such as a record and the index log,
-    /// sync each file instead.
-    fn sync_batch<'f>(&self, files: impl IntoIterator<Item = &'f Path>) -> Result<(), Error> {
-        let first: Vec<_> = files.into_iter().take(Self::SYNC_EACH + 1).collect();
-        let Some((&one, others)) = first.split_first() else {
-            return Ok(());
-        };
-        if others.len() >= Self::SYNC_EACH {
-            return Self::sync_path(one, |file| {
+    /// Syncs each path of a batch of up to `SYNC_EACH`, several at once. For a
+    /// larger batch, opens only the first path and calls `syncfs` once on its
+    /// file system, which also waits for every other process's unwritten data
+    /// there. An error then names the first path.
+    fn sync_batch<'f>(&self, paths: impl IntoIterator<Item = &'f Path>) -> Result<(), Error> {
+        let paths: Vec<_> = paths.into_iter().take(Self::SYNC_EACH + 1).collect();
+        if let [first, ..] = paths[..]
+            && paths.len() > Self::SYNC_EACH
+        {
+            return Self::sync_path(first, |file| {
                 rustix::fs::syncfs(file).map_err(io::Error::from)
             });
         }
+        let next = AtomicUsize::new(0);
+        let sync_rest = || {
+            while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
+                self.sync_one(path)?;
+            }
+            Ok(())
+        };
         thread::scope(|scope| {
-            let others: Vec<_> = others
-                .iter()
-                .map(|&other| {
-                    scope.spawn(move || Self::sync_path(other, |file| self.sync_file(file)))
-                })
+            let others: Vec<_> = (1..paths.len().min(Self::SYNC_THREADS))
+                .map(|_| scope.spawn(sync_rest))
                 .collect();
-            let one = Self::sync_path(one, |file| self.sync_file(file));
-            for other in others {
+            let synced = sync_rest();
+            others.into_iter().try_for_each(|other| {
                 other
                     .join()
-                    .unwrap_or_else(|panic| panic::resume_unwind(panic))?;
-            }
-            one
+                    .unwrap_or_else(|panic| panic::resume_unwind(panic))
+            })?;
+            synced
         })
     }
 }

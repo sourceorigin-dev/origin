@@ -1548,7 +1548,7 @@ Code that differs between platforms lives behind traits in
 
 | Trait | Linux | macOS |
 |---|---|---|
-| `Durability` | `fdatasync` for single files, one `syncfs` per batch | `fsync` per file, then one `F_FULLFSYNC` |
+| `Durability` | `fdatasync` per file and `fsync` per directory, in parallel; one `syncfs` for a batch of over 100 | `fsync` per file and directory, then one `F_FULLFSYNC` |
 | `FileLock` | `flock` | `flock` |
 | `CloneFile` | `FICLONE` | `clonefile` |
 | `FileSystem` | `statfs` magic numbers | `statfs` type names |
@@ -1569,20 +1569,20 @@ or iCloud, and accepts them.
 a temporary name in its destination's directory, and `is_temporary`
 recognizes these names. `commit` makes all the files durable with
 `Durability::sync_batch`, renames them into place from several threads, and
-syncs their directories. Readers see either the previous file or the complete
-new one, and once `commit` returns, a crash loses none of them.
+syncs their directories in a second batch. Readers see either the previous file
+or the complete new one, and once `commit` returns, a crash loses none of them.
 - Dropping the write before committing removes its temporary files. A crash
   leaves them behind, so code that lists a directory written this way must
   skip them, and remove the stale ones.
-- `sync_with` adds a file written in place, such as an append-only log, to the
-  batch sync. The file is then durable by the time the batch is published, at
-  no extra sync.
+- `sync_with` adds a file or directory written in place, such as an append-only
+  log, to the batch sync. It is then durable by the time the batch is
+  published, without a batch of its own.
 - Files staged with `stage_in` are published in layers. `commit` renames each
   layer's files and syncs their directories before it renames any file of
   the next layer. A crash or a failed rename therefore never publishes a file
   without the files of earlier layers, such as an object without the objects
-  it refers to. Each layer costs its directories' syncs, but the batch is
-  still synced once.
+  it refers to. Each layer costs one batch sync of its directories, but the
+  files are still synced once.
 - Files can be staged from several threads at once.
 
 ## On disk
@@ -1781,7 +1781,7 @@ tells logs apart.
 
 **Writing.** A write appends its entries (`Store::commit_logged`) just before
 it commits, and they are synced together with its files
-(`DurableWrite::sync_with`), so logging costs no extra sync. Before appending
+(`DurableWrite::sync_with`), so logging needs no batch of its own. Before appending
 its first entry, the writer creates and locks `writers/<n>`, where `n` is that
 entry's sequence number; every entry names its writer. Once the write is
 published, the writer removes the file. A target's `target.advanced` event

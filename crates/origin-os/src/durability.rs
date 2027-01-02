@@ -1,8 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::num::NonZero;
+use std::os::unix::fs::MetadataExt;
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -40,25 +41,26 @@ pub trait Durability {
         File::open(dir)?.sync_all()
     }
 
-    /// Flushes the contents of many files at once, more cheaply than
-    /// syncing each. The files must be on one file system.
+    /// Flushes a batch of paths: files like [`Durability::sync_file`], and
+    /// directories like [`Durability::sync_dir`]. They must be on one file
+    /// system.
     ///
     /// # Errors
     ///
-    /// Fails if a file cannot be opened or the file system reports a write
-    /// error, naming the file involved.
-    fn sync_batch<'f>(&self, files: impl IntoIterator<Item = &'f Path>) -> Result<(), Error>;
+    /// Fails if the file system reports a write error, or if a path cannot be
+    /// opened. A platform may open only some paths of a large batch.
+    fn sync_batch<'f>(&self, paths: impl IntoIterator<Item = &'f Path>) -> Result<(), Error>;
 }
 
-/// Files written durably as a group, at the cost of one batch sync plus one
-/// sync per directory involved.
+/// Files written durably as a group, at the cost of one batch sync of the
+/// files, then one of the directories per layer.
 ///
 /// [`DurableWrite::stage`] writes each file under a temporary name next to its
 /// destination ([`DurableWrite::is_temporary`] recognizes them), and
 /// [`DurableWrite::commit`] makes all the files durable with
 /// [`Durability::sync_batch`], renames them into place, and syncs their
-/// directories. Readers see the previous file or the complete new one, and a
-/// crash loses none once `commit` returns. Dropping the write before
+/// directories the same way. Readers see the previous file or the complete new
+/// one, and a crash loses none once `commit` returns. Dropping the write before
 /// committing removes its temporary files; `docs/design.md` has the rest.
 #[derive(Debug)]
 pub struct DurableWrite<'a, P> {
@@ -71,7 +73,8 @@ pub struct DurableWrite<'a, P> {
 struct Staged {
     /// The files of each layer, in the order the layers are published.
     layers: Vec<Layer>,
-    /// Files written in place: synced with the batch, never renamed.
+    /// Files and directories written in place: synced with the batch, never
+    /// renamed.
     in_place: Vec<PathBuf>,
 }
 
@@ -189,9 +192,9 @@ impl<'a, P: Durability> DurableWrite<'a, P> {
         staged.layer(0).dirs.insert(dir.into());
     }
 
-    /// Adds `path`, a file already written in place, to the batch sync:
-    /// [`DurableWrite::commit`] syncs it with the staged files, before renaming
-    /// any of them.
+    /// Adds `path`, a file or directory already written in place, to the batch
+    /// sync: [`DurableWrite::commit`] syncs it with the staged files, before
+    /// renaming any of them.
     pub fn sync_with(&self, path: impl Into<PathBuf>) {
         let mut staged = self.staged.lock();
         staged.in_place.push(path.into());
@@ -248,9 +251,10 @@ impl<'a, P: Durability> DurableWrite<'a, P> {
         (dir != Path::new(".") && dir.parent().is_some()).then(|| Self::parent(dir))
     }
 
-    /// Syncs every staged file and every file added with
-    /// [`DurableWrite::sync_with`]. Then, one layer at a time, renames the
-    /// layer's files into place and syncs each directory involved once.
+    /// Syncs every staged file and every path added with
+    /// [`DurableWrite::sync_with`] in one batch. Then, one layer at a time,
+    /// renames the layer's files into place and syncs the directories involved
+    /// in another. Paths on several file systems take one batch for each.
     ///
     /// # Errors
     ///
@@ -265,18 +269,28 @@ impl<'a, P: Durability> DurableWrite<'a, P> {
             .iter()
             .flat_map(|layer| &layer.files)
             .map(|(temp, _)| temp.as_path());
-        self.platform
-            .sync_batch(temps.chain(staged.in_place.iter().map(PathBuf::as_path)))?;
+        let in_place = staged.in_place.iter().map(PathBuf::as_path);
+        Self::sync_all(self.platform, temps.chain(in_place))?;
         for layer in &mut staged.layers {
             Self::rename_all(&layer.files)?;
             layer.files.clear();
-            for dir in &layer.dirs {
-                self.platform
-                    .sync_dir(dir)
-                    .map_err(|source| Error::new(Op::Sync, dir, source))?;
-            }
+            Self::sync_all(self.platform, layer.dirs.iter().map(PathBuf::as_path))?;
         }
         Ok(())
+    }
+
+    /// Syncs `paths` with one [`Durability::sync_batch`] per file system they
+    /// are on, such as a store's and that of a workspace on another disk.
+    fn sync_all<'f>(platform: &P, paths: impl Iterator<Item = &'f Path>) -> Result<(), Error> {
+        let mut batches: BTreeMap<u64, Vec<&Path>> = BTreeMap::new();
+        for path in paths {
+            let metadata =
+                fs::metadata(path).map_err(|source| Error::new(Op::Open, path, source))?;
+            batches.entry(metadata.dev()).or_default().push(path);
+        }
+        batches
+            .into_values()
+            .try_for_each(|batch| platform.sync_batch(batch))
     }
 
     /// Renames each temporary file to its path, on several threads when there
