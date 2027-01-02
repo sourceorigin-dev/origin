@@ -1155,6 +1155,7 @@ dependencies = [
  "origin-os",
  "origin-shared",
  "origin-src",
+ "origin-workspace",
  "serde",
  "serde_json",
  "tempfile",

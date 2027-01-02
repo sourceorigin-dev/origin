@@ -1,5 +1,8 @@
 # What one run of each benchmark costs. `just bench-counts --update` writes this file.
 "packs/compact/10000" = { syncs = 7 }
+"permissions/land_one_edit/NoRules" = { syncs = 9 }
+"permissions/land_one_edit/Owner" = { syncs = 9 }
+"permissions/land_one_edit/Rules" = { syncs = 9 }
 "platform/batched/1" = { syncs = 3 }
 "platform/batched/128" = { syncs = 3 }
 "platform/batched/16" = { syncs = 3 }
@@ -21,3 +24,10 @@
 "store/write_records/20000" = { syncs = 258 }
 "store/write_unbatched/1048576" = { syncs = 3 }
 "store/write_unbatched/4096" = { syncs = 3 }
+"worktree/check_out_cloned/20000" = { syncs = 2 }
+"worktree/check_out_copied/20000" = { syncs = 2 }
+"worktree/check_out_from_store/20000" = { syncs = 2 }
+"worktree/edited/1" = { syncs = 170 }
+"worktree/edited/100" = { syncs = 189 }
+"worktree/first_snapshot/20000" = { syncs = 258 }
+"worktree/first_snapshot/5000" = { syncs = 258 }

@@ -47,35 +47,15 @@ reqwest.workspace = true
 tempfile.workspace = true
 
 [[bench]]
-name = "annotations"
-harness = false
-required-features = ["fixture"]
-
-[[bench]]
 name = "land"
 harness = false
-
-[[bench]]
-name = "permissions"
-harness = false
-required-features = ["fixture"]
 
 [[bench]]
 name = "server"
 harness = false
 
 [[bench]]
-name = "snapshot"
-harness = false
-required-features = ["fixture"]
-
-[[bench]]
 name = "sync"
-harness = false
-required-features = ["fixture"]
-
-[[bench]]
-name = "workspace"
 harness = false
 required-features = ["fixture"]
 

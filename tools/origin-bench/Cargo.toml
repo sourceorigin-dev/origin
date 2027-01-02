@@ -21,6 +21,7 @@ toml.workspace = true
 origin-os.workspace = true
 origin-shared.workspace = true
 origin-src = { workspace = true, features = ["fixture"] }
+origin-workspace.workspace = true
 tempfile.workspace = true
 
 [[bench]]
