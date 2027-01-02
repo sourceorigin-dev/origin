@@ -1623,12 +1623,7 @@ impl<'a> Sync<'a> {
                 }
             }
             let have = self.store.held_whole(have)?;
-            for placed in self
-                .store
-                .added(revision.snapshot, &have, &[], None)?
-                .into_iter()
-                .rev()
-            {
+            for placed in self.store.added(revision.snapshot, &have, &[], None)? {
                 if seen.insert(placed.entry.id) {
                     content.push(placed.entry.id);
                 }

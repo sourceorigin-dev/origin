@@ -1306,7 +1306,7 @@
         },
         "responses": {
           "200": {
-            "description": "The trees and blobs, parents before children, as a compressed pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object",
+            "description": "The trees and blobs, each tree after what it holds, as a compressed pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -3113,7 +3113,7 @@
         },
         "responses": {
           "200": {
-            "description": "The trees and blobs, parents before children, as a compressed pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object",
+            "description": "The trees and blobs, each tree after what it holds, as a compressed pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object",
             "content": {
               "application/octet-stream": {
                 "schema": {

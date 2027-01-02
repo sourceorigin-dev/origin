@@ -1556,6 +1556,27 @@ fn a_push_in_parts_never_lands_a_result_its_replacement_follows() {
 }
 
 #[test]
+fn pushes_in_parts_send_directories_after_what_they_hold() {
+    let server = Repo::new(MAIN_RULES);
+    let client = Client::new(&server);
+    client
+        .sync()
+        .fetch_chains(&[TargetName::MAIN])
+        .expect("the chains are fetched");
+    let files = [
+        ("a/shared/file", "same"),
+        ("b/shared/file", "same"),
+        ("b/other", "other"),
+    ];
+    client.revision(1, &[], main_tip(&client.store), &files);
+    client
+        .sync()
+        .with_pack_limit(1)
+        .push(&[ChangeId::from_bytes([1; 16])])
+        .expect("the push is accepted");
+}
+
+#[test]
 fn a_push_in_parts_never_lands_an_abandoned_revision() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     for fill in [false, true] {
