@@ -10,9 +10,10 @@
 //! [`index`](crate::index) catches up from. See "Loose objects" in
 //! `docs/design.md`; [`Store::gc`] removes the temporary files crashed writers leave.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::mem;
 use std::num::NonZero;
 use std::panic;
 use std::path::{Path, PathBuf};
@@ -23,7 +24,7 @@ use std::time::{Duration, SystemTime};
 
 use origin_os::{DurableWrite, LockMode, LockedFile, Native, Platform, WritableError};
 use origin_shared::access::PathAccess;
-use origin_shared::object::{DecodeError, IdMismatch};
+use origin_shared::object::{DecodeError, IdMismatch, ObjectKind};
 use origin_shared::{
     AttachmentId, EncodedObject, Head, ObjectId, ParseIdError, TargetName, TypedId,
 };
@@ -35,7 +36,7 @@ use crate::targets;
 
 pub use blobs::BlobReader;
 pub use packs::Compaction;
-use packs::Packs;
+use packs::{PackWriter, Packs};
 
 mod blobs;
 pub mod packs;
@@ -336,6 +337,7 @@ impl<P: Platform> Store<P> {
             write: self.durable_write(),
             entries: Mutex::default(),
             manifest_read: Mutex::default(),
+            small: Mutex::default(),
         }
     }
 
@@ -805,9 +807,38 @@ pub struct Batch<'a, P> {
     /// Whether the batch has read the pack manifest. It reads it before it
     /// first looks an object up in the packs (see [`Batch::packed`]).
     manifest_read: Mutex<bool>,
+    /// The objects that aren't staged on their own right away.
+    small: Mutex<Small>,
+}
+
+/// The objects of a [`Batch`] that aren't staged on their own right away.
+#[derive(Debug, Default)]
+struct Small {
+    ids: HashSet<ObjectId>,
+    /// The objects to store loose.
+    loose: Vec<Loose>,
+    /// How many of them a pack could hold.
+    packable: usize,
+    /// The pack holding the others, if there are many.
+    pack: Option<PackWriter>,
+}
+
+/// An object to store loose.
+#[derive(Debug)]
+struct Loose {
+    id: ObjectId,
+    layer: usize,
+    /// Whether it is a record, which is never packed right away.
+    record: bool,
+    compressed: Vec<u8>,
 }
 
 impl<P: Platform> Batch<'_, P> {
+    /// The most small blobs, trees and attachments a batch stores loose. If
+    /// it has more, it stores them in one pack, which is much faster than
+    /// writing a file for each.
+    const LOOSE_MAX: usize = 1024;
+
     /// Stages an object unless the store already has it, and returns whether it
     /// was new. Either way, the object is durable once the batch commits. An
     /// object packed since the batch read the manifest is staged again; the
@@ -836,10 +867,40 @@ impl<P: Platform> Batch<'_, P> {
         let entry = Entry::of(object).map_err(|source| StoreError::Decode { id, source })?;
         let compressed = zstd::bulk::compress(object.bytes(), Store::<P>::COMPRESSION_LEVEL)
             .map_err(|source| StoreError::io(&path, source))?;
-        self.write
-            .stage_in(layer, path, |file| file.write_all(&compressed))?;
-        if let Some(entry) = entry {
-            self.entries.lock().push(entry);
+        let record = entry.is_some();
+        if !record
+            && compressed.len() as u64 > Store::<P>::PACKED_MAX
+            && object.kind() != Ok(ObjectKind::Tree)
+        {
+            self.write.stage(path, &compressed)?;
+            return Ok(true);
+        }
+        let mut small = self.small.lock();
+        if !small.ids.insert(id) {
+            return Ok(false);
+        }
+        self.entries.lock().extend(entry);
+        if let Some(pack) = small.pack.as_mut().filter(|_| !record) {
+            pack.add(id, &compressed, SystemTime::now())?;
+            return Ok(true);
+        }
+        small.packable += usize::from(!record);
+        small.loose.push(Loose {
+            id,
+            layer,
+            record,
+            compressed,
+        });
+        if small.packable > Self::LOOSE_MAX && small.pack.is_none() {
+            let mut pack = self.store.create_pack(&self.write)?;
+            let (records, packed) = mem::take(&mut small.loose)
+                .into_iter()
+                .partition(|object| object.record);
+            small.loose = records;
+            for object in &packed {
+                pack.add(object.id, &object.compressed, SystemTime::now())?;
+            }
+            small.pack = Some(pack);
         }
         Ok(true)
     }
@@ -934,6 +995,24 @@ impl<P: Platform> Batch<'_, P> {
     /// Fails if an object cannot be renamed into place, a directory cannot be
     /// synced, or the op log cannot be appended to.
     pub fn commit(self) -> Result<(), StoreError> {
+        let small = self.small.into_inner();
+        let (first, _packing) = match small.pack {
+            Some(pack) => (
+                Store::<P>::MANIFEST_LAYER + 1,
+                Some(self.store.stage_pack(&self.write, pack)?),
+            ),
+            None => (0, None),
+        };
+        Store::<P>::on_every_core(&small.loose, |objects| {
+            objects.iter().try_for_each(|object| {
+                let path = self.store.path(object.id);
+                self.write.stage_in(first + object.layer, path, |file| {
+                    Ok::<_, StoreError>(file.write_all(&object.compressed)?)
+                })
+            })
+        })
+        .into_iter()
+        .collect::<Result<(), _>>()?;
         let entries = self.entries.into_inner();
         if entries.is_empty() {
             return Ok(self.write.commit()?);

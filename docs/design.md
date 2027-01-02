@@ -1694,12 +1694,18 @@ million statements holds a handful of files instead of a million.
 - `<id>.idx`: `Pack::INDEX_MAGIC`, the pack's object ids in ascending order,
   then for each object a `u64` offset and a `u32` length of its compressed
   encoding in the pack, and a `u64` time in seconds since the Unix epoch:
-  when this node stored the object (the modification time of its loose
-  file). The pack's id is the hash of its object ids; opening the pack
-  checks it.
+  when this node stored the object (for a loose object, its file's
+  modification time). The pack's id is the hash of its object ids; opening
+  the pack checks it.
 - `manifest`: the ids of the packs in use, one hex id per line, largest
   first. Replacing this file adds and retires packs in one step.
-- `lock`: held by the compactor, so only one runs at a time.
+- `lock`: held while the manifest is replaced, so only one process does so at a
+  time.
+
+A batch with more than 1,024 small blobs, trees and attachments, such as a
+first snapshot or a clone, writes them as one pack instead of a file for each.
+It publishes the pack, its index and its large blobs first, then the manifest,
+and then its records. It holds the lock while it commits.
 
 Compaction gathers the small loose objects into a new pack, and merges into
 it every pack smaller than twice what the new pack holds so far. A store thus
@@ -1719,8 +1725,9 @@ packs it no longer names.
 
 Each loose object is a zstd-compressed file at
 `objects/loose/<first 2 hex digits>/<remaining hex digits>`. Objects are
-written in batches: each file is staged next to its destination, then the
-whole batch is synced, renamed into place, and its directories are synced.
+written in batches, unless a large one makes a pack: each file is staged next
+to its destination, then the whole batch is synced, renamed into place, and its
+directories are synced.
 Once the batch commits, the objects survive a crash, so records that refer to
 them can be published. Readers never see a partial object, and concurrent
 writers of the same object do no harm. Writers that crash leave temporary
