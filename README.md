@@ -406,9 +406,15 @@ read what everyone may.
 just             # format, lint, test, and audit dependencies
 just bench       # micro-benchmarks
 just bench-git   # origin against git, with hyperfine (docs/benchmarks.md)
+just replay-merges  # compare three-way file merges with git and Cargo history
 just openapi     # rewrite docs/openapi.json after changing the API
 just serve       # run `origin serve`
 ```
+
+The first replay fetches a pinned Cargo history into the target directory.
+It reads blobs directly and compares both side orders with the committed
+result and `git merge-file`. It skips renames, additions, deletions and
+binary files.
 
 rustup installs the toolchain `rust-toolchain.toml` pins. The minimum
 supported Rust version is the `rust-version` in `Cargo.toml`.

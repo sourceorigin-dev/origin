@@ -2670,6 +2670,9 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "origin-os",
+ "origin-repo",
+ "origin-shared",
  "origin-src",
  "sourceorigin-standard",
 ]

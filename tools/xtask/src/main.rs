@@ -10,8 +10,11 @@
 //!   `cargo xtask standard --help` lists them.
 //! - `check-changed [BASE]`: CI's quick checks, for only what changed since
 //!   the merge base with BASE, `origin/main` by default ([`check_changed`]).
+//! - `replay-merges`: merges files of a real history again, and compares the
+//!   results with git's ([`replay_merges`]).
 
 mod check_changed;
+mod replay_merges;
 
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -25,6 +28,8 @@ use anyhow::{Context, Result, bail};
 use origin_src::fixture::FixtureTree;
 use sourceorigin_standard::check_changed::DEFAULT_BASE;
 use sourceorigin_standard::{CommandExt, Workspace, rules, workspace};
+
+use replay_merges::ReplayMerges;
 
 fn main() -> Result<ExitCode> {
     let workspace = workspace!();
@@ -46,8 +51,9 @@ fn main() -> Result<ExitCode> {
             let base = base.as_deref().unwrap_or(DEFAULT_BASE);
             return Ok(check_changed::CI.run(workspace.root(), base)?);
         }
+        Some("replay-merges") => ReplayMerges::run(workspace)?,
         _ => bail!(
-            "usage: cargo xtask <bench-git [--files N] [--tree PATH] | edit DIR COUNT | standard [ARGS] | check-changed [BASE]>"
+            "usage: cargo xtask <bench-git [--files N] [--tree PATH] | edit DIR COUNT | standard [ARGS] | check-changed [BASE] | replay-merges>"
         ),
     }
     Ok(ExitCode::SUCCESS)
