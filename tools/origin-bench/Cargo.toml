@@ -20,6 +20,7 @@ toml.workspace = true
 [dev-dependencies]
 origin-os.workspace = true
 origin-shared.workspace = true
+origin-src = { workspace = true, features = ["fixture"] }
 tempfile.workspace = true
 
 [[bench]]

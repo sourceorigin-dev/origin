@@ -70,15 +70,6 @@ harness = false
 required-features = ["fixture"]
 
 [[bench]]
-name = "store"
-harness = false
-required-features = ["fixture"]
-
-[[bench]]
-name = "packs"
-harness = false
-
-[[bench]]
 name = "sync"
 harness = false
 required-features = ["fixture"]

@@ -3,8 +3,11 @@
 
 #![expect(clippy::expect_used, reason = "A benchmark fails by panicking.")]
 
+mod fixtures;
 mod object;
+mod packs;
 mod platform;
+mod store;
 
 use std::process::ExitCode;
 
@@ -18,5 +21,13 @@ const COUNTERS: [Counter; 1] = [Counter {
 }];
 
 fn main() -> ExitCode {
-    origin_bench::run(vec![object::suite(), platform::suite()], &COUNTERS)
+    origin_bench::run(
+        vec![
+            object::suite(),
+            platform::suite(),
+            store::suite(),
+            packs::suite(),
+        ],
+        &COUNTERS,
+    )
 }
