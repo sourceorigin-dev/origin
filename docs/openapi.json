@@ -1273,7 +1273,7 @@
     },
     "/api/v1/repos/{namespace}/{repo}/snapshots/fetch": {
       "post": {
-        "summary": "Fetches the objects of a snapshot that the caller lacks, as a pack. This is\nthe only way trees and blobs leave a repository.",
+        "summary": "Fetches the objects of a snapshot that the caller lacks, as a compressed\npack. This is the only way trees and blobs leave a repository.",
         "operationId": "fetch_snapshot_namespaced",
         "parameters": [
           {
@@ -1306,15 +1306,7 @@
         },
         "responses": {
           "200": {
-            "description": "The trees and blobs, parents before children, as a pack, of at most 64 MiB, but for an object alone",
-            "headers": {
-              "origin-more": {
-                "schema": {
-                  "type": "boolean"
-                },
-                "description": "Present if the pack stopped short: ask again, skipping the objects it holds"
-              }
-            },
+            "description": "The trees and blobs, parents before children, as a compressed pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -3096,7 +3088,7 @@
     },
     "/api/v1/repos/{repo}/snapshots/fetch": {
       "post": {
-        "summary": "Fetches the objects of a snapshot that the caller lacks, as a pack. This is\nthe only way trees and blobs leave a repository.",
+        "summary": "Fetches the objects of a snapshot that the caller lacks, as a compressed\npack. This is the only way trees and blobs leave a repository.",
         "operationId": "fetch_snapshot",
         "parameters": [
           {
@@ -3121,15 +3113,7 @@
         },
         "responses": {
           "200": {
-            "description": "The trees and blobs, parents before children, as a pack, of at most 64 MiB, but for an object alone",
-            "headers": {
-              "origin-more": {
-                "schema": {
-                  "type": "boolean"
-                },
-                "description": "Present if the pack stopped short: ask again, skipping the objects it holds"
-              }
-            },
+            "description": "The trees and blobs, parents before children, as a compressed pack of any size: each object a 32-byte id, a little-endian u64 length and, of that length, the object's encoding as one zstd frame that records its size. The connection closes early if the server fails to read an object",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -4236,12 +4220,6 @@
               "$ref": "#/components/schemas/RepoPath"
             },
             "description": "Limits the fetch to these files and directories, everything under them,\nand the trees on the way to them. Defaults to everything."
-          },
-          "skip": {
-            "type": "integer",
-            "format": "int64",
-            "description": "How many objects to skip, because earlier parts brought them. A response\nthat stops short has the [`MORE`] header.",
-            "minimum": 0
           }
         }
       },

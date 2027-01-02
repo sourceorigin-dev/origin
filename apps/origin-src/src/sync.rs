@@ -1269,7 +1269,7 @@ impl<'a> Sync<'a> {
             .store
             .snapshot_of(record)?
             .ok_or(SyncError::NoSnapshot(record))?;
-        self.fetch_parts(FetchSnapshot::whole(record), Some(snapshot))
+        self.fetch_objects(&FetchSnapshot::whole(record), Some(snapshot))
     }
 
     /// Does what [`Sync::need`] does, given the snapshot of `record`.
@@ -1286,9 +1286,8 @@ impl<'a> Sync<'a> {
             of: record,
             have: self.store.held_whole(have.iter().copied())?,
             paths: Vec::new(),
-            skip: 0,
         };
-        self.fetch_parts(request, Some(snapshot))?;
+        self.fetch_objects(&request, Some(snapshot))?;
         Ok(true)
     }
 
@@ -1390,17 +1389,15 @@ impl<'a> Sync<'a> {
             of: record,
             have: Vec::new(),
             paths,
-            skip: 0,
         };
-        self.fetch_parts(request, None)
+        self.fetch_objects(&request, None)
     }
 
-    /// Fetches what `request` asks for, part after part, in one batch. With
-    /// `whole`, the snapshot is fetched whole and marked as being fetched until
-    /// the batch is durable.
-    fn fetch_parts(
+    /// Fetches what `request` asks for, in one batch. With `whole`, the snapshot
+    /// is fetched whole and marked as being fetched until the batch is durable.
+    fn fetch_objects(
         &self,
-        mut request: FetchSnapshot,
+        request: &FetchSnapshot,
         whole: Option<TreeId>,
     ) -> Result<(), SyncError> {
         let _held = self.store.hold_objects()?;
@@ -1408,13 +1405,9 @@ impl<'a> Sync<'a> {
         let fetching = whole
             .map(|snapshot| self.store.fetching(snapshot, &batch))
             .transpose()?;
-        loop {
-            let part = self.remote.snapshot(&request)?;
-            batch.stage_all(&part.pack.objects)?;
-            if !request.advance(&part) {
-                break;
-            }
-        }
+        batch
+            .receive(self.remote.snapshot(request)?)
+            .map_err(SyncError::receiving)?;
         batch.commit()?;
         if let Some(fetching) = fetching {
             fetching.done()?;
@@ -2132,6 +2125,23 @@ pub enum SyncError {
     /// Objects cannot be read or written.
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+impl SyncError {
+    /// Returns why receiving objects from the remote failed: an error of the
+    /// remote, or `error` itself.
+    fn receiving(error: StoreError) -> Self {
+        match error {
+            StoreError::Receive(source) => source
+                .downcast()
+                .map_or_else(|source| StoreError::Receive(source).into(), Self::Remote),
+            StoreError::Received { id, source } => source.downcast().map_or_else(
+                |source| StoreError::Received { id, source }.into(),
+                Self::Remote,
+            ),
+            error => error.into(),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
+use axum::serve::ListenerExt;
 pub use origin_server::server::{Repositories, StaticCatalog};
 use origin_shared::access::{Capability, Token};
 use origin_shared::api::RepoName;
@@ -203,6 +204,11 @@ impl ServerConfig {
                 .await
                 .with_context(|| format!("cannot listen on {}", self.listen))?;
             println!("Listening on http://{}", listener.local_addr()?);
+            let listener = listener.tap_io(|connection| {
+                if let Err(error) = connection.set_nodelay(true) {
+                    tracing::warn!(%error, "cannot send small packets right away");
+                }
+            });
             axum::serve(listener, Api::router(repositories))
                 .with_graceful_shutdown(async {
                     if let Err(error) = tokio::signal::ctrl_c().await {

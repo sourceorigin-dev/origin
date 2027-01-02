@@ -288,7 +288,6 @@ fn pushes_cannot_place_unreadable_objects_where_they_read() {
         ),
         have: Vec::new(),
         paths: Vec::new(),
-        skip: 0,
     };
     assert!(matches!(
         fixture.service.snapshot(&eve, &request),

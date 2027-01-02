@@ -1216,6 +1216,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "blake3",
+ "http-body",
  "origin-repo",
  "origin-shared",
  "serde",
@@ -1239,6 +1240,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "utoipa",
+ "zstd",
 ]
 
 [[package]]

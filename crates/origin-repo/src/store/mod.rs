@@ -37,9 +37,11 @@ use crate::targets;
 pub use blobs::BlobReader;
 pub use packs::Compaction;
 use packs::{PackWriter, Packs};
+pub use transfer::Outgoing;
 
 mod blobs;
 pub mod packs;
+mod transfer;
 
 /// The storage of one repository.
 #[derive(Clone, Debug)]
@@ -623,35 +625,9 @@ impl<P: Platform> Store<P> {
     /// Decompresses the object `id`, read from `path`, and checks it against its
     /// id.
     fn decode(id: ObjectId, compressed: &[u8], path: PathBuf) -> Result<EncodedObject, StoreError> {
-        let bytes = Self::decompress(compressed).map_err(|source| StoreError::Decompress {
-            id,
-            path,
-            source,
-        })?;
+        let bytes = EncodedObject::decompress(compressed)
+            .map_err(|source| StoreError::Decompress { id, path, source })?;
         Ok(EncodedObject::verify(id, bytes)?)
-    }
-
-    /// The largest size, as recorded in a zstd frame, that is decompressed in
-    /// one allocation. Larger frames stream, since a corrupt frame can claim
-    /// any size.
-    const ONE_SHOT_MAX: u64 = 64 << 20;
-
-    /// Decompresses a zstd frame. Frames up to `ONE_SHOT_MAX` are decompressed
-    /// in one shot, into a buffer of the size the frame records, which is much
-    /// faster for small objects. Larger ones stream. Fails if the frame doesn't
-    /// record its size.
-    fn decompress(compressed: &[u8]) -> io::Result<Vec<u8>> {
-        let corrupt = || io::Error::new(io::ErrorKind::InvalidData, "missing zstd frame size");
-        let size = zstd::zstd_safe::get_frame_content_size(compressed)
-            .ok()
-            .flatten()
-            .ok_or_else(corrupt)?;
-        if size > Self::ONE_SHOT_MAX {
-            return zstd::stream::decode_all(compressed);
-        }
-        let size = usize::try_from(size)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        zstd::bulk::decompress(compressed, size)
     }
 
     /// Reads a blob's content, or `None` if the store does not have it.
@@ -823,6 +799,29 @@ struct Small {
     pack: Option<PackWriter>,
 }
 
+/// What a batch needs to know of an object to stage it.
+struct Checked {
+    kind: ObjectKind,
+    /// What the op log keeps of it, if it is a record.
+    entry: Option<Entry>,
+}
+
+impl Checked {
+    /// Fails if `object` is of no known kind, or a record that doesn't decode.
+    fn of(object: &EncodedObject) -> Result<Self, StoreError> {
+        let checked = object.kind().and_then(|kind| {
+            Ok(Self {
+                kind,
+                entry: Entry::of(object)?,
+            })
+        });
+        checked.map_err(|source| StoreError::Decode {
+            id: object.id(),
+            source,
+        })
+    }
+}
+
 /// An object to store loose.
 #[derive(Debug)]
 struct Loose {
@@ -860,19 +859,33 @@ impl<P: Platform> Batch<'_, P> {
     /// Fails like [`Batch::write`].
     pub fn write_in(&self, layer: usize, object: &EncodedObject) -> Result<bool, StoreError> {
         let id = object.id();
-        let path = self.store.path(id);
-        if self.hold(&path, || self.packed(id))? {
+        if self.held(id)? {
             return Ok(false);
         }
-        let entry = Entry::of(object).map_err(|source| StoreError::Decode { id, source })?;
         let compressed = zstd::bulk::compress(object.bytes(), Store::<P>::COMPRESSION_LEVEL)
-            .map_err(|source| StoreError::io(&path, source))?;
+            .map_err(|source| StoreError::io(&self.store.path(id), source))?;
+        self.stage(layer, Checked::of(object)?, id, &compressed)
+    }
+
+    /// Returns whether the store has `id`, so the batch needn't write it. If it
+    /// does, `id` becomes durable when the batch commits.
+    fn held(&self, id: ObjectId) -> Result<bool, StoreError> {
+        self.hold(&self.store.path(id), || self.packed(id))
+    }
+
+    /// Stages the object `id` in `layer`, given its compressed encoding, and
+    /// returns whether the batch had yet to stage it.
+    fn stage(
+        &self,
+        layer: usize,
+        object: Checked,
+        id: ObjectId,
+        compressed: &[u8],
+    ) -> Result<bool, StoreError> {
+        let Checked { kind, entry } = object;
         let record = entry.is_some();
-        if !record
-            && compressed.len() as u64 > Store::<P>::PACKED_MAX
-            && object.kind() != Ok(ObjectKind::Tree)
-        {
-            self.write.stage(path, &compressed)?;
+        if !record && compressed.len() as u64 > Store::<P>::PACKED_MAX && kind != ObjectKind::Tree {
+            self.write.stage(self.store.path(id), compressed)?;
             return Ok(true);
         }
         let mut small = self.small.lock();
@@ -881,7 +894,7 @@ impl<P: Platform> Batch<'_, P> {
         }
         self.entries.lock().extend(entry);
         if let Some(pack) = small.pack.as_mut().filter(|_| !record) {
-            pack.add(id, &compressed, SystemTime::now())?;
+            pack.add(id, compressed, SystemTime::now())?;
             return Ok(true);
         }
         small.packable += usize::from(!record);
@@ -889,7 +902,7 @@ impl<P: Platform> Batch<'_, P> {
             id,
             layer,
             record,
-            compressed,
+            compressed: compressed.to_vec(),
         });
         if small.packable > Self::LOOSE_MAX && small.pack.is_none() {
             let mut pack = self.store.create_pack(&self.write)?;
@@ -1067,6 +1080,18 @@ pub enum StoreError {
         /// The loose object file or pack it was read from.
         path: PathBuf,
         /// Why decompressing failed.
+        source: io::Error,
+    },
+    /// The objects another repository was sending stopped coming.
+    #[error("cannot receive objects")]
+    Receive(#[source] io::Error),
+    /// Another repository sent an object that is not valid zstd, or stopped in the
+    /// middle of it.
+    #[error("cannot receive object {id}")]
+    Received {
+        /// The object.
+        id: ObjectId,
+        /// Why it cannot be received.
         source: io::Error,
     },
     /// An object is not a valid encoding of the expected kind.

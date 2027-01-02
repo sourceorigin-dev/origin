@@ -768,18 +768,23 @@ async fn fetches_snapshots_by_walking_them() {
             .iter()
             .map(|path| RepoPath::new(path).expect("`RepoPath::new(path)` succeeds"))
             .collect(),
-        skip: 0,
     };
     let whole = repo
         .fetch_snapshot(&snapshot(vec![], &[]))
         .await
-        .expect("`fetch_snapshot(&snapshot(vec![], &[]))` succeeds");
-    assert_eq!(whole.pack.objects, [tree.clone(), a.clone(), b.clone()]);
+        .expect("`fetch_snapshot(&snapshot(vec![], &[]))` succeeds")
+        .pack()
+        .await
+        .expect("the objects arrive");
+    assert_eq!(whole.objects, [tree.clone(), a.clone(), b.clone()]);
     let only_b = repo
         .fetch_snapshot(&snapshot(vec![], &["b.txt"]))
         .await
-        .expect("`fetch_snapshot()` succeeds");
-    assert_eq!(only_b.pack.objects, [tree.clone(), b.clone()]);
+        .expect("`fetch_snapshot()` succeeds")
+        .pack()
+        .await
+        .expect("the objects arrive");
+    assert_eq!(only_b.objects, [tree.clone(), b.clone()]);
     let edited = Made::revision(
         change(3),
         main_tip(repo).await,
@@ -794,12 +799,14 @@ async fn fetches_snapshots_by_walking_them() {
             of: RecordId::Revision(edited.id),
             have: vec![tree.id().into()],
             paths: Vec::new(),
-            skip: 0,
         })
         .await
-        .expect("`fetch_snapshot` succeeds");
+        .expect("`fetch_snapshot` succeeds")
+        .pack()
+        .await
+        .expect("the objects arrive");
     assert_eq!(
-        changed.pack.objects,
+        changed.objects,
         [edited.objects[2].clone(), edited.objects[1].clone()],
         "the new tree and the edited file"
     );
@@ -807,7 +814,6 @@ async fn fetches_snapshots_by_walking_them() {
         of: RecordId::Snapshot(tree.id().into()),
         have: Vec::new(),
         paths: Vec::new(),
-        skip: 0,
     };
     let error = repo
         .fetch_snapshot(&subtree)
@@ -1531,17 +1537,17 @@ async fn reads_only_what_the_caller_may() {
             of: RecordId::Revision(public.id),
             have: Vec::new(),
             paths: Vec::new(),
-            skip: 0,
         })
         .await
-        .expect("the server answers");
-    let ids: Vec<_> = walked.pack.objects.iter().map(EncodedObject::id).collect();
+        .expect("the server answers")
+        .pack()
+        .await
+        .expect("the objects arrive");
+    let ids: Vec<_> = walked.objects.iter().map(EncodedObject::id).collect();
     let hunter2 = EncodedObject::blob(b"hunter2").id();
     assert!(!ids.contains(&hunter2), "the secret's content is withheld");
     assert_eq!(ids.len(), 2, "the root and README.md, not `secrets`'s tree");
-    let root: Tree = walked.pack.objects[0]
-        .decode_as()
-        .expect("the tree decodes");
+    let root: Tree = walked.objects[0].decode_as().expect("the tree decodes");
     assert!(root.get("secrets").is_some());
 
     let records = anonymous
@@ -1594,7 +1600,6 @@ async fn reads_only_what_the_caller_may() {
             of: RecordId::Revision(secret.id),
             have: Vec::new(),
             paths: Vec::new(),
-            skip: 0,
         })
         .await
         .expect_err("the request is refused");

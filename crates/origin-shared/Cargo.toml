@@ -15,6 +15,7 @@ getrandom.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 utoipa.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 divan.workspace = true

@@ -9,7 +9,6 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::access::Capability;
 use crate::landing::{Landing, Proposal};
-use crate::pack::Part;
 use crate::policy::{KindPattern, Requirement};
 use crate::text::Period;
 use crate::{
@@ -167,9 +166,9 @@ pub struct RepoSummary {
     pub name: RepoName,
 }
 
-/// The response header set when a fetch stopped short of what it asked for,
-/// to stay within [`Pack::LIMIT`](crate::pack::Pack::LIMIT). See
-/// [`Part`].
+/// The response header set when a fetch of records stopped short of what it
+/// asked for, to stay within [`Pack::LIMIT`](crate::pack::Pack::LIMIT). See
+/// [`Part`](crate::pack::Part).
 pub const MORE: &str = "origin-more";
 
 /// A request for records by id: revisions, statements and acceptances. Each
@@ -206,10 +205,6 @@ pub struct FetchSnapshot {
     /// and the trees on the way to them. Defaults to everything.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<RepoPath>,
-    /// How many objects to skip, because earlier parts brought them. A response
-    /// that stops short has the [`MORE`] header.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub skip: u64,
 }
 
 impl FetchSnapshot {
@@ -220,21 +215,8 @@ impl FetchSnapshot {
             of: record,
             have: Vec::new(),
             paths: Vec::new(),
-            skip: 0,
         }
     }
-
-    /// Moves the request past `part`, its response. Returns whether to send it
-    /// again for the rest.
-    #[must_use]
-    pub fn advance(&mut self, part: &Part) -> bool {
-        self.skip += part.pack.objects.len() as u64;
-        part.more && !part.pack.objects.is_empty()
-    }
-}
-
-fn is_zero(value: &u64) -> bool {
-    *value == 0
 }
 
 /// A request for what a repository holds of some changes.

@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 axum.workspace = true
 blake3.workspace = true
+http-body.workspace = true
 origin-repo.workspace = true
 origin-shared.workspace = true
 serde.workspace = true

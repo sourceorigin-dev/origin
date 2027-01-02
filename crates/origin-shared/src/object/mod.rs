@@ -293,6 +293,39 @@ impl EncodedObject {
         Self::hash(bytes)
     }
 
+    /// The largest size, as recorded in a zstd frame, that is decompressed in
+    /// one allocation. Larger frames stream, since a corrupt frame can claim
+    /// any size.
+    const ONE_SHOT_MAX: u64 = 64 << 20;
+
+    /// Returns the size that a zstd frame records, given its first bytes.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it isn't a zstd frame, or doesn't record its size.
+    pub fn decompressed_size(frame: &[u8]) -> io::Result<u64> {
+        zstd::zstd_safe::get_frame_content_size(frame)
+            .ok()
+            .flatten()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing zstd frame size"))
+    }
+
+    /// Decompresses an object's encoding, one zstd frame that records its size.
+    /// Check it with [`EncodedObject::verify`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if `compressed` isn't such a frame.
+    pub fn decompress(compressed: &[u8]) -> io::Result<Vec<u8>> {
+        let size = Self::decompressed_size(compressed)?;
+        if size > Self::ONE_SHOT_MAX {
+            return zstd::stream::decode_all(compressed);
+        }
+        let size = usize::try_from(size)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        zstd::bulk::decompress(compressed, size)
+    }
+
     /// Wraps bytes that should encode the object `id`, such as bytes read
     /// from disk or the network, after checking that they hash to `id`.
     ///

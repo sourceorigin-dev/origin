@@ -4,6 +4,7 @@
 //! repository or working copy. Both support the same blocking calls.
 
 use std::fmt;
+use std::io::{self, Read};
 use std::path::{self, Path, PathBuf};
 
 use origin_client::{Client, Export};
@@ -16,12 +17,13 @@ use origin_shared::api::{
 };
 use origin_shared::event::Page;
 use origin_shared::landing::Pending;
-use origin_shared::pack::{Pack, Part};
+use origin_shared::pack::{Pack, PackError, Part};
 use origin_shared::{AcceptanceId, ChangeId, Head, RecordId, TargetName};
 
 use crate::config::UserConfig;
 use crate::policy::Unverified;
 use crate::service::{Caller, Node, OriginService, ServiceError};
+use crate::store::Outgoing;
 use crate::workspace::Workspace;
 
 /// A repository to share work with.
@@ -72,9 +74,6 @@ calls! {
     /// Fetches records by id, each followed by the attachment it carries. A part
     /// that stops short holds the records up to its last one.
     fn records(request: &FetchRecords) -> Part = fetch_records(request), records(&request.ids);
-    /// Fetches, in parts, the trees and blobs of a snapshot that the request's
-    /// snapshots lack.
-    fn snapshot(request: &FetchSnapshot) -> Part = fetch_snapshot(request), snapshot(request);
     /// Returns the revisions of a change, and its heads.
     fn revisions(change: ChangeId) -> Revisions = revisions(change), revisions(change);
     /// Returns what the remote holds of some changes.
@@ -139,23 +138,43 @@ impl Remote {
         Ok(entries.first().is_some_and(|entry| entry.id == id))
     }
 
-    /// Fetches the trees and blobs of a record's whole snapshot, part after
-    /// part, but for the content the remote withholds from the user.
+    /// Fetches the trees and blobs of a snapshot that the request's snapshots
+    /// lack.
     ///
     /// # Errors
     ///
-    /// Fails like [`Remote::snapshot`].
-    pub fn whole_snapshot(&self, record: RecordId) -> Result<Pack, RemoteError> {
-        let mut request = FetchSnapshot::whole(record);
-        let mut pack = Pack::default();
-        loop {
-            let part = self.snapshot(&request)?;
-            let more = request.advance(&part);
-            pack.objects.extend(part.pack.objects);
-            if !more {
-                return Ok(pack);
+    /// Fails if the remote cannot be reached or refuses.
+    pub fn snapshot(&self, request: &FetchSnapshot) -> Result<Incoming<'_>, RemoteError> {
+        let source = match self {
+            Self::Http { runtime, repo } => Source::Http {
+                runtime,
+                incoming: runtime.block_on(repo.fetch_snapshot(request))?,
+            },
+            Self::Local(service) => {
+                Source::Local(Box::new(service.snapshot(&Caller::Owner, request)?))
             }
-        }
+        };
+        Ok(Incoming {
+            source,
+            chunk: io::Cursor::default(),
+        })
+    }
+
+    /// Fetches the trees and blobs of a record's whole snapshot into memory, but
+    /// for the content the remote withholds from the user.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Remote::snapshot`], or if the remote stops sending or sends an
+    /// invalid object.
+    pub fn whole_snapshot(&self, record: RecordId) -> Result<Pack, RemoteError> {
+        let incoming = self.snapshot(&FetchSnapshot::whole(record))?;
+        Pack::decompress(incoming).map_err(|error| match error {
+            PackError::Read(error) => error
+                .downcast()
+                .unwrap_or_else(|error| RemoteError::Pack(PackError::Read(error))),
+            error => RemoteError::Pack(error),
+        })
     }
 
     /// Fetches the files of an acceptance of `target`, by default its tip, as
@@ -244,6 +263,48 @@ impl Remote {
                 let service = OriginService::open(root, node)
                     .map_err(|source| RemoteError::Open(Box::new(source)))?;
                 Ok(Self::Local(Box::new(service)))
+            }
+        }
+    }
+}
+
+/// Objects a remote is sending, as a compressed [`Pack`]. Reading fails with a
+/// [`RemoteError`] if the remote does.
+#[derive(Debug)]
+pub struct Incoming<'r> {
+    source: Source<'r>,
+    /// The chunk being read.
+    chunk: io::Cursor<Vec<u8>>,
+}
+
+#[derive(Debug)]
+enum Source<'r> {
+    Http {
+        runtime: &'r tokio::runtime::Runtime,
+        incoming: origin_client::Incoming,
+    },
+    Local(Box<Outgoing>),
+}
+
+impl Source<'_> {
+    fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, RemoteError> {
+        Ok(match self {
+            Self::Http { runtime, incoming } => runtime.block_on(incoming.chunk())?,
+            Self::Local(outgoing) => outgoing.next_chunk().map_err(ServiceError::from)?,
+        })
+    }
+}
+
+impl Read for Incoming<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let read = self.chunk.read(buf)?;
+            if read > 0 || buf.is_empty() {
+                return Ok(read);
+            }
+            match self.source.next_chunk().map_err(io::Error::other)? {
+                Some(chunk) => self.chunk = io::Cursor::new(chunk),
+                None => return Ok(0),
             }
         }
     }
@@ -352,6 +413,9 @@ pub enum RemoteError {
     /// The repository on a local path refused the call.
     #[error(transparent)]
     Local(#[from] ServiceError),
+    /// The remote sent invalid objects.
+    #[error("the remote sent invalid objects")]
+    Pack(#[source] PackError),
 }
 
 impl RemoteError {

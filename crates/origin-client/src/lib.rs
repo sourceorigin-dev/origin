@@ -39,6 +39,8 @@
 
 mod snapshot;
 
+use std::future::{self, Ready};
+
 use origin_shared::access::Rights;
 use origin_shared::api::{
     Annotation, ApiError, BrowseQuery, EventsQuery, FetchRecords, FetchSnapshot, InvalidRepoUrl,
@@ -102,10 +104,9 @@ endpoints! {
             POST "records/fetch", json(request) => part;
         /// Fetches the trees and blobs of a record's snapshot, parents first,
         /// skipping those that one of the request's `have` snapshots holds at the
-        /// same path, and withholding content the caller may not read. If a part
-        /// stops short, ask again, skipping the objects already received.
-        fn fetch_snapshot(request: &FetchSnapshot) -> Part =
-            POST "snapshots/fetch", json(request) => part;
+        /// same path, and withholding content the caller may not read.
+        fn fetch_snapshot(request: &FetchSnapshot) -> Incoming =
+            POST "snapshots/fetch", json(request) => incoming;
         /// Stores a batch of objects: snapshots, revisions and statements. Each
         /// object may only depend on objects in the batch or in the repository.
         fn put_records(pack: &Pack) -> Stored = PUT "records", body(pack.encode()) => json;
@@ -285,21 +286,6 @@ impl Repo {
         self
     }
 
-    /// Fetches the trees and blobs of a record's whole snapshot, part after
-    /// part, but for the content the server withholds from the caller.
-    async fn whole_snapshot(&self, record: RecordId) -> Result<Pack, Error> {
-        let mut request = FetchSnapshot::whole(record);
-        let mut pack = Pack::default();
-        loop {
-            let part = self.fetch_snapshot(&request).await?;
-            let more = request.advance(&part);
-            pack.objects.extend(part.pack.objects);
-            if !more {
-                return Ok(pack);
-            }
-        }
-    }
-
     /// Fetches the files of `acceptance`, which must be one of `target`'s, or of
     /// the target's tip if it is `None`. Needs only read access. Checks every
     /// object against its id, but doesn't verify the acceptance's signature.
@@ -327,7 +313,8 @@ impl Repo {
             let target = target.clone();
             return Err(Error::NotLanded { id, target });
         }
-        let contents = self.whole_snapshot(RecordId::Acceptance(id)).await?;
+        let request = FetchSnapshot::whole(RecordId::Acceptance(id));
+        let contents = self.fetch_snapshot(&request).await?.pack().await?;
         Export::new(id, acceptance, contents, &self.whoami().await?)
     }
 
@@ -377,8 +364,36 @@ impl Response {
         Ok(Part { pack, more })
     }
 
+    fn incoming(self) -> Ready<Result<Incoming, Error>> {
+        future::ready(Ok(Incoming(self.0)))
+    }
+
     async fn bytes(self) -> Result<Vec<u8>, Error> {
         Ok(self.0.bytes().await?.to_vec())
+    }
+}
+
+/// Objects the server is sending, as a compressed [`Pack`].
+#[derive(Debug)]
+pub struct Incoming(reqwest::Response);
+
+impl Incoming {
+    /// Waits for the next bytes of the pack. Returns `None` at its end.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the connection does.
+    pub async fn chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self.0.chunk().await?.map(Into::into))
+    }
+
+    /// Reads the whole pack into memory, and checks each object against its id.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the connection does, or the pack is invalid.
+    pub async fn pack(self) -> Result<Pack, Error> {
+        Ok(Pack::decompress(&self.0.bytes().await?[..])?)
     }
 }
 

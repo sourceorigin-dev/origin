@@ -1175,17 +1175,6 @@ fn transfers_go_in_parts_in_dependency_order() {
         }
     );
     let record = RecordId::Revision(first);
-    let request = FetchSnapshot {
-        of: record,
-        have: Vec::new(),
-        paths: Vec::new(),
-        skip: 0,
-    };
-    let part = other
-        .remote
-        .snapshot(&request)
-        .expect("the snapshot is taken");
-    assert!(part.more && part.pack.objects.len() < 10, "{part:?}");
     assert!(
         other
             .sync()

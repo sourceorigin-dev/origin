@@ -1172,7 +1172,7 @@ still need a divergence notice.
   sharing work and accepting it are separate steps.
   - It refuses a stale change, and compares the expected heads atomically.
   - It sends a statement together with the statements it depends on.
-  - It splits large transfers into parts of at most 64 MiB.
+  - It splits a large push into requests of at most 64 MiB.
   - Every object it writes must be well formed, and everything it needs must
     be in the repository or the pack, of the right kind: a tree's entries
     (trees or blobs, as each entry says), a revision's snapshot (a tree),
@@ -1305,9 +1305,15 @@ record the remote neither has nor receives stays here, and the push reports
 it. So do the statements it supersedes, which the remote would otherwise take
 without their replacement, and the statements that need those.
 
-Transfers are bounded both ways: a push is split into requests of at most
-`Pack::LIMIT` bytes, and a fetch's answers stop at that size, with the rest
-asked for again (`Part`). Each request of a push expects the heads that the
+A snapshot is fetched in one answer, a compressed pack of any size. The sender
+streams each object's zstd frame as it is stored, without decompressing it or
+holding more than a chunk in memory. The receiver decompresses each object to
+check it against its id, and stores the frame it received. It commits them in
+one batch once the last one arrived.
+
+Other transfers are bounded: a push is split into requests of at most
+`Pack::LIMIT` bytes, and an answer with records stops at that size, with the
+rest asked for again (`Part`). Each request of a push expects the heads that the
 requests before it left. A revision goes in the same request as its reserved
 statements, such as its conflicts and its abandonment, and the other
 statements about one record also share a request. So the remote never lands a
