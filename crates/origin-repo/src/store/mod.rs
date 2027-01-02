@@ -602,6 +602,29 @@ impl<P: Platform> Store<P> {
         Self::decode(id, &compressed, path).map(Some)
     }
 
+    /// Returns the kind of a stored object, or `None` if the store does not have
+    /// it or it is of no known kind. Drafts aren't stored. Reads only the start of
+    /// the object, so it doesn't check the object against its id.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the object cannot be read or is not valid zstd.
+    pub fn kind(&self, id: ObjectId) -> Result<Option<ObjectKind>, StoreError> {
+        let Some((compressed, path)) = self.open_compressed(id)? else {
+            return Ok(None);
+        };
+        let mut kind = [0];
+        let read = match compressed {
+            Compressed::Loose { file, .. } => {
+                zstd::Decoder::new(file).and_then(|mut start| start.read_exact(&mut kind))
+            }
+            Compressed::Packed(bytes) => zstd::Decoder::with_buffer(&bytes[..])
+                .and_then(|mut start| start.read_exact(&mut kind)),
+        };
+        read.map_err(|source| StoreError::Decompress { id, path, source })?;
+        Ok(ObjectKind::from_byte(kind[0]).ok())
+    }
+
     /// Returns an object's compressed encoding and the file it is in, or `None`
     /// if the store doesn't have it.
     fn open_compressed(&self, id: ObjectId) -> Result<Option<(Compressed, PathBuf)>, StoreError> {
