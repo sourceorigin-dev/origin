@@ -428,19 +428,19 @@ impl Workspace {
     }
 
     /// Returns a snapshot holding a shared collection lock, without recording it
-    /// or writing its objects. Saves the stat cache, if it changed, without the
-    /// files that differ from the recorded revision.
+    /// or writing its objects. Saves the stat cache, if it changed. Unless its root
+    /// was already saved, leaves out the files that differ from the recorded
+    /// revision.
     fn snapshot(&mut self) -> Result<WorkingCopy, WorkspaceError> {
         let (mut working_copy, replaced) = self.scan()?;
         if let Some(replaced) = replaced {
-            let recorded = working_copy.revision.snapshot;
-            let edits = self.store.diff(recorded, working_copy.files)?;
             let cache = &mut working_copy.cache;
-            cache.root = cache
-                .root
-                .filter(|root| *root == recorded || replaced.root == Some(*root));
-            for edit in &edits {
-                cache.files.remove(edit.path.as_str());
+            if cache.root != replaced.root {
+                let recorded = working_copy.revision.snapshot;
+                cache.root = cache.root.filter(|root| *root == recorded);
+                for edit in self.store.diff(recorded, working_copy.files)? {
+                    cache.files.remove(edit.path.as_str());
+                }
             }
             self.save_cache(cache)?;
         }
@@ -1846,8 +1846,9 @@ mod tests {
         .encode()
     }
 
-    /// The next commit trusts the stat cache, so a file named there without its
-    /// blob in the store would be missing from it.
+    /// The next commit trusts the stat cache. A file named there without its blob
+    /// in the store would be missing from it, and a root that lists more files than
+    /// the cache would bring back deleted ones.
     #[test]
     fn a_read_only_snapshot_caches_only_stored_files() {
         let root = tempfile::tempdir().expect("a temporary directory is created");
@@ -1878,6 +1879,25 @@ mod tests {
         {
             assert!(store.contains(id).expect("the store is read"));
         }
+
+        let first: Revision = store.get(workspace.revision).expect("the revision is read");
+        workspace.new_change("").expect("the files are recorded");
+        let recorded = StatCache::load(&workspace.meta(Workspace::STATE));
+        workspace
+            .edit(&first.change.to_string())
+            .expect("the change is edited");
+        fs::remove_file(root.path().join("added")).expect("the file is removed");
+        workspace.record().expect("the files are recorded");
+        recorded
+            .save(&workspace.meta(Workspace::STATE))
+            .expect("the cache is saved");
+        fs::write(root.path().join("added"), "new").expect("the file is written");
+
+        workspace.snapshot().expect("the files are snapshotted");
+
+        let cache = StatCache::load(&workspace.meta(Workspace::STATE));
+        assert_eq!(cache.root, recorded.root);
+        assert_eq!(cache.files.len(), 3, "the root lists them all");
     }
 
     /// A write's later layers hold revisions too: here `e` follows `d`, which the
