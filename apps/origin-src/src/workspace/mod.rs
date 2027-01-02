@@ -431,18 +431,18 @@ impl Workspace {
     /// or writing its objects. Saves the stat cache, if it changed, without the
     /// files that differ from the recorded revision.
     fn snapshot(&mut self) -> Result<WorkingCopy, WorkspaceError> {
-        let (working_copy, replaced) = self.scan()?;
+        let (mut working_copy, replaced) = self.scan()?;
         if let Some(replaced) = replaced {
             let recorded = working_copy.revision.snapshot;
             let edits = self.store.diff(recorded, working_copy.files)?;
-            let mut cache = working_copy.cache.clone();
+            let cache = &mut working_copy.cache;
             cache.root = cache
                 .root
                 .filter(|root| *root == recorded || replaced.root == Some(*root));
             for edit in &edits {
                 cache.files.remove(edit.path.as_str());
             }
-            self.save_cache(&cache)?;
+            self.save_cache(cache)?;
         }
         Ok(working_copy)
     }
