@@ -91,6 +91,9 @@ impl StatCache {
     /// Identifies the cache's binary format.
     const MAGIC: &[u8; 4] = b"OST3";
 
+    /// The size of an encoded file, without its path.
+    const ENTRY: usize = 4 + 1 + 4 * 8 + ObjectId::LEN;
+
     /// How long before a scan a file must have last changed for its cache
     /// entry to be trusted, in nanoseconds. Some filesystems (FAT) record
     /// times in 2-second ticks, so a file edited again within the same tick
@@ -177,7 +180,7 @@ impl StatCache {
         }
         let scanned_at = i64::from_le_bytes(reader.array()?);
         let root = reader.option(|reader| reader.array().map(TreeId::from_bytes))?;
-        let mut files = HashMap::new();
+        let mut files = HashMap::with_capacity(reader.remaining() / Self::ENTRY);
         while reader.remaining() > 0 {
             let path = reader.prefixed_str()?.to_owned();
             let kind = EntryKind::from_byte(reader.u8()?)?;
