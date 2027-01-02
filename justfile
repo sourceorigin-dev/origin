@@ -78,6 +78,11 @@ bench *ARGS:
 bench-counts *ARGS:
     @TMPDIR={{ if path_exists("/dev/shm") == "true" { "/dev/shm" } else { env("TMPDIR", "/tmp") } }} cargo bench --locked --package origin-bench -- --measure counts {{ARGS}}
 
+# Times the benchmarks against those of `origin/main`, or `--base REV`, in
+# turn, and prints what changed. ARGS go to `just bench`, such as names.
+bench-compare *ARGS:
+    @cargo xtask bench-compare {{ARGS}}
+
 # The benchmarks not yet moved to tools/origin-bench. ARGS are divan's.
 bench-divan *ARGS:
     @cargo bench --locked --workspace --exclude origin-bench --bench '*' -- {{ARGS}}

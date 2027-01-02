@@ -108,6 +108,12 @@ impl fmt::Display for Scaled {
 }
 
 impl Report {
+    /// Returns the timing of the benchmark `name`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Timing> {
+        self.timings.iter().find(|timing| timing.name == name)
+    }
+
     /// Returns how each benchmark timed at three sizes or more grows with the
     /// size: the `k` for which `size^k` fits its medians best. It is 0 for a
     /// constant time and 1 for a linear one.
